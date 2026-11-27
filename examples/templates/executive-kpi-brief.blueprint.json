@@ -1,0 +1,364 @@
+{
+  "schema": "blueprint-studio/2",
+  "meta": {
+    "name": "Executive KPI Brief",
+    "slug": "executive_kpi_brief",
+    "version": "1.0.0",
+    "author": "Blueprint Studio",
+    "description": "A one-slide starter template with data-bound KPI, table, and chart layers.",
+    "updated": "2026-11-27T00:00:00Z"
+  },
+  "brief": {
+    "idea": "Give leadership a single-page view of workforce health and the action it implies.",
+    "audience": "Executive leadership team",
+    "tone": "Confident, concise, data-first",
+    "aiRules": "Preserve the frame geometry. Use only theme tokens for styling. Bound KPI, table, and chart values must come from the pipeline. Do not invent missing data. Keep the headline under 12 words and lead with the conclusion.",
+    "notes": "Replace the inline samples with real extracts before using this outside a demo."
+  },
+  "params": [
+    {
+      "name": "report_month",
+      "type": "string",
+      "default": "2026-11",
+      "description": "Reporting period in YYYY-MM format"
+    }
+  ],
+  "theme": {},
+  "pages": [
+    {
+      "id": "pg_executive_brief",
+      "name": "Executive Brief",
+      "nodes": [
+        {
+          "id": "f_executive_brief",
+          "type": "frame",
+          "name": "Executive Brief",
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 720,
+          "role": "slide",
+          "preset": "slide-16x9",
+          "fill": "token:background",
+          "clip": true,
+          "notes": "The audience should leave knowing whether workforce health is improving and where to intervene.",
+          "export": {
+            "pdf": true,
+            "pptx": true,
+            "docx": true,
+            "html": true,
+            "xlsx": true
+          },
+          "children": [
+            {
+              "id": "n_title",
+              "type": "text",
+              "name": "Headline",
+              "x": 64,
+              "y": 48,
+              "w": 1000,
+              "h": 64,
+              "text": "Retention is improving; Sales remains the intervention point",
+              "textStyle": "title",
+              "color": "token:primary",
+              "intent": "State the conclusion, not the topic. Keep under 12 words."
+            },
+            {
+              "id": "n_subtitle",
+              "type": "text",
+              "name": "Period",
+              "x": 64,
+              "y": 120,
+              "w": 600,
+              "h": 32,
+              "text": "Workforce review · {{report_month}}",
+              "textStyle": "caption",
+              "color": "token:textMuted"
+            },
+            {
+              "id": "n_kpi_headcount",
+              "type": "kpi",
+              "name": "KPI · Total headcount",
+              "x": 64,
+              "y": 184,
+              "w": 360,
+              "h": 132,
+              "text": "0",
+              "sub": "Total headcount",
+              "delta": "",
+              "trend": "flat",
+              "textStyle": "title",
+              "color": "token:primary",
+              "intent": "Compute total headcount from division_metrics.headcount with sum aggregation. Show a visible gap if the dataset is empty.",
+              "bind": {
+                "dataset": "division_metrics",
+                "column": "headcount",
+                "agg": "sum",
+                "format": "{:,.0f}"
+              }
+            },
+            {
+              "id": "n_table_divisions",
+              "type": "table",
+              "name": "Division scorecard",
+              "x": 64,
+              "y": 352,
+              "w": 650,
+              "h": 260,
+              "text": "Division scorecard",
+              "textStyle": "h3",
+              "columns": [
+                "Division",
+                "Headcount",
+                "Retention"
+              ],
+              "rows": [
+                [
+                  "Operations",
+                  "1,820",
+                  "92.1%"
+                ],
+                [
+                  "Sales",
+                  "1,140",
+                  "88.4%"
+                ],
+                [
+                  "Engineering",
+                  "960",
+                  "94.7%"
+                ]
+              ],
+              "zebra": true,
+              "intent": "Show division-level headcount and retention. Limit to 10 rows. Do not add commentary inside the table.",
+              "bind": {
+                "dataset": "division_metrics",
+                "columns": [
+                  "division",
+                  "headcount",
+                  "retention"
+                ],
+                "limit": 10
+              }
+            },
+            {
+              "id": "n_chart_attrition",
+              "type": "chart",
+              "name": "Attrition trend",
+              "x": 760,
+              "y": 184,
+              "w": 440,
+              "h": 300,
+              "text": "Monthly attrition",
+              "textStyle": "h3",
+              "chartType": "line",
+              "showLegend": true,
+              "showValues": false,
+              "data": {
+                "categories": [
+                  "Sep",
+                  "Oct",
+                  "Nov"
+                ],
+                "series": [
+                  {
+                    "name": "Voluntary",
+                    "values": [
+                      1.4,
+                      1.3,
+                      1.1
+                    ],
+                    "color": null
+                  },
+                  {
+                    "name": "Involuntary",
+                    "values": [
+                      0.5,
+                      0.4,
+                      0.4
+                    ],
+                    "color": null
+                  }
+                ]
+              },
+              "intent": "Plot monthly voluntary and involuntary attrition from monthly_trend. Never replace missing months with zero.",
+              "bind": {
+                "dataset": "monthly_trend",
+                "categoryColumn": "month",
+                "valueColumns": [
+                  "voluntary",
+                  "involuntary"
+                ]
+              }
+            },
+            {
+              "id": "n_note",
+              "type": "note",
+              "name": "AI note",
+              "x": 760,
+              "y": 512,
+              "w": 440,
+              "h": 100,
+              "text": "AI: write one sentence explaining why Sales is the intervention point, using only the bound data.",
+              "intent": "Use this note to constrain the narrative; do not render it into the slide."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "components": [],
+  "pipeline": {
+    "engine": "duckdb",
+    "nodes": [
+      {
+        "id": "p1",
+        "kind": "extract",
+        "op": "inline",
+        "name": "sample_divisions",
+        "x": 40,
+        "y": 80,
+        "note": "Replace with a CSV, Excel, Parquet, or SQL extract.",
+        "config": {
+          "columns": [
+            "division",
+            "headcount",
+            "retention"
+          ],
+          "rows": [
+            [
+              "Operations",
+              1820,
+              0.921
+            ],
+            [
+              "Sales",
+              1140,
+              0.884
+            ],
+            [
+              "Engineering",
+              960,
+              0.947
+            ],
+            [
+              "Support",
+              900,
+              0.902
+            ]
+          ]
+        }
+      },
+      {
+        "id": "p2",
+        "kind": "quality",
+        "op": "validate",
+        "name": "divisions_checked",
+        "x": 300,
+        "y": 80,
+        "config": {
+          "rules": [
+            {
+              "column": "division",
+              "check": "not_null",
+              "arg": ""
+            },
+            {
+              "column": "headcount",
+              "check": "range",
+              "arg": "0-1000000"
+            }
+          ],
+          "onFail": "warn"
+        }
+      },
+      {
+        "id": "p3",
+        "kind": "publish",
+        "op": "dataset",
+        "name": "division_metrics",
+        "x": 560,
+        "y": 80,
+        "config": {}
+      },
+      {
+        "id": "p4",
+        "kind": "extract",
+        "op": "inline",
+        "name": "sample_trend",
+        "x": 40,
+        "y": 260,
+        "config": {
+          "columns": [
+            "month",
+            "voluntary",
+            "involuntary"
+          ],
+          "rows": [
+            [
+              "Sep",
+              1.4,
+              0.5
+            ],
+            [
+              "Oct",
+              1.3,
+              0.4
+            ],
+            [
+              "Nov",
+              1.1,
+              0.4
+            ]
+          ]
+        }
+      },
+      {
+        "id": "p5",
+        "kind": "publish",
+        "op": "dataset",
+        "name": "monthly_trend",
+        "x": 300,
+        "y": 260,
+        "config": {}
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "from": "p1",
+        "to": "p2"
+      },
+      {
+        "id": "e2",
+        "from": "p2",
+        "to": "p3"
+      },
+      {
+        "id": "e3",
+        "from": "p4",
+        "to": "p5"
+      }
+    ]
+  },
+  "outputs": {
+    "pdf": {
+      "enabled": true
+    },
+    "pptx": {
+      "enabled": true
+    },
+    "docx": {
+      "enabled": true
+    },
+    "xlsx": {
+      "enabled": true
+    },
+    "html": {
+      "enabled": true
+    },
+    "markdown": {
+      "enabled": true
+    }
+  }
+}

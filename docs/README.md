@@ -1,0 +1,60 @@
+# Blueprint Studio Documentation
+
+Blueprint Studio turns one source document into a designed deliverable, a runnable data pipeline, and an AI-ready specification. This index is the shortest path from "I opened the app" to "I handed a complete blueprint to an AI or developer."
+
+## Start here
+
+| Guide | Use it when |
+| :--- | :--- |
+| **[Getting Started](GETTING_STARTED.md)** | Installing, opening the Studio, and building your first project. |
+| **[Design Guide](DESIGN_GUIDE.md)** | Creating pages, frames, layers, KPI cards, charts, tables, and themes. |
+| **[Python Workflow Guide](PYTHON_WORKFLOW_GUIDE.md)** | Building an Extract → Transform → Quality → Load → Publish graph and binding data to the design. |
+| **[AI Blueprint Guide](AI_BLUEPRINT_GUIDE.md)** | Preparing `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, and `pipeline.py` for an AI or developer handoff. |
+| **[Templates](TEMPLATES.md)** | Copy-paste briefs, frame plans, data contracts, and AI prompts. |
+
+The exact JSON, theme, pipeline, and HTTP contract is in **[SCHEMA.md](SCHEMA.md)**. If this guide and the schema disagree, the schema is authoritative.
+
+## The mental model
+
+A Blueprint Studio project has five parts:
+
+```text
+Design (what it looks like)
+   + Theme (the corporate tokens and type rules)
+   + Data Flow (where numbers come from)
+   + Brief & AI Rules (how it should be reasoned about)
+   = one blueprint that builds PDF / PPTX / DOCX / XLSX / HTML / Markdown
+```
+
+A useful way to remember it:
+
+- **Frames are the pages.** Only frames export. Loose layers on the canvas are design scraps.
+- **Nodes are the layers.** Text, rectangles, images, KPIs, charts, and tables live inside frames.
+- **The pipeline is the source of truth for numbers.** A bound KPI, table, or chart must never be hand-typed in the final artifact.
+- **The theme is the source of truth for appearance.** Use tokens such as `token:primary`, not hard-coded colors.
+- **`blueprint.json` is the machine source.** `BLUEPRINT.md` is the human/AI explanation. `THEME.md` is the brand contract. `pipeline.py` is the executable data contract.
+
+## Recommended learning path
+
+1. **Open the starter demo** — File → **Load starter demo (Workforce)**. Study its frames, pipeline, and Blueprint & Build output.
+2. **Build a one-slide KPI brief** — follow the 15-minute walkthrough in [Getting Started](GETTING_STARTED.md).
+3. **Add a real data flow** — replace the inline sample with a CSV, Excel, Parquet, JSON, or SQL extract. Follow [Python Workflow Guide](PYTHON_WORKFLOW_GUIDE.md).
+4. **Bind the data** — select a KPI, table, or chart, open the **Data** tab, and choose the published dataset.
+5. **Run a full build** — open **Blueprint & Build**, select formats, and click **Build Selected**.
+6. **Package for AI** — click **.ZIP Bundle** and hand the bundle, not a screenshot, to the AI. Follow [AI Blueprint Guide](AI_BLUEPRINT_GUIDE.md).
+
+## Where things live
+
+| Path | Purpose |
+| :--- | :--- |
+| `studio/` | Browser UI. No build step. |
+| `engine/blueprint_studio/` | Python engine and renderers. |
+| `workspace/projects/` | Saved `*.blueprint.json` projects. |
+| `workspace/themes/` | Saved themes (`theme.json` + `THEME.md`). |
+| `workspace/output/` | Generated artifacts from the Studio. |
+| `docs/SCHEMA.md` | Canonical v2 data contract. |
+| `examples/` | Demo blueprint, themes, and templates. |
+
+## One rule to carry forward
+
+**Design the output; specify the data; let the engine calculate.** If a number is important enough to appear in a deliverable, it should come from a published dataset or be clearly marked as static editorial content.

@@ -13,7 +13,21 @@ Design once on an infinite canvas — then compile synchronized **PDF**, **Power
   - **Corporate Theme Extractor:** Inspects sample `.pptx/.potx`, `.docx/.dotx`, `.xlsx/.xltx`, `.pdf`, and `.html/.css` files to extract colors, fonts, type scales, margins, and logos into editable `theme.json` + human/AI-readable `THEME.md` instructions (with a lossless machine-readable JSON block).
   - **Standalone Bundle Exporter:** Packages `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, `pipeline.py`, `build_all.py`, and the vendored engine into a runnable `.zip`.
 - **`docs/SCHEMA.md`** — Canonical JSON, Theme, Pipeline, and HTTP API contract.
-- **`examples/`** — Ready-to-run Workforce Intelligence Brief blueprint and demo corporate theme.
+- **`examples/`** — Ready-to-run Workforce Intelligence Brief blueprint, demo corporate theme, and copyable starter templates.
+
+## Documentation
+
+New to Blueprint Studio? Start with the guided path:
+
+- **[Documentation index](docs/README.md)** — the full learning path and file map.
+- **[Getting Started](docs/GETTING_STARTED.md)** — install, open the Studio, and build a first project.
+- **[Design Guide](docs/DESIGN_GUIDE.md)** — frames, layers, KPI cards, tables, charts, components, and themes.
+- **[Python Workflow Guide](docs/PYTHON_WORKFLOW_GUIDE.md)** — build and bind an Extract → Transform → Quality → Load → Publish pipeline.
+- **[AI Blueprint Guide](docs/AI_BLUEPRINT_GUIDE.md)** — prepare `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, and `pipeline.py` for an AI or developer handoff.
+- **[Templates](docs/TEMPLATES.md)** — copy-paste briefs, frame plans, data contracts, and AI prompts.
+- **[Data Contract](docs/SCHEMA.md)** — the exact v2 JSON, theme, pipeline, and HTTP contract.
+
+The one-slide starter project is at [`examples/templates/executive-kpi-brief.blueprint.json`](examples/templates/executive-kpi-brief.blueprint.json).
 
 ## Quick Start (Windows & Ubuntu / Beelink)
 
