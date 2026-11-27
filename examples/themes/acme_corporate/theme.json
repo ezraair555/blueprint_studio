@@ -1,0 +1,78 @@
+{
+  "id": "acme_corporate",
+  "name": "Acme Corporate",
+  "version": "1.0",
+  "description": "Corporate navy and cerulean theme extracted from Acme sample templates.",
+  "sources": [
+    { "file": "Acme_Executive_Template.pptx", "kind": "pptx" },
+    { "file": "Acme_Report_Standard.docx", "kind": "docx" }
+  ],
+  "colors": {
+    "primary": "#1F3A93",
+    "secondary": "#2E86DE",
+    "accent1": "#1F3A93",
+    "accent2": "#2E86DE",
+    "accent3": "#10AC84",
+    "accent4": "#F79F1F",
+    "accent5": "#EE5253",
+    "accent6": "#8E44AD",
+    "dark1": "#0F172A",
+    "light1": "#FFFFFF",
+    "dark2": "#1E272E",
+    "light2": "#F1F2F6",
+    "background": "#FFFFFF",
+    "surface": "#F5F7FA",
+    "text": "#1E272E",
+    "textMuted": "#57606F",
+    "border": "#D2DAE2",
+    "hyperlink": "#2E86DE",
+    "success": "#10AC84",
+    "warning": "#F79F1F",
+    "danger": "#EE5253"
+  },
+  "chartPalette": [
+    "#1F3A93",
+    "#2E86DE",
+    "#10AC84",
+    "#F79F1F",
+    "#EE5253",
+    "#8E44AD"
+  ],
+  "fonts": {
+    "heading": "Calibri Light",
+    "body": "Calibri",
+    "mono": "Consolas"
+  },
+  "typeScale": {
+    "title": { "size": 36, "weight": 700, "font": "heading", "color": "token:primary" },
+    "h1": { "size": 24, "weight": 700, "font": "heading", "color": "token:primary" },
+    "h2": { "size": 18, "weight": 600, "font": "heading", "color": "token:text" },
+    "h3": { "size": 14, "weight": 600, "font": "heading", "color": "token:text" },
+    "body": { "size": 11, "weight": 400, "font": "body", "color": "token:text" },
+    "caption": { "size": 9, "weight": 400, "font": "body", "color": "token:textMuted" }
+  },
+  "spacing": { "unit": 8, "pageMargin": 72, "slideMargin": 48 },
+  "shapes": { "radius": 6, "strokeWidth": 1, "shadow": false },
+  "tables": {
+    "headerFill": "token:primary",
+    "headerText": "#FFFFFF",
+    "zebraFill": "token:light2",
+    "border": "token:border",
+    "fontSize": 10
+  },
+  "slide": { "w": 1280, "h": 720, "layouts": ["Title Slide", "Title and Content", "Blank"] },
+  "page": {
+    "size": "letter",
+    "w": 816,
+    "h": 1056,
+    "margins": { "top": 96, "right": 96, "bottom": 96, "left": 96 }
+  },
+  "logo": null,
+  "templates": { "pptx": null, "docx": null, "xlsx": null },
+  "voice": "Confident, concise, data-first.",
+  "rules": [
+    "Use primary for titles; accents only for data.",
+    "Max 3 accent colors per slide.",
+    "Lead every slide with a synthesized insight headline."
+  ]
+}

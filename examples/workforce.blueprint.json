@@ -1,0 +1,935 @@
+{
+  "schema": "blueprint-studio/2",
+  "meta": {
+    "name": "Workforce Executive Brief",
+    "slug": "workforce_brief",
+    "version": "1.0.0",
+    "author": "People Analytics",
+    "description": "Monthly workforce health deck, narrative report, and workbook powered by a DuckDB ELT pipeline.",
+    "updated": "2026-11-25T19:00:00Z"
+  },
+  "brief": {
+    "idea": "Give leadership a unified view of headcount, tenure, compensation, and attrition trends across divisions.",
+    "audience": "Executive Leadership Team & Division VPs",
+    "tone": "Confident, concise, data-first",
+    "aiRules": "Lead every slide with a clear takeaway. Never exceed 3 accent colors per frame. Keep tables to top 10 rows.",
+    "notes": "Refresh monthly after HRIS close on business day 3."
+  },
+  "params": [
+    {
+      "name": "report_month",
+      "type": "string",
+      "default": "2026-11",
+      "description": "Reporting period (YYYY-MM)"
+    },
+    {
+      "name": "min_tenure",
+      "type": "number",
+      "default": 0,
+      "description": "Minimum tenure filter in years"
+    }
+  ],
+  "theme": {
+    "id": "acme_corporate",
+    "name": "Acme Corporate",
+    "version": "1.0",
+    "description": "Clean navy and cerulean corporate theme extracted from Acme templates.",
+    "sources": [
+      { "file": "Acme_Executive_Template.pptx", "kind": "pptx" },
+      { "file": "Acme_Report_Standard.docx", "kind": "docx" }
+    ],
+    "colors": {
+      "primary": "#1F3A93",
+      "secondary": "#2E86DE",
+      "accent1": "#1F3A93",
+      "accent2": "#2E86DE",
+      "accent3": "#10AC84",
+      "accent4": "#F79F1F",
+      "accent5": "#EE5253",
+      "accent6": "#8E44AD",
+      "dark1": "#0F172A",
+      "light1": "#FFFFFF",
+      "dark2": "#1E272E",
+      "light2": "#F1F2F6",
+      "background": "#FFFFFF",
+      "surface": "#F5F7FA",
+      "text": "#1E272E",
+      "textMuted": "#57606F",
+      "border": "#D2DAE2",
+      "hyperlink": "#2E86DE",
+      "success": "#10AC84",
+      "warning": "#F79F1F",
+      "danger": "#EE5253"
+    },
+    "chartPalette": ["#1F3A93", "#2E86DE", "#10AC84", "#F79F1F", "#EE5253", "#8E44AD"],
+    "fonts": {
+      "heading": "Calibri Light",
+      "body": "Calibri",
+      "mono": "Consolas"
+    },
+    "typeScale": {
+      "title": { "size": 36, "weight": 700, "font": "heading", "color": "token:primary" },
+      "h1": { "size": 24, "weight": 700, "font": "heading", "color": "token:primary" },
+      "h2": { "size": 18, "weight": 600, "font": "heading", "color": "token:text" },
+      "h3": { "size": 14, "weight": 600, "font": "heading", "color": "token:text" },
+      "body": { "size": 11, "weight": 400, "font": "body", "color": "token:text" },
+      "caption": { "size": 9, "weight": 400, "font": "body", "color": "token:textMuted" }
+    },
+    "spacing": { "unit": 8, "pageMargin": 72, "slideMargin": 48 },
+    "shapes": { "radius": 6, "strokeWidth": 1, "shadow": false },
+    "tables": {
+      "headerFill": "token:primary",
+      "headerText": "#FFFFFF",
+      "zebraFill": "token:light2",
+      "border": "token:border",
+      "fontSize": 10
+    },
+    "slide": { "w": 1280, "h": 720, "layouts": ["Title Slide", "Title and Content", "Blank"] },
+    "page": {
+      "size": "letter",
+      "w": 816,
+      "h": 1056,
+      "margins": { "top": 96, "right": 96, "bottom": 96, "left": 96 }
+    },
+    "logo": null,
+    "templates": { "pptx": null, "docx": null, "xlsx": null },
+    "voice": "Confident, concise, data-first.",
+    "rules": [
+      "Use primary for titles; accents only for data.",
+      "Max 3 accent colors per slide.",
+      "Lead every slide with a synthesized insight headline."
+    ]
+  },
+  "pages": [
+    {
+      "id": "pg_deck",
+      "name": "Executive Deck",
+      "nodes": [
+        {
+          "id": "f_cover",
+          "type": "frame",
+          "name": "Cover",
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 720,
+          "fill": "token:background",
+          "role": "slide",
+          "preset": "slide-16x9",
+          "clip": true,
+          "notes": "Welcome leadership. Highlight that all metrics reflect HRIS close for {{report_month}}.",
+          "export": { "pdf": true, "pptx": true, "docx": true, "html": true, "xlsx": true },
+          "children": [
+            {
+              "id": "c_band",
+              "type": "rect",
+              "name": "Left Brand Strip",
+              "x": 0,
+              "y": 0,
+              "w": 36,
+              "h": 720,
+              "fill": "token:primary",
+              "stroke": "transparent",
+              "strokeWidth": 0,
+              "radius": 0,
+              "intent": "Primary corporate anchor strip"
+            },
+            {
+              "id": "c_kicker",
+              "type": "text",
+              "name": "Kicker",
+              "x": 96,
+              "y": 156,
+              "w": 600,
+              "h": 32,
+              "text": "PEOPLE ANALYTICS  |  PERIOD {{report_month}}",
+              "textStyle": "caption",
+              "fontSize": 14,
+              "fontWeight": 700,
+              "color": "token:secondary",
+              "align": "left",
+              "valign": "top"
+            },
+            {
+              "id": "c_title",
+              "type": "text",
+              "name": "Deck Title",
+              "x": 96,
+              "y": 200,
+              "w": 960,
+              "h": 110,
+              "text": "{{meta.name}}",
+              "textStyle": "title",
+              "fontSize": 56,
+              "fontWeight": 700,
+              "color": "token:primary",
+              "align": "left",
+              "valign": "top",
+              "intent": "Primary report title"
+            },
+            {
+              "id": "c_sub",
+              "type": "text",
+              "name": "Subtitle",
+              "x": 96,
+              "y": 318,
+              "w": 840,
+              "h": 76,
+              "text": "Headcount distribution, retention momentum, and divisional tenure insights generated on {{today}}.",
+              "textStyle": "h2",
+              "fontSize": 22,
+              "fontWeight": 400,
+              "color": "token:textMuted",
+              "align": "left",
+              "valign": "top"
+            },
+            {
+              "id": "c_rule",
+              "type": "line",
+              "name": "Divider",
+              "x": 96,
+              "y": 436,
+              "w": 420,
+              "h": 0,
+              "stroke": "token:secondary",
+              "strokeWidth": 3,
+              "flipY": false,
+              "arrowStart": false,
+              "arrowEnd": false
+            },
+            {
+              "id": "c_meta",
+              "type": "text",
+              "name": "Author Meta",
+              "x": 96,
+              "y": 468,
+              "w": 520,
+              "h": 40,
+              "text": "Prepared by {{meta.author}}  •  Version {{meta.version}}",
+              "textStyle": "body",
+              "fontSize": 15,
+              "color": "token:text"
+            }
+          ]
+        },
+        {
+          "id": "f_dashboard",
+          "type": "frame",
+          "name": "KPI Dashboard",
+          "x": 1360,
+          "y": 0,
+          "w": 1280,
+          "h": 720,
+          "fill": "token:background",
+          "role": "slide",
+          "preset": "slide-16x9",
+          "clip": true,
+          "notes": "Walk through headcount stability first, then review monthly attrition trend and division breakdown.",
+          "export": { "pdf": true, "pptx": true, "docx": true, "html": true, "xlsx": true },
+          "children": [
+            {
+              "id": "d_title",
+              "type": "text",
+              "name": "Slide Title",
+              "x": 48,
+              "y": 28,
+              "w": 960,
+              "h": 48,
+              "text": "Workforce Snapshot — {{report_month}}",
+              "textStyle": "h1",
+              "color": "token:primary",
+              "intent": "Action title summarizing period health"
+            },
+            {
+              "id": "d_kpi_hc",
+              "type": "kpi",
+              "name": "Total Headcount KPI",
+              "x": 48,
+              "y": 96,
+              "w": 376,
+              "h": 126,
+              "fill": "token:surface",
+              "stroke": "token:border",
+              "radius": 8,
+              "sub": "Active & Evaluated Headcount",
+              "text": "20",
+              "delta": "+4.2% vs prior quarter",
+              "trend": "up",
+              "bind": {
+                "dataset": "division_scorecard",
+                "column": "headcount",
+                "agg": "sum",
+                "format": "{:,.0f}"
+              },
+              "intent": "Total workforce headcount bound to pipeline"
+            },
+            {
+              "id": "d_kpi_tenure",
+              "type": "kpi",
+              "name": "Average Tenure KPI",
+              "x": 452,
+              "y": 96,
+              "w": 376,
+              "h": 126,
+              "fill": "token:surface",
+              "stroke": "token:border",
+              "radius": 8,
+              "sub": "Mean Division Tenure (Yrs)",
+              "text": "4.2",
+              "delta": "+0.3 yrs YoY",
+              "trend": "up",
+              "bind": {
+                "dataset": "division_scorecard",
+                "column": "avg_tenure",
+                "agg": "avg",
+                "format": "{:.1f} yrs"
+              },
+              "intent": "Average tenure across divisions"
+            },
+            {
+              "id": "d_kpi_attr",
+              "type": "kpi",
+              "name": "Attrition Rate KPI",
+              "x": 856,
+              "y": 96,
+              "w": 376,
+              "h": 126,
+              "fill": "token:surface",
+              "stroke": "token:border",
+              "radius": 8,
+              "sub": "Avg Division Attrition",
+              "text": "15.0%",
+              "delta": "-1.4 pts vs target",
+              "trend": "down",
+              "bind": {
+                "dataset": "division_scorecard",
+                "column": "attrition_pct",
+                "agg": "avg",
+                "format": "{:.1f}%"
+              },
+              "intent": "Average separation rate"
+            },
+            {
+              "id": "d_chart_attr",
+              "type": "chart",
+              "name": "Attrition Trend Chart",
+              "x": 48,
+              "y": 248,
+              "w": 584,
+              "h": 424,
+              "fill": "token:background",
+              "stroke": "token:border",
+              "radius": 8,
+              "text": "Monthly Separations by Type",
+              "chartType": "column",
+              "showLegend": true,
+              "showValues": true,
+              "data": {
+                "categories": ["2026-08", "2026-09", "2026-10", "2026-11"],
+                "series": [
+                  { "name": "voluntary", "values": [1, 2, 1, 1], "color": null },
+                  { "name": "involuntary", "values": [0, 1, 0, 1], "color": null }
+                ]
+              },
+              "bind": {
+                "dataset": "attrition_trend",
+                "categoryColumn": "month",
+                "valueColumns": ["voluntary", "involuntary"]
+              },
+              "intent": "Monthly voluntary vs involuntary separations"
+            },
+            {
+              "id": "d_tbl_div",
+              "type": "table",
+              "name": "Division Scorecard Table",
+              "x": 656,
+              "y": 248,
+              "w": 576,
+              "h": 424,
+              "text": "Division Scorecard",
+              "columns": ["division", "headcount", "avg_tenure", "avg_salary_k", "attrition_pct"],
+              "rows": [],
+              "headerFill": "token:primary",
+              "headerColor": "#FFFFFF",
+              "zebra": true,
+              "fontSize": 13,
+              "bind": {
+                "dataset": "division_scorecard",
+                "columns": ["division", "headcount", "avg_tenure", "avg_salary_k", "attrition_pct"],
+                "limit": 10
+              },
+              "intent": "Division-level summary bound to division_scorecard"
+            }
+          ]
+        },
+        {
+          "id": "f_insights",
+          "type": "frame",
+          "name": "Strategic Insights",
+          "x": 2720,
+          "y": 0,
+          "w": 1280,
+          "h": 720,
+          "fill": "token:background",
+          "role": "slide",
+          "preset": "slide-16x9",
+          "clip": true,
+          "notes": "Focus discussion on Q1 hiring plan and Engineering retention program.",
+          "export": { "pdf": true, "pptx": true, "docx": true, "html": true, "xlsx": true },
+          "children": [
+            {
+              "id": "i_title",
+              "type": "text",
+              "name": "Insights Header",
+              "x": 48,
+              "y": 28,
+              "w": 960,
+              "h": 48,
+              "text": "Key Takeaways & Q1 Retention Priorities",
+              "textStyle": "h1",
+              "color": "token:primary"
+            },
+            {
+              "id": "i_grp_flow",
+              "type": "group",
+              "name": "Retention Flow Diagram",
+              "x": 48,
+              "y": 108,
+              "w": 1184,
+              "h": 210,
+              "children": [
+                {
+                  "id": "i_box1",
+                  "type": "rect",
+                  "name": "Step 1 Box",
+                  "x": 48,
+                  "y": 116,
+                  "w": 320,
+                  "h": 180,
+                  "fill": "token:surface",
+                  "stroke": "token:primary",
+                  "strokeWidth": 2,
+                  "radius": 10,
+                  "text": "1. Diagnose\nAudit voluntary exits in Sales and Engineering roles with < 2 yrs tenure.",
+                  "textStyle": "body",
+                  "fontSize": 15,
+                  "color": "token:text",
+                  "align": "left",
+                  "valign": "middle"
+                },
+                {
+                  "id": "i_arrow1",
+                  "type": "line",
+                  "name": "Connector 1",
+                  "x": 384,
+                  "y": 206,
+                  "w": 84,
+                  "h": 0,
+                  "stroke": "token:primary",
+                  "strokeWidth": 3,
+                  "flipY": false,
+                  "arrowStart": false,
+                  "arrowEnd": true
+                },
+                {
+                  "id": "i_box2",
+                  "type": "rect",
+                  "name": "Step 2 Box",
+                  "x": 480,
+                  "y": 116,
+                  "w": 320,
+                  "h": 180,
+                  "fill": "token:surface",
+                  "stroke": "token:secondary",
+                  "strokeWidth": 2,
+                  "radius": 10,
+                  "text": "2. Intervene\nDeploy career-laddering check-ins and manager coaching at 90-day & 1-yr marks.",
+                  "textStyle": "body",
+                  "fontSize": 15,
+                  "color": "token:text",
+                  "align": "left",
+                  "valign": "middle"
+                },
+                {
+                  "id": "i_arrow2",
+                  "type": "line",
+                  "name": "Connector 2",
+                  "x": 816,
+                  "y": 206,
+                  "w": 84,
+                  "h": 0,
+                  "stroke": "token:secondary",
+                  "strokeWidth": 3,
+                  "flipY": false,
+                  "arrowStart": false,
+                  "arrowEnd": true
+                },
+                {
+                  "id": "i_badge",
+                  "type": "ellipse",
+                  "name": "Target Badge",
+                  "x": 920,
+                  "y": 124,
+                  "w": 280,
+                  "h": 164,
+                  "fill": "token:primary",
+                  "stroke": "token:secondary",
+                  "strokeWidth": 2,
+                  "text": "Target: < 12%\nAnnualized Attrition",
+                  "fontFamily": "token:heading",
+                  "fontSize": 20,
+                  "fontWeight": 700,
+                  "color": "#FFFFFF",
+                  "align": "center",
+                  "valign": "middle"
+                }
+              ]
+            },
+            {
+              "id": "i_callout",
+              "type": "rect",
+              "name": "Executive Callout",
+              "x": 48,
+              "y": 360,
+              "w": 1184,
+              "h": 280,
+              "fill": "token:surface",
+              "stroke": "token:border",
+              "strokeWidth": 1,
+              "radius": 8,
+              "text": "Operational Highlights\n\n• Engineering holds the highest average tenure and strongest retention among senior cohorts.\n• Product and Finance show zero involuntary attrition across the reporting window.\n• Compensation benchmarks remain competitive across technical and operations bands; targeted adjustments recommended for high-growth roles in Q1.",
+              "textStyle": "body",
+              "fontSize": 16,
+              "color": "token:text",
+              "align": "left",
+              "valign": "top",
+              "lineHeight": 1.45
+            },
+            {
+              "id": "i_note",
+              "type": "note",
+              "name": "Designer Reminder",
+              "x": 960,
+              "y": 540,
+              "w": 260,
+              "h": 110,
+              "text": "Confirm Q1 budget figures with Finance before publishing external board copy."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pg_report",
+      "name": "Report",
+      "nodes": [
+        {
+          "id": "f_rep_1",
+          "type": "frame",
+          "name": "Report Page 1 — Summary",
+          "x": 0,
+          "y": 0,
+          "w": 816,
+          "h": 1056,
+          "fill": "token:background",
+          "role": "page",
+          "preset": "letter",
+          "clip": true,
+          "notes": "Narrative executive summary formatted for Word and PDF printing.",
+          "export": { "pdf": true, "pptx": true, "docx": true, "html": true, "xlsx": true },
+          "children": [
+            {
+              "id": "r1_title",
+              "type": "text",
+              "name": "Report Title",
+              "x": 72,
+              "y": 64,
+              "w": 672,
+              "h": 54,
+              "text": "{{meta.name}} — {{report_month}}",
+              "textStyle": "title",
+              "color": "token:primary"
+            },
+            {
+              "id": "r1_meta",
+              "type": "text",
+              "name": "Report Subtitle",
+              "x": 72,
+              "y": 124,
+              "w": 672,
+              "h": 28,
+              "text": "Prepared by {{meta.author}}  |  Generated {{today}}",
+              "textStyle": "caption",
+              "color": "token:textMuted"
+            },
+            {
+              "id": "r1_h1",
+              "type": "text",
+              "name": "Overview Heading",
+              "x": 72,
+              "y": 176,
+              "w": 672,
+              "h": 36,
+              "text": "1. Executive Summary",
+              "textStyle": "h1",
+              "color": "token:primary"
+            },
+            {
+              "id": "r1_p1",
+              "type": "text",
+              "name": "Overview Body",
+              "x": 72,
+              "y": 220,
+              "w": 672,
+              "h": 110,
+              "text": "Overall workforce stability remained strong through {{report_month}}. Headcount across all five operating divisions is tracking to plan, while targeted onboarding improvements have lifted average employee tenure. Voluntary attrition remains concentrated in early-tenure cohorts and is the primary focus of Q1 retention initiatives.",
+              "textStyle": "body",
+              "fontSize": 15,
+              "lineHeight": 1.45
+            },
+            {
+              "id": "r1_kpi1",
+              "type": "kpi",
+              "name": "Report Headcount KPI",
+              "x": 72,
+              "y": 348,
+              "w": 212,
+              "h": 112,
+              "sub": "Total Headcount",
+              "text": "20",
+              "delta": "+4.2% QoQ",
+              "trend": "up",
+              "bind": {
+                "dataset": "division_scorecard",
+                "column": "headcount",
+                "agg": "sum",
+                "format": "{:,.0f}"
+              }
+            },
+            {
+              "id": "r1_kpi2",
+              "type": "kpi",
+              "name": "Report Tenure KPI",
+              "x": 302,
+              "y": 348,
+              "w": 212,
+              "h": 112,
+              "sub": "Avg Tenure",
+              "text": "4.2 yrs",
+              "delta": "+0.3 yrs YoY",
+              "trend": "up",
+              "bind": {
+                "dataset": "division_scorecard",
+                "column": "avg_tenure",
+                "agg": "avg",
+                "format": "{:.1f} yrs"
+              }
+            },
+            {
+              "id": "r1_kpi3",
+              "type": "kpi",
+              "name": "Report Salary KPI",
+              "x": 532,
+              "y": 348,
+              "w": 212,
+              "h": 112,
+              "sub": "Avg Base ($k)",
+              "text": "$125k",
+              "delta": "Within band",
+              "trend": "flat",
+              "bind": {
+                "dataset": "division_scorecard",
+                "column": "avg_salary_k",
+                "agg": "avg",
+                "format": "${:,.1f}k"
+              }
+            },
+            {
+              "id": "r1_callout",
+              "type": "rect",
+              "name": "Leadership Callout",
+              "x": 72,
+              "y": 492,
+              "w": 672,
+              "h": 140,
+              "fill": "token:surface",
+              "stroke": "token:primary",
+              "strokeWidth": 1,
+              "radius": 6,
+              "text": "Key Recommendation: Expand manager mentorship programs across Sales and Operations during Q1 to bring annualized voluntary attrition below the 12% corporate threshold.",
+              "textStyle": "body",
+              "fontSize": 15,
+              "color": "token:text",
+              "valign": "middle"
+            }
+          ]
+        },
+        {
+          "id": "f_rep_2",
+          "type": "frame",
+          "name": "Report Page 2 — Data & Trends",
+          "x": 880,
+          "y": 0,
+          "w": 816,
+          "h": 1056,
+          "fill": "token:background",
+          "role": "page",
+          "preset": "letter",
+          "clip": true,
+          "notes": "Detailed division scorecard table and monthly separation trend.",
+          "export": { "pdf": true, "pptx": true, "docx": true, "html": true, "xlsx": true },
+          "children": [
+            {
+              "id": "r2_h1",
+              "type": "text",
+              "name": "Section 2 Heading",
+              "x": 72,
+              "y": 64,
+              "w": 672,
+              "h": 40,
+              "text": "2. Divisional Scorecard & Separation Trend",
+              "textStyle": "h1",
+              "color": "token:primary"
+            },
+            {
+              "id": "r2_table",
+              "type": "table",
+              "name": "Report Division Table",
+              "x": 72,
+              "y": 124,
+              "w": 672,
+              "h": 280,
+              "text": "Division Performance Summary",
+              "columns": ["division", "headcount", "avg_tenure", "avg_salary_k", "attrition_pct"],
+              "rows": [],
+              "zebra": true,
+              "fontSize": 13,
+              "bind": {
+                "dataset": "division_scorecard",
+                "columns": ["division", "headcount", "avg_tenure", "avg_salary_k", "attrition_pct"],
+                "limit": 15
+              }
+            },
+            {
+              "id": "r2_chart",
+              "type": "chart",
+              "name": "Report Trend Chart",
+              "x": 72,
+              "y": 436,
+              "w": 672,
+              "h": 340,
+              "text": "Voluntary vs. Involuntary Separations",
+              "chartType": "line",
+              "showLegend": true,
+              "showValues": true,
+              "data": { "categories": [], "series": [] },
+              "bind": {
+                "dataset": "attrition_trend",
+                "categoryColumn": "month",
+                "valueColumns": ["voluntary", "involuntary"]
+              }
+            },
+            {
+              "id": "r2_foot",
+              "type": "text",
+              "name": "Methodology Note",
+              "x": 72,
+              "y": 808,
+              "w": 672,
+              "h": 64,
+              "text": "Data Governance: All metrics are automatically validated by pipeline quality checks (unique employee IDs, non-null identifiers, bounded tenure range) prior to publication.",
+              "textStyle": "caption",
+              "fontSize": 13,
+              "color": "token:textMuted"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pg_sheet",
+      "name": "Data Sheet",
+      "nodes": [
+        {
+          "id": "f_sheet_1",
+          "type": "frame",
+          "name": "Workbook Focus",
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 800,
+          "fill": "token:background",
+          "role": "sheet",
+          "preset": "sheet",
+          "clip": true,
+          "notes": "Dedicated spreadsheet focus frame for Excel export.",
+          "export": { "pdf": false, "pptx": false, "docx": false, "html": false, "xlsx": true },
+          "children": [
+            {
+              "id": "s_pie",
+              "type": "chart",
+              "name": "Headcount Mix",
+              "x": 40,
+              "y": 40,
+              "w": 520,
+              "h": 360,
+              "text": "Headcount Share by Division",
+              "chartType": "doughnut",
+              "showLegend": true,
+              "showValues": true,
+              "data": { "categories": [], "series": [] },
+              "bind": {
+                "dataset": "division_scorecard",
+                "categoryColumn": "division",
+                "valueColumns": ["headcount"]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "components": [],
+  "pipeline": {
+    "engine": "duckdb",
+    "nodes": [
+      {
+        "id": "p1",
+        "kind": "extract",
+        "op": "inline",
+        "name": "employees_raw",
+        "x": 40,
+        "y": 120,
+        "note": "Sample HRIS employee roster for prototyping",
+        "config": {
+          "columns": ["emp_id", "division", "status", "tenure_years", "salary_k", "attrition_type", "month"],
+          "rows": [
+            ["E001", "Engineering", "Active", 5.2, 162, "None", "2026-08"],
+            ["E002", "Engineering", "Active", 4.1, 155, "None", "2026-08"],
+            ["E003", "Engineering", "Active", 6.4, 178, "None", "2026-09"],
+            ["E004", "Engineering", "Active", 2.8, 144, "None", "2026-09"],
+            ["E005", "Engineering", "Separated", 1.5, 138, "Voluntary", "2026-09"],
+            ["E006", "Engineering", "Active", 3.9, 158, "None", "2026-10"],
+            ["E007", "Product", "Active", 4.7, 148, "None", "2026-08"],
+            ["E008", "Product", "Active", 3.2, 140, "None", "2026-09"],
+            ["E009", "Product", "Separated", 1.9, 135, "Voluntary", "2026-10"],
+            ["E010", "Product", "Active", 5.0, 152, "None", "2026-11"],
+            ["E011", "Sales", "Active", 3.6, 122, "None", "2026-08"],
+            ["E012", "Sales", "Separated", 1.2, 110, "Voluntary", "2026-08"],
+            ["E013", "Sales", "Separated", 0.9, 105, "Involuntary", "2026-09"],
+            ["E014", "Sales", "Active", 4.4, 130, "None", "2026-10"],
+            ["E015", "Sales", "Separated", 1.7, 115, "Voluntary", "2026-11"],
+            ["E016", "Operations", "Active", 6.1, 108, "None", "2026-08"],
+            ["E017", "Operations", "Active", 4.8, 102, "None", "2026-09"],
+            ["E018", "Operations", "Separated", 2.1, 98, "Involuntary", "2026-11"],
+            ["E019", "Finance", "Active", 5.5, 134, "None", "2026-10"],
+            ["E020", "Finance", "Active", 3.8, 126, "None", "2026-11"]
+          ]
+        }
+      },
+      {
+        "id": "p2",
+        "kind": "transform",
+        "op": "filter",
+        "name": "employees_filtered",
+        "x": 260,
+        "y": 120,
+        "note": "Filter by minimum tenure parameter",
+        "config": {
+          "where": "tenure_years >= ${min_tenure}"
+        }
+      },
+      {
+        "id": "p3",
+        "kind": "quality",
+        "op": "validate",
+        "name": "employees_validated",
+        "x": 480,
+        "y": 120,
+        "note": "Verify employee ID integrity and valid tenure bounds",
+        "config": {
+          "rules": [
+            { "column": "emp_id", "check": "not_null" },
+            { "column": "emp_id", "check": "unique" },
+            { "column": "tenure_years", "check": "range", "arg": [0, 50] }
+          ],
+          "onFail": "fail"
+        }
+      },
+      {
+        "id": "p4",
+        "kind": "transform",
+        "op": "aggregate",
+        "name": "division_metrics",
+        "x": 720,
+        "y": 60,
+        "note": "Roll up headcount, tenure, salary, and attrition by division",
+        "config": {
+          "groupBy": "division",
+          "measures": "COUNT(*) AS headcount, ROUND(AVG(tenure_years), 1) AS avg_tenure, ROUND(AVG(salary_k), 1) AS avg_salary_k, ROUND(100.0 * SUM(CASE WHEN status = 'Separated' THEN 1 ELSE 0 END) / COUNT(*), 1) AS attrition_pct"
+        }
+      },
+      {
+        "id": "p5",
+        "kind": "publish",
+        "op": "dataset",
+        "name": "division_scorecard",
+        "x": 960,
+        "y": 60,
+        "note": "Published division scorecard for KPIs and tables",
+        "config": {}
+      },
+      {
+        "id": "p6",
+        "kind": "load",
+        "op": "write_csv",
+        "name": "scorecard_csv",
+        "x": 1180,
+        "y": 60,
+        "note": "Export scorecard snapshot to CSV",
+        "config": {
+          "path": "output/division_scorecard.csv"
+        }
+      },
+      {
+        "id": "p7",
+        "kind": "transform",
+        "op": "sql",
+        "name": "monthly_separations",
+        "x": 720,
+        "y": 210,
+        "note": "Monthly voluntary vs involuntary separations",
+        "config": {
+          "sql": "SELECT month, SUM(CASE WHEN attrition_type = 'Voluntary' THEN 1 ELSE 0 END) AS voluntary, SUM(CASE WHEN attrition_type = 'Involuntary' THEN 1 ELSE 0 END) AS involuntary FROM {{input}} GROUP BY month ORDER BY month"
+        }
+      },
+      {
+        "id": "p8",
+        "kind": "publish",
+        "op": "dataset",
+        "name": "attrition_trend",
+        "x": 960,
+        "y": 210,
+        "note": "Published monthly attrition trend for charts",
+        "config": {}
+      }
+    ],
+    "edges": [
+      { "id": "e1", "from": "p1", "to": "p2" },
+      { "id": "e2", "from": "p2", "to": "p3" },
+      { "id": "e3", "from": "p3", "to": "p4" },
+      { "id": "e4", "from": "p4", "to": "p5" },
+      { "id": "e5", "from": "p5", "to": "p6" },
+      { "id": "e6", "from": "p3", "to": "p7" },
+      { "id": "e7", "from": "p7", "to": "p8" }
+    ]
+  },
+  "outputs": {
+    "pdf": { "enabled": true },
+    "pptx": { "enabled": true },
+    "docx": { "enabled": true },
+    "xlsx": { "enabled": true },
+    "html": { "enabled": true },
+    "markdown": { "enabled": true }
+  }
+}

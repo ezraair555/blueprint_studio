@@ -1,0 +1,278 @@
+/* Blueprint Studio — Application Bootstrap, Topbar Menus & Workspace Router */
+(function () {
+  'use strict';
+  const BP = window.BP;
+  const U = BP.util;
+  const A = (BP.app = {});
+
+  A.switchWorkspace = function (ws) {
+    BP.state.ui.ws = ws;
+    document.querySelectorAll('.ws-tab').forEach(b => b.classList.toggle('active', b.dataset.ws === ws));
+    ['design', 'flow', 'themes', 'blueprint'].forEach(k => {
+      document.getElementById('ws-' + k).classList.toggle('hidden', k !== ws);
+    });
+    if (ws === 'design') { BP.render.world(); BP.panels.renderInspector(); }
+    else if (ws === 'flow') BP.flow.render();
+    else if (ws === 'themes') BP.themes.render();
+    else if (ws === 'blueprint') BP.blueprint.render();
+  };
+
+  function updateHistoryBtns() {
+    document.getElementById('btn-undo').disabled = BP.history.idx <= 0;
+    document.getElementById('btn-redo').disabled = BP.history.idx >= BP.history.stack.length - 1;
+  }
+
+  function updateEnginePill() {
+    const pill = document.getElementById('engine-pill');
+    const eng = BP.state.engine;
+    pill.classList.toggle('on', eng.online);
+    pill.classList.toggle('off', !eng.online);
+    pill.querySelector('.lbl').textContent = eng.online ? 'Engine online' : 'Engine offline';
+  }
+
+  function applyUiTheme() {
+    document.documentElement.classList.toggle('light', BP.state.ui.uiTheme === 'light');
+  }
+
+  function openServerProjectsModal() {
+    if (!BP.requireEngine('Opening workspace projects')) return;
+    BP.api('/api/projects').then(res => {
+      const list = res.projects || [];
+      BP.modal({
+        title: 'Workspace Projects',
+        body: list.length ? list.map(p => `
+          <div class="row" style="padding:8px;border-bottom:1px solid var(--border)">
+            <div class="grow"><b>${U.esc(p.name)}</b><div class="hint mono">${U.esc(p.slug)} · ${U.esc((p.updated || '').slice(0, 16))}</div></div>
+            <button class="btn sm primary" data-open-slug="${U.esc(p.slug)}">Open</button>
+          </div>`).join('') : '<div class="empty">No saved projects in workspace yet. Use File → Save to Workspace.</div>',
+        onMount: (root) => {
+          root.querySelectorAll('[data-open-slug]').forEach(b => b.onclick = async () => {
+            try {
+              const r = await BP.api('/api/projects/' + encodeURIComponent(b.dataset.openSlug));
+              if (r.blueprint) { BP.setDoc(r.blueprint); BP.canvas.fit(); BP.toast('Opened ' + r.blueprint.meta.name); }
+              BP.closeModal();
+            } catch (e) { BP.toast(e.message, true); }
+          });
+        }
+      });
+    }).catch(e => BP.toast(e.message, true));
+  }
+
+  function openShortcutsModal() {
+    const rows = [
+      ['Select / Move', 'V'], ['Hand / Pan', 'H or Space+Drag'], ['Frame / Artboard', 'F'],
+      ['Rectangle / Ellipse', 'R / O'], ['Line / Arrow', 'L / Shift+L'], ['Text / Image', 'T / I'],
+      ['KPI / Chart / Table / Note', 'K / C / G / N'],
+      ['Zoom in / out / 100%', 'Ctrl + / - / 0'], ['Zoom to fit / selection', 'Shift+1 / Shift+2'],
+      ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z'], ['Copy / Paste / Duplicate', 'Ctrl+C / V / D'],
+      ['Group / Ungroup', 'Ctrl+G / Ctrl+Shift+G'], ['Create Component', 'Ctrl+Alt+K'],
+      ['Bring to front / Send to back', '] / ['], ['Nudge 1px / 10px', 'Arrows / Shift+Arrows']
+    ];
+    BP.modal({
+      title: 'Keyboard Shortcuts',
+      body: `<div class="kbd-list">${rows.map(([a, b]) => `<span>${U.esc(a)}</span><kbd>${U.esc(b)}</kbd>`).join('')}</div>`
+    });
+  }
+
+  function openImportDocModal(preloadedFile) {
+    if (!BP.requireEngine('Importing PDF, PPTX, DOCX, XLSX, CSV or HTML documents into the editable canvas')) return;
+    let pickedFile = preloadedFile || null;
+    BP.modal({
+      title: 'Import File to Editable Canvas',
+      body: `
+        <div class="dropzone" id="imp-drop">
+          <div style="margin:0 auto 6px;width:22px">${BP.icon('upload')}</div>
+          <div id="imp-drop-lbl"><b>${pickedFile ? U.esc(pickedFile.name) : 'Drop a document here or click to browse'}</b></div>
+          <div class="hint">.pptx · .potx · .docx · .dotx · .xlsx · .xltx · .csv · .html · .pdf</div>
+        </div>
+        <input type="file" id="imp-file-inp" accept=".pptx,.potx,.docx,.dotx,.xlsx,.xltx,.csv,.html,.htm,.pdf" class="hidden" />
+        <div style="margin-top:12px">
+          <div class="lbl" style="margin-bottom:4px">Import mode</div>
+          <label class="check"><input type="radio" name="imp-mode" value="new" checked /> Start a new blueprint from this file</label>
+          <label class="check"><input type="radio" name="imp-mode" value="append" /> Add imported page(s) to my current blueprint</label>
+          <label class="check" style="margin-top:6px"><input type="checkbox" id="imp-theme" checked /> Also extract &amp; apply corporate theme (colors, fonts, THEME.md)</label>
+        </div>
+        <div id="imp-status" class="hint" style="margin-top:10px"></div>`,
+      onMount: (root) => {
+        const dz = root.querySelector('#imp-drop');
+        const fi = root.querySelector('#imp-file-inp');
+        const lbl = root.querySelector('#imp-drop-lbl');
+        const setFile = (f) => { if (!f) return; pickedFile = f; lbl.innerHTML = `<b>${U.esc(f.name)}</b> <span class="muted">(${Math.max(1, Math.round(f.size / 1024))} KB)</span>`; };
+        dz.onclick = () => fi.click();
+        fi.onchange = () => { if (fi.files && fi.files[0]) setFile(fi.files[0]); };
+        dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('over'); };
+        dz.ondragleave = () => dz.classList.remove('over');
+        dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove('over'); if (e.dataTransfer.files && e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]); };
+      },
+      buttons: [
+        { label: 'Cancel' },
+        {
+          label: 'Import to Canvas', primary: true,
+          onClick: (root) => {
+            if (!pickedFile) { BP.toast('Choose a file first', true); return false; }
+            const mode = root.querySelector('input[name="imp-mode"]:checked').value;
+            const extractTheme = root.querySelector('#imp-theme').checked;
+            const st = root.querySelector('#imp-status');
+            st.textContent = `Importing ${pickedFile.name}…`;
+            (async () => {
+              try {
+                const data = await U.fileToBase64(pickedFile);
+                const res = await BP.api('/api/import', { name: pickedFile.name, data, extractTheme });
+                const imp = res.blueprint;
+                if (mode === 'append' && BP.state.doc) {
+                  (imp.pages || []).forEach(pg => BP.state.doc.pages.push(pg));
+                  if (imp.pipeline && imp.pipeline.nodes && imp.pipeline.nodes.length) {
+                    const baseY = (BP.state.doc.pipeline.nodes || []).length ? 340 : 0;
+                    imp.pipeline.nodes.forEach(n => { n.y = (n.y || 0) + baseY; BP.state.doc.pipeline.nodes.push(n); });
+                    (imp.pipeline.edges || []).forEach(e => BP.state.doc.pipeline.edges.push(e));
+                  }
+                  if (extractTheme && imp.theme) BP.state.doc.theme = imp.theme;
+                  BP.state.ui.pageId = imp.pages[0].id;
+                  BP.reindex(); BP.commit('Import ' + pickedFile.name); BP.emit('doc');
+                } else {
+                  BP.setDoc(imp);
+                }
+                A.switchWorkspace('design');
+                setTimeout(() => BP.canvas.fit(), 30);
+                BP.closeModal();
+                BP.toast((res.report && res.report[0]) || `Imported ${pickedFile.name}`);
+              } catch (err) {
+                st.textContent = 'Error: ' + err.message;
+                BP.toast('Import failed: ' + err.message, true);
+              }
+            })();
+            return false;
+          }
+        }
+      ]
+    });
+  }
+
+  function initTopbar() {
+    const nameInp = document.getElementById('project-name');
+    const syncName = () => { nameInp.value = BP.state.doc.meta.name || 'Untitled Blueprint'; };
+    nameInp.onchange = () => {
+      BP.state.doc.meta.name = nameInp.value.trim() || 'Untitled Blueprint';
+      BP.state.doc.meta.slug = U.slug(BP.state.doc.meta.name);
+      BP.commit('Rename project');
+    };
+    BP.on('doc', syncName);
+    syncName();
+
+    document.querySelectorAll('.ws-tab').forEach(b => b.onclick = () => A.switchWorkspace(b.dataset.ws));
+    document.getElementById('btn-undo').onclick = BP.undo;
+    document.getElementById('btn-redo').onclick = BP.redo;
+    document.getElementById('btn-shortcuts').onclick = openShortcutsModal;
+    document.getElementById('btn-ui-theme').onclick = () => {
+      BP.state.ui.uiTheme = BP.state.ui.uiTheme === 'dark' ? 'light' : 'dark';
+      applyUiTheme(); BP.save();
+    };
+    document.getElementById('engine-pill').onclick = () => {
+      BP.checkEngine().then(ok => BP.toast(ok ? 'Python engine connected' : 'Python engine offline', !ok));
+    };
+    document.getElementById('btn-quick-build').onclick = () => {
+      A.switchWorkspace('blueprint');
+      BP.blueprint.renderOutputs();
+    };
+
+    const openInp = document.getElementById('open-file-input');
+    openInp.onchange = async () => {
+      const f = openInp.files && openInp.files[0]; if (!f) return;
+      try {
+        const json = JSON.parse(await U.readAs(f, 'text'));
+        BP.setDoc(json); BP.canvas.fit(); BP.toast('Opened ' + BP.state.doc.meta.name);
+      } catch (e) { BP.toast('Invalid blueprint JSON: ' + e.message, true); }
+      openInp.value = '';
+    };
+
+    document.getElementById('btn-import-doc').onclick = () => openImportDocModal();
+    document.getElementById('btn-file-menu').onclick = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      BP.menu(r.left, r.bottom + 4, [
+        { label: 'New blank blueprint', icon: 'file', action: () => { BP.setDoc(BP.newDoc('Untitled Blueprint')); BP.canvas.fit(); } },
+        { label: 'Load starter demo (Workforce)', icon: 'sparkles', action: () => { BP.setDoc(BP.starterDoc()); BP.canvas.fit(); } },
+        'sep',
+        { label: 'Import PDF / PPTX / DOCX / XLSX / HTML…', icon: 'upload', action: () => openImportDocModal() },
+        { label: 'Open .blueprint.json…', icon: 'folder', action: () => openInp.click() },
+        { label: 'Open from Engine Workspace…', icon: 'database', action: openServerProjectsModal },
+        { label: 'Save to Engine Workspace', icon: 'save', action: async () => {
+          if (!BP.requireEngine('Saving to the workspace folder')) return;
+          try { await BP.api('/api/projects', { blueprint: BP.state.doc }); BP.toast(`Saved ${BP.state.doc.meta.slug}.blueprint.json`); }
+          catch (err) { BP.toast(err.message, true); }
+        }},
+        'sep',
+        { label: 'Export .blueprint.json', icon: 'download', action: () => U.download(JSON.stringify(BP.state.doc, null, 2), `${BP.state.doc.meta.slug}.blueprint.json`, 'application/json') },
+        { label: 'Export standalone .ZIP bundle', icon: 'download', action: () => BP.blueprint.downloadBundle() }
+      ]);
+    };
+
+    document.getElementById('btn-edit-menu').onclick = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      const sel = BP.state.ui.selection;
+      BP.menu(r.left, r.bottom + 4, [
+        { label: 'Undo', icon: 'undo', kbd: 'Ctrl+Z', disabled: BP.history.idx <= 0, action: BP.undo },
+        { label: 'Redo', icon: 'redo', kbd: 'Ctrl+Shift+Z', disabled: BP.history.idx >= BP.history.stack.length - 1, action: BP.redo },
+        'sep',
+        { label: 'Copy', icon: 'copy', kbd: 'Ctrl+C', disabled: !sel.length, action: BP.canvas.copy },
+        { label: 'Paste', icon: 'file', kbd: 'Ctrl+V', action: () => BP.canvas.paste(24) },
+        { label: 'Duplicate', icon: 'copy', kbd: 'Ctrl+D', disabled: !sel.length, action: BP.canvas.duplicate },
+        'sep',
+        { label: 'Group', icon: 'group', kbd: 'Ctrl+G', disabled: sel.length < 2, action: BP.canvas.group },
+        { label: 'Ungroup', icon: 'group', kbd: 'Ctrl+Shift+G', disabled: !sel.length, action: BP.canvas.ungroup },
+        { label: 'Create component', icon: 'component', kbd: 'Ctrl+Alt+K', disabled: !sel.length, action: BP.canvas.createComponent },
+        'sep',
+        { label: 'Delete', icon: 'trash', kbd: 'Del', disabled: !sel.length, action: BP.canvas.deleteSelection }
+      ]);
+    };
+
+    window.addEventListener('keydown', e => {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (e.key === '?') openShortcutsModal();
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    BP.hydrateIcons();
+    if (!BP.load()) BP.state.doc = BP.starterDoc();
+    BP.state.ui.pageId = BP.state.ui.pageId && BP.state.doc.pages.some(p => p.id === BP.state.ui.pageId)
+      ? BP.state.ui.pageId : BP.state.doc.pages[0].id;
+    BP.reindex();
+    applyUiTheme();
+
+    BP.canvas.init();
+    BP.panels.init();
+    BP.flow.init();
+    BP.themes.init();
+    BP.blueprint.init();
+    initTopbar();
+
+    BP.on('history', updateHistoryBtns);
+    BP.on('engine', updateEnginePill);
+    BP.resetHistory();
+
+    BP.panels.renderPages();
+    BP.panels.renderLayers();
+    BP.panels.renderInspector();
+    A.switchWorkspace('design');
+    setTimeout(() => BP.canvas.fit(), 30);
+
+    // Allow dragging & dropping a PDF/PPTX/DOCX/XLSX/CSV/HTML file directly onto the Design stage
+    const stage = document.getElementById('stage');
+    if (stage) {
+      stage.addEventListener('dragover', e => {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) e.preventDefault();
+      });
+      stage.addEventListener('drop', e => {
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!f) return;
+        if (/\.(pptx|potx|docx|dotx|xlsx|xltx|csv|html|htm|pdf)$/i.test(f.name)) {
+          e.preventDefault();
+          openImportDocModal(f);
+        }
+      });
+    }
+
+    BP.checkEngine();
+  });
+})();

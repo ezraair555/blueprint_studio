@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blueprint Studio — Design · Data Flow · Themes · Blueprints</title>
+  <link rel="stylesheet" href="css/studio.css" />
+</head>
+<body>
+  <!-- ================= TOP BAR ================= -->
+  <header id="topbar">
+    <div class="brand">
+      <div class="brand-mark" data-icon="layers-3"></div>
+      <span class="brand-name">Blueprint Studio</span>
+    </div>
+    <button class="menu-btn" id="btn-file-menu" title="File menu"><span>File</span><span data-icon="chevron-down" data-sm></span></button>
+    <button class="menu-btn" id="btn-edit-menu" title="Edit menu"><span>Edit</span><span data-icon="chevron-down" data-sm></span></button>
+    <button class="btn sm" id="btn-import-doc" title="Upload an existing PDF, PPTX, DOCX, XLSX, CSV or HTML file to start designing"><span data-icon="upload" data-sm></span>Import File</button>
+    <input id="project-name" spellcheck="false" title="Project name" />
+
+    <nav class="ws-tabs" aria-label="Workspaces">
+      <button class="ws-tab" data-ws="design"><span data-icon="frame"></span>Design</button>
+      <button class="ws-tab" data-ws="flow"><span data-icon="git-branch"></span>Data Flow</button>
+      <button class="ws-tab" data-ws="themes"><span data-icon="palette"></span>Themes</button>
+      <button class="ws-tab" data-ws="blueprint"><span data-icon="file-code"></span>Blueprint &amp; Build</button>
+    </nav>
+
+    <div class="topbar-right">
+      <button class="icon-btn" id="btn-undo" title="Undo (Ctrl+Z)"><span data-icon="undo"></span></button>
+      <button class="icon-btn" id="btn-redo" title="Redo (Ctrl+Shift+Z)"><span data-icon="redo"></span></button>
+      <button class="engine-pill" id="engine-pill" title="Python engine status — click to re-check"><span class="dot"></span><span class="lbl">Engine…</span></button>
+      <button class="icon-btn" id="btn-ui-theme" title="Toggle light/dark UI"><span data-icon="sun-moon"></span></button>
+      <button class="icon-btn" id="btn-shortcuts" title="Keyboard shortcuts (?)"><span data-icon="keyboard"></span></button>
+      <button class="btn primary" id="btn-quick-build" title="Render all enabled outputs"><span data-icon="play"></span>Build</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ================= DESIGN ================= -->
+    <section class="ws" id="ws-design">
+      <aside class="panel left">
+        <div class="panel-tabs">
+          <button class="panel-tab active" data-left-tab="layers">Layers</button>
+          <button class="panel-tab" data-left-tab="assets">Assets</button>
+        </div>
+        <div id="left-layers" class="grow" style="display:flex;flex-direction:column;min-height:0">
+          <div class="section" style="padding:8px 6px 6px">
+            <div class="section-head" style="padding:0 6px;margin-bottom:4px"><span>Pages</span><button class="icon-btn" id="btn-add-page" title="Add page"><span data-icon="plus"></span></button></div>
+            <div class="pages-list scroll" id="pages-list"></div>
+          </div>
+          <div class="section-head" style="padding:10px 12px 2px;margin:0"><span>Layers</span><span class="muted mono" id="layer-count"></span></div>
+          <div class="layers scroll" id="layers"></div>
+        </div>
+        <div id="left-assets" class="grow scroll hidden"></div>
+      </aside>
+
+      <div class="stage" id="stage" tabindex="0">
+        <div id="viewport">
+          <div id="world"></div>
+          <div id="overlay"></div>
+        </div>
+        <div class="toolbar" id="toolbar"></div>
+        <div class="zoombar">
+          <button class="icon-btn" id="btn-zoom-out" title="Zoom out (Ctrl -)"><span data-icon="minus"></span></button>
+          <div class="zv" id="zoom-val" title="Zoom menu">100%</div>
+          <button class="icon-btn" id="btn-zoom-in" title="Zoom in (Ctrl +)"><span data-icon="plus"></span></button>
+        </div>
+        <div class="canvas-hint" id="canvas-hint"></div>
+      </div>
+
+      <aside class="panel right">
+        <div class="panel-tabs">
+          <button class="panel-tab active" data-right-tab="design">Design</button>
+          <button class="panel-tab" data-right-tab="data">Data</button>
+          <button class="panel-tab" data-right-tab="export">Export</button>
+        </div>
+        <div id="inspector" class="grow scroll"></div>
+      </aside>
+    </section>
+
+    <!-- ================= DATA FLOW (ELT) ================= -->
+    <section class="ws hidden" id="ws-flow">
+      <aside class="panel left">
+        <div class="section"><div class="section-head"><span>ELT Nodes</span></div><div class="hint">Click to add. Drag from a node's right port to another node's left port to connect. Edges run in creation order (first = left input).</div></div>
+        <div class="section grow scroll" id="flow-palette"></div>
+      </aside>
+      <div class="flow-center">
+        <div class="stage">
+          <div id="flow-viewport" class="scroll">
+            <div id="flow-world">
+              <svg id="flow-edges"></svg>
+              <div id="flow-nodes"></div>
+            </div>
+          </div>
+        </div>
+        <div class="drawer" id="flow-drawer">
+          <div class="drawer-head">
+            <div class="seg" id="flow-drawer-tabs">
+              <button data-dtab="code" class="active">pipeline.py</button>
+              <button data-dtab="preview">Run preview</button>
+              <button data-dtab="mermaid">Mermaid</button>
+            </div>
+            <span class="muted" id="flow-drawer-status" style="margin-left:8px"></span>
+            <div class="grow"></div>
+            <button class="btn sm" id="btn-flow-arrange"><span data-icon="layout-grid" data-sm></span>Auto-arrange</button>
+            <button class="btn sm" id="btn-flow-refresh"><span data-icon="refresh" data-sm></span>Generate</button>
+            <button class="btn sm primary" id="btn-flow-run"><span data-icon="play" data-sm></span>Run</button>
+            <button class="btn sm" id="btn-flow-copy"><span data-icon="copy" data-sm></span>Copy</button>
+            <button class="icon-btn" id="btn-flow-drawer-toggle" title="Collapse"><span data-icon="chevron-down"></span></button>
+          </div>
+          <div class="drawer-body scroll" id="flow-drawer-body"></div>
+        </div>
+      </div>
+      <aside class="panel right"><div id="flow-inspector" class="grow scroll"></div></aside>
+    </section>
+
+    <!-- ================= THEMES ================= -->
+    <section class="ws hidden" id="ws-themes">
+      <aside class="panel left">
+        <div class="section">
+          <div class="section-head"><span>Extract from sample files</span></div>
+          <div class="dropzone" id="theme-drop">
+            <div data-icon="upload" style="margin:0 auto 6px;width:22px"></div>
+            <div><b>Drop corporate samples</b></div>
+            <div class="hint">.pptx .potx .docx .dotx .xlsx .xltx .pdf .html .css</div>
+          </div>
+          <input type="file" id="theme-file-input" multiple accept=".pptx,.potx,.docx,.dotx,.xlsx,.xltx,.pdf,.html,.htm,.css" class="hidden" />
+          <div id="theme-files"></div>
+          <div class="field" style="margin-top:10px"><label>Theme name</label><input class="inp" id="theme-extract-name" placeholder="e.g. Acme Corporate" /></div>
+          <button class="btn primary block" id="btn-theme-extract"><span data-icon="sparkles"></span>Extract theme → THEME.md</button>
+        </div>
+        <div class="section grow scroll" style="flex:1">
+          <div class="section-head"><span>Theme library</span><button class="icon-btn" id="btn-theme-import" title="Import THEME.md or theme.json"><span data-icon="upload"></span></button></div>
+          <input type="file" id="theme-import-input" accept=".md,.json" class="hidden" />
+          <div id="theme-library"></div>
+        </div>
+      </aside>
+      <div class="stage scroll" style="overflow:auto"><div class="theme-editor" id="theme-editor"></div></div>
+      <aside class="panel right">
+        <div class="drawer-head" style="background:var(--panel)">
+          <b>THEME.md</b><span class="muted" id="theme-md-status"></span><div class="grow"></div>
+          <div class="seg" id="theme-md-mode"><button data-m="preview" class="active">Preview</button><button data-m="raw">Raw</button></div>
+          <button class="icon-btn" id="btn-theme-md-copy" title="Copy"><span data-icon="copy"></span></button>
+          <button class="icon-btn" id="btn-theme-md-dl" title="Download THEME.md"><span data-icon="download"></span></button>
+        </div>
+        <div class="grow scroll" id="theme-md"></div>
+      </aside>
+    </section>
+
+    <!-- ================= BLUEPRINT & BUILD ================= -->
+    <section class="ws hidden" id="ws-blueprint">
+      <aside class="panel left"><div class="grow scroll" id="bp-left"></div></aside>
+      <div class="stage" style="display:flex;flex-direction:column">
+        <div class="file-tabs" id="bp-file-tabs"></div>
+        <div class="drawer-head" style="background:var(--canvas);border-bottom:1px solid var(--border)">
+          <span class="mono muted" id="bp-file-name"></span><div class="grow"></div>
+          <div class="seg" id="bp-view-mode"><button data-m="preview" class="active">Preview</button><button data-m="raw">Raw</button></div>
+          <button class="btn sm" id="btn-bp-regen"><span data-icon="refresh" data-sm></span>Regenerate</button>
+          <button class="btn sm" id="btn-bp-copy"><span data-icon="copy" data-sm></span>Copy</button>
+          <button class="btn sm" id="btn-bp-dl"><span data-icon="download" data-sm></span>Download</button>
+        </div>
+        <div class="grow scroll" id="bp-view"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toasts"></div>
+  <input type="file" id="open-file-input" accept=".json" class="hidden" />
+  <input type="file" id="image-file-input" accept="image/*" class="hidden" />
+
+  <script src="js/core.js"></script>
+  <script src="js/render.js"></script>
+  <script src="js/canvas.js"></script>
+  <script src="js/panels.js"></script>
+  <script src="js/flow.js"></script>
+  <script src="js/themes.js"></script>
+  <script src="js/blueprint.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

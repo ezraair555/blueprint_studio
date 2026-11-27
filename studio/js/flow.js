@@ -1,0 +1,893 @@
+/* Blueprint Studio — ELT Data Flow Visual Editor */
+(function () {
+  'use strict';
+  const BP = window.BP;
+  const U = BP.util;
+  const F = (BP.flow = {});
+
+  const KIND_META = {
+    extract:   { label: 'Extract',   color: '#0EA5E9' },
+    transform: { label: 'Transform', color: '#6366F1' },
+    quality:   { label: 'Quality',   color: '#F59E0B' },
+    load:      { label: 'Load',      color: '#10B981' },
+    publish:   { label: 'Publish',   color: '#EC4899' }
+  };
+
+  const OPS = [
+    // Extract
+    { kind: 'extract', op: 'csv',       label: 'CSV file',     icon: 'file',     def: () => ({ path: 'data/input.csv', delimiter: ',', header: true }) },
+    { kind: 'extract', op: 'parquet',   label: 'Parquet',      icon: 'database', def: () => ({ path: 'data/*.parquet' }) },
+    { kind: 'extract', op: 'excel',     label: 'Excel sheet',  icon: 'sheet',    def: () => ({ path: 'data/input.xlsx', sheet: '' }) },
+    { kind: 'extract', op: 'json',      label: 'JSON file',    icon: 'file-code',def: () => ({ path: 'data/input.json' }) },
+    { kind: 'extract', op: 'sql_db',    label: 'SQL database', icon: 'database', def: () => ({ connection: 'env:DATABASE_URL', query: 'SELECT * FROM table_name' }) },
+    { kind: 'extract', op: 'http_json', label: 'HTTP JSON',    icon: 'globe',    def: () => ({ url: 'https://api.example.com/items', recordPath: '' }) },
+    { kind: 'extract', op: 'inline',    label: 'Inline sample',icon: 'table',    def: () => ({ columns: ['id', 'category', 'value'], rows: [[1, 'A', 100], [2, 'B', 200]] }) },
+    // Transform
+    { kind: 'transform', op: 'sql',       label: 'DuckDB SQL', icon: 'code',     def: () => ({ sql: 'SELECT * FROM {{input}}' }) },
+    { kind: 'transform', op: 'filter',    label: 'Filter rows',icon: 'filter',   def: () => ({ where: 'value > 0' }) },
+    { kind: 'transform', op: 'select',    label: 'Select cols',icon: 'columns',  def: () => ({ columns: '*' }) },
+    { kind: 'transform', op: 'join',      label: 'Join',       icon: 'merge',    def: () => ({ how: 'left', on: 'l.id = r.id' }) },
+    { kind: 'transform', op: 'aggregate', label: 'Aggregate',  icon: 'sigma',    def: () => ({ groupBy: 'category', measures: 'COUNT(*) AS n, SUM(value) AS total' }) },
+    { kind: 'transform', op: 'dedupe',    label: 'Deduplicate',icon: 'copy-x',   def: () => ({ keys: 'id' }) },
+    { kind: 'transform', op: 'python',    label: 'Python fn',  icon: 'file-code',def: () => ({ code: 'def transform(df, params):\n    return df\n' }) },
+    // Quality
+    { kind: 'quality', op: 'validate',  label: 'Validate',     icon: 'shield',   def: () => ({ rules: [{ column: 'id', check: 'not_null', arg: '' }], onFail: 'warn' }) },
+    // Load
+    { kind: 'load', op: 'write_csv',     label: 'Write CSV',     icon: 'save',     def: () => ({ path: 'out/result.csv' }) },
+    { kind: 'load', op: 'write_parquet', label: 'Write Parquet', icon: 'save',     def: () => ({ path: 'out/result.parquet' }) },
+    { kind: 'load', op: 'write_excel',   label: 'Write Excel',   icon: 'sheet',    def: () => ({ path: 'out/result.xlsx' }) },
+    { kind: 'load', op: 'write_duckdb',  label: 'Write DuckDB',  icon: 'database', def: () => ({ database: 'out/warehouse.duckdb', table: 'result', mode: 'replace' }) },
+    { kind: 'load', op: 'write_db',      label: 'Write SQL DB',  icon: 'database', def: () => ({ connection: 'env:DATABASE_URL', table: 'result', mode: 'replace' }) },
+    // Publish
+    { kind: 'publish', op: 'dataset',   label: 'Publish dataset',icon: 'link',     def: () => ({}) }
+  ];
+
+  const opMeta = (op) => OPS.find(o => o.op === op) || OPS[0];
+  const pipe = () => BP.state.doc.pipeline;
+
+  let drawerTab = 'code';
+  let selEdgeId = null;
+  let generatedCode = '';
+  let lastRun = null;
+
+  function summaryText(n) {
+    const c = n.config || {};
+    if (c.path) return c.path;
+    if (c.table) return c.table;
+    if (c.url) return c.url;
+    if (c.where) return 'WHERE ' + c.where;
+    if (c.groupBy) return 'BY ' + c.groupBy;
+    if (c.on) return (c.how || 'left').toUpperCase() + ' ON ' + c.on;
+    if (c.sql) return c.sql.replace(/\s+/g, ' ').slice(0, 40);
+    if (n.op === 'validate') return `${(c.rules || []).length} rule(s) · ${c.onFail || 'warn'}`;
+    if (n.op === 'inline') return `${(c.rows || []).length} rows`;
+    if (n.op === 'dataset') return 'Bound dataset';
+    return n.note || n.op;
+  }
+
+  F.mermaid = function () {
+    const p = pipe();
+    const lines = ['flowchart LR'];
+    (p.nodes || []).forEach(n => {
+      const id = U.ident(n.id);
+      const lbl = `${n.name} (${n.op})`.replace(/"/g, "'");
+      if (n.kind === 'extract') lines.push(`  ${id}[("${lbl}")]`);
+      else if (n.kind === 'publish' || n.kind === 'load') lines.push(`  ${id}(["${lbl}"])`);
+      else if (n.kind === 'quality') lines.push(`  ${id}{{"${lbl}"}}`);
+      else lines.push(`  ${id}["${lbl}"]`);
+    });
+    (p.edges || []).forEach(e => {
+      lines.push(`  ${U.ident(e.from)} --> ${U.ident(e.to)}`);
+    });
+    return lines.join('\n');
+  };
+
+  /** Client-side fallback pipeline.py preview when Python engine is offline. */
+  F.fallbackCode = function () {
+    const p = pipe();
+    const params = BP.state.doc.params || [];
+    const header = [
+      '#!/usr/bin/env python3',
+      `"""${BP.state.doc.meta.name} — Generated ELT Pipeline (DuckDB + pandas)"""`,
+      'import argparse, os, re',
+      'from pathlib import Path',
+      'import duckdb, pandas as pd',
+      '',
+      'def _sub(val, params):',
+      '    if not isinstance(val, str): return val',
+      '    return re.sub(r"\\$\\{(\\w+)\\}", lambda m: str(params.get(m.group(1), m.group(0))), val)',
+      ''
+    ];
+    const order = topoOrder(p);
+    const body = [];
+    order.forEach(n => {
+      const ins = (p.edges || []).filter(e => e.to === n.id).map(e => (p.nodes.find(x => x.id === e.from) || {}).name).filter(Boolean);
+      const fn = 'node_' + U.ident(n.name);
+      body.push(`def ${fn}(con, params, ctx):`);
+      body.push(`    """[${n.kind.toUpperCase()}:${n.op}] ${n.name} <- ${ins.join(', ') || 'source'}"""`);
+      const c = n.config || {};
+      if (n.op === 'csv') body.push(`    df = con.execute("SELECT * FROM read_csv_auto(?)", [_sub(${JSON.stringify(c.path || '')}, params)]).df()`);
+      else if (n.op === 'parquet') body.push(`    df = con.execute("SELECT * FROM read_parquet(?)", [_sub(${JSON.stringify(c.path || '')}, params)]).df()`);
+      else if (n.op === 'inline') body.push(`    df = pd.DataFrame(${JSON.stringify(c.rows || [])}, columns=${JSON.stringify(c.columns || [])})`);
+      else if (n.op === 'sql') body.push(`    sql = _sub(${JSON.stringify(c.sql || 'SELECT * FROM {{input}}')}, params).replace("{{input}}", ${JSON.stringify(ins[0] || '')})\n    df = con.execute(sql).df()`);
+      else if (n.op === 'filter') body.push(`    df = con.execute(f"SELECT * FROM ${ins[0] || 'src'} WHERE {_sub(${JSON.stringify(c.where || '1=1')}, params)}").df()`);
+      else if (n.op === 'aggregate') body.push(`    df = con.execute("SELECT ${c.groupBy ? c.groupBy + ', ' : ''}${c.measures || 'COUNT(*) AS n'} FROM ${ins[0] || 'src'}${c.groupBy ? ' GROUP BY ' + c.groupBy : ''}").df()`);
+      else if (n.op === 'dataset') body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}].copy()`);
+      else if (n.op === 'write_csv') body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}]\n    out = Path(_sub(${JSON.stringify(c.path || 'out.csv')}, params)); out.parent.mkdir(parents=True, exist_ok=True); df.to_csv(out, index=False)`);
+      else body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}].copy()  # op: ${n.op} (connect Python engine for full codegen)`);
+      body.push(`    con.register(${JSON.stringify(n.name)}, df)`);
+      body.push(`    ctx[${JSON.stringify(n.name)}] = df`);
+      body.push(`    return df\n`);
+    });
+    const pubNames = order.filter(n => n.op === 'dataset').map(n => n.name);
+    const runner = [
+      'def run(params=None):',
+      `    defaults = ${JSON.stringify(Object.fromEntries(params.map(x => [x.name, x.default])))}`,
+      '    p = {**defaults, **(params or {})}',
+      '    con = duckdb.connect()',
+      '    ctx = {}',
+      ...order.map(n => `    node_${U.ident(n.name)}(con, p, ctx)`),
+      `    return {k: ctx[k] for k in ${JSON.stringify(pubNames)} if k in ctx}`,
+      '',
+      'if __name__ == "__main__":',
+      '    ap = argparse.ArgumentParser()',
+      ...params.map(x => `    ap.add_argument("--${x.name}", default=${JSON.stringify(String(x.default))})`),
+      '    args = ap.parse_args()',
+      '    datasets = run(vars(args))',
+      '    for k, df in datasets.items(): print(k, df.shape)'
+    ];
+    return [...header, ...body, ...runner].join('\n');
+  };
+
+  function topoOrder(p) {
+    const nodes = p.nodes || [];
+    const edges = p.edges || [];
+    const indeg = new Map(nodes.map(n => [n.id, 0]));
+    edges.forEach(e => { if (indeg.has(e.to)) indeg.set(e.to, indeg.get(e.to) + 1); });
+    const q = nodes.filter(n => indeg.get(n.id) === 0);
+    const out = [];
+    const seen = new Set();
+    while (q.length) {
+      const n = q.shift();
+      if (seen.has(n.id)) continue;
+      seen.add(n.id); out.push(n);
+      edges.filter(e => e.from === n.id).forEach(e => {
+        const d = indeg.get(e.to) - 1; indeg.set(e.to, d);
+        if (d <= 0) { const t = nodes.find(x => x.id === e.to); if (t) q.push(t); }
+      });
+    }
+    nodes.forEach(n => { if (!seen.has(n.id)) out.push(n); });
+    return out;
+  }
+
+  F.renderPalette = function () {
+    const box = document.getElementById('flow-palette');
+    if (!box) return;
+    const kinds = ['extract', 'transform', 'quality', 'load', 'publish'];
+    box.innerHTML = kinds.map(k => {
+      const km = KIND_META[k];
+      const items = OPS.filter(o => o.kind === k);
+      return `<div class="palette-group"><h4>${km.label}</h4>${items.map(o => `
+        <button class="pal-item" data-add-op="${o.op}">
+          <span class="fic" style="background:${km.color}">${BP.icon(o.icon, true)}</span>
+          <span>${U.esc(o.label)}</span>
+        </button>`).join('')}</div>`;
+    }).join('');
+    box.querySelectorAll('[data-add-op]').forEach(b => b.onclick = () => {
+      const meta = opMeta(b.dataset.addOp);
+      const p = pipe();
+      const idx = p.nodes.length;
+      const baseName = U.ident(meta.op + '_' + (idx + 1));
+      const node = {
+        id: U.uid('p'), kind: meta.kind, op: meta.op, name: baseName,
+        config: meta.def(), x: 60 + (idx % 4) * 260, y: 60 + Math.floor(idx / 4) * 140, note: ''
+      };
+      p.nodes.push(node);
+      BP.state.ui.flowSel = node.id;
+      selEdgeId = null;
+      BP.commit('Add flow node');
+      F.render();
+    });
+  };
+
+  function deleteNode(id) {
+    const p = pipe();
+    const n = p.nodes.find(x => x.id === id);
+    if (!n) return;
+    p.nodes = p.nodes.filter(x => x.id !== id);
+    p.edges = p.edges.filter(e => e.from !== id && e.to !== id);
+    if (BP.state.ui.flowSel === id) BP.state.ui.flowSel = null;
+    BP.commit('Delete flow node');
+    F.render();
+    BP.toast(`Deleted "${n.name}"`);
+  }
+
+  function deleteEdge(id) {
+    const p = pipe();
+    const before = p.edges.length;
+    p.edges = p.edges.filter(e => e.id !== id);
+    if (p.edges.length === before) return;
+    if (selEdgeId === id) selEdgeId = null;
+    BP.commit('Delete connection');
+    F.render();
+    BP.toast('Removed connection');
+  }
+
+  function duplicateNode(id) {
+    const p = pipe();
+    const src = p.nodes.find(x => x.id === id);
+    if (!src) return;
+    const copy = U.clone(src);
+    copy.id = U.uid('p');
+    copy.name = U.ident(src.name + '_copy');
+    copy.x = src.x + 30;
+    copy.y = src.y + 30;
+    p.nodes.push(copy);
+    BP.state.ui.flowSel = copy.id;
+    selEdgeId = null;
+    BP.commit('Duplicate flow node');
+    F.render();
+    BP.toast(`Duplicated "${src.name}"`);
+  }
+
+  function disconnectNode(id, dir) {
+    const p = pipe();
+    const before = p.edges.length;
+    p.edges = p.edges.filter(e => {
+      if (dir === 'in') return e.to !== id;
+      if (dir === 'out') return e.from !== id;
+      return e.from !== id && e.to !== id;
+    });
+    if (p.edges.length === before) return;
+    BP.commit('Disconnect node');
+    F.render();
+    BP.toast('Disconnected links');
+  }
+
+  function addNodeAt(op, x, y) {
+    const meta = opMeta(op);
+    const p = pipe();
+    const idx = p.nodes.length;
+    const node = {
+      id: U.uid('p'), kind: meta.kind, op: meta.op, name: U.ident(meta.op + '_' + (idx + 1)),
+      config: meta.def(),
+      x: x != null ? Math.max(10, Math.round(x / 10) * 10) : 60 + (idx % 4) * 260,
+      y: y != null ? Math.max(10, Math.round(y / 10) * 10) : 60 + Math.floor(idx / 4) * 140,
+      note: ''
+    };
+    p.nodes.push(node);
+    BP.state.ui.flowSel = node.id;
+    selEdgeId = null;
+    BP.commit('Add flow node');
+    F.render();
+    return node;
+  }
+
+  function insertOnEdge(edgeId, op) {
+    const p = pipe();
+    const ed = p.edges.find(e => e.id === edgeId);
+    if (!ed) return;
+    const a = p.nodes.find(n => n.id === ed.from);
+    const b = p.nodes.find(n => n.id === ed.to);
+    const mx = a && b ? (a.x + b.x) / 2 : 300;
+    const my = a && b ? (a.y + b.y) / 2 : 120;
+    const meta = opMeta(op);
+    const node = {
+      id: U.uid('p'), kind: meta.kind, op: meta.op, name: U.ident(meta.op + '_' + (p.nodes.length + 1)),
+      config: meta.def(), x: Math.max(10, Math.round(mx / 10) * 10), y: Math.max(10, Math.round(my / 10) * 10), note: ''
+    };
+    p.nodes.push(node);
+    const idx = p.edges.indexOf(ed);
+    p.edges.splice(idx, 1, { id: U.uid('e'), from: ed.from, to: node.id }, { id: U.uid('e'), from: node.id, to: ed.to });
+    BP.state.ui.flowSel = node.id;
+    selEdgeId = null;
+    BP.commit('Insert flow node');
+    F.render();
+  }
+
+  function openNodeMenu(x, y, node) {
+    const p = pipe();
+    const ins = p.edges.filter(e => e.to === node.id);
+    const outs = p.edges.filter(e => e.from === node.id);
+    BP.menu(x, y, [
+      { header: `${node.name} (${node.op})` },
+      { label: 'Edit conditions / config…', icon: 'settings', kbd: 'Dbl-Click', action: () => openNodeConfigModal(node) },
+      { label: 'Rename…', icon: 'type', action: () => {
+        const next = prompt('Relation / dataset name:', node.name);
+        if (next && next.trim()) { node.name = U.ident(next.trim()); BP.commit('Rename flow node'); F.render(); }
+      }},
+      { label: 'Duplicate card', icon: 'copy', kbd: 'Ctrl+D', action: () => duplicateNode(node.id) },
+      'sep',
+      { label: `Disconnect incoming (${ins.length})`, icon: 'x', disabled: !ins.length, action: () => disconnectNode(node.id, 'in') },
+      { label: `Disconnect outgoing (${outs.length})`, icon: 'x', disabled: !outs.length, action: () => disconnectNode(node.id, 'out') },
+      { label: 'Disconnect all links', icon: 'x', disabled: !(ins.length + outs.length), action: () => disconnectNode(node.id, 'all') },
+      'sep',
+      { label: 'Delete card', icon: 'trash', kbd: 'Del', action: () => deleteNode(node.id) }
+    ]);
+  }
+
+  function openEdgeMenu(x, y, ed) {
+    const p = pipe();
+    const a = p.nodes.find(n => n.id === ed.from);
+    const b = p.nodes.find(n => n.id === ed.to);
+    BP.menu(x, y, [
+      { header: `${a ? a.name : ed.from} → ${b ? b.name : ed.to}` },
+      { label: 'Insert DuckDB SQL between', icon: 'code', action: () => insertOnEdge(ed.id, 'sql') },
+      { label: 'Insert Filter between', icon: 'filter', action: () => insertOnEdge(ed.id, 'filter') },
+      { label: 'Insert Validate between', icon: 'shield', action: () => insertOnEdge(ed.id, 'validate') },
+      'sep',
+      { label: 'Delete connection', icon: 'trash', kbd: 'Del', action: () => deleteEdge(ed.id) }
+    ]);
+  }
+
+  F.renderEdges = function (ghost) {
+    const svg = document.getElementById('flow-edges');
+    if (!svg) return;
+    const p = pipe();
+    const map = new Map((p.nodes || []).map(n => [n.id, n]));
+    let html = '';
+    (p.edges || []).forEach(e => {
+      const a = map.get(e.from), b = map.get(e.to);
+      if (!a || !b) return;
+      const x1 = a.x + 210, y1 = a.y + 27, x2 = b.x, y2 = b.y + 27;
+      const dx = Math.max(50, Math.abs(x2 - x1) * 0.45);
+      const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      html += `<g class="edge-g${selEdgeId === e.id ? ' sel' : ''}" data-eid="${U.esc(e.id)}">
+        <path class="edge-hit" d="${d}" />
+        <path class="edge" d="${d}" />
+        <g class="edge-del" data-edel="${U.esc(e.id)}" transform="translate(${mx},${my})">
+          <title>Remove connection</title>
+          <circle r="9" />
+          <text>×</text>
+        </g>
+      </g>`;
+    });
+    if (ghost) {
+      const dx = Math.max(40, Math.abs(ghost.x2 - ghost.x1) * 0.4);
+      html += `<path class="ghost" d="M ${ghost.x1} ${ghost.y1} C ${ghost.x1 + dx} ${ghost.y1}, ${ghost.x2 - dx} ${ghost.y2}, ${ghost.x2} ${ghost.y2}" />`;
+    }
+    svg.innerHTML = html;
+    svg.querySelectorAll('[data-eid]').forEach(g => {
+      const id = g.dataset.eid;
+      g.addEventListener('pointerdown', ev => ev.stopPropagation());
+      g.addEventListener('click', ev => {
+        ev.stopPropagation();
+        if (ev.target.closest('[data-edel]')) { deleteEdge(id); return; }
+        selEdgeId = id;
+        BP.state.ui.flowSel = null;
+        F.renderNodes();
+        F.renderEdges();
+        F.renderInspector();
+      });
+      g.addEventListener('dblclick', ev => {
+        ev.stopPropagation();
+        deleteEdge(id);
+      });
+      g.addEventListener('contextmenu', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        selEdgeId = id;
+        BP.state.ui.flowSel = null;
+        F.renderNodes();
+        F.renderEdges();
+        F.renderInspector();
+        const ed = p.edges.find(x => x.id === id);
+        if (ed) openEdgeMenu(ev.clientX, ev.clientY, ed);
+      });
+    });
+  };
+
+  F.renderNodes = function () {
+    const box = document.getElementById('flow-nodes');
+    if (!box) return;
+    const p = pipe();
+    const sel = BP.state.ui.flowSel;
+    box.innerHTML = (p.nodes || []).map(n => {
+      const km = KIND_META[n.kind] || KIND_META.transform;
+      const om = opMeta(n.op);
+      return `<div class="fnode${sel === n.id ? ' sel' : ''}" data-fn="${U.esc(n.id)}" style="left:${n.x}px;top:${n.y}px">
+        ${n.kind !== 'extract' ? `<div class="port in" data-in="${U.esc(n.id)}" title="Input port"></div>` : ''}
+        <div class="fh">
+          <div class="fic" style="background:${km.color}">${BP.icon(om.icon, true)}</div>
+          <div class="grow" style="min-width:0"><div class="ft">${U.esc(n.name)}</div><div class="fs">${U.esc(km.label)} · ${U.esc(om.label)}</div></div>
+          <div class="fact">
+            <button data-fmenu="${U.esc(n.id)}" title="More options (right-click)">${BP.icon('more', true)}</button>
+            <button class="del" data-fdel="${U.esc(n.id)}" title="Delete card (Del)">${BP.icon('x', true)}</button>
+          </div>
+        </div>
+        <div class="fb" data-fbody="${U.esc(n.id)}" title="Click to edit conditions / configuration"><span class="fbt">${U.esc(summaryText(n))}</span><span class="fbed">${BP.icon('settings', true)}</span></div>
+        ${n.kind !== 'load' ? `<div class="port out" data-out="${U.esc(n.id)}" title="Drag to connect"></div>` : ''}
+      </div>`;
+    }).join('');
+
+    box.querySelectorAll('[data-fn]').forEach(el => {
+      const id = el.dataset.fn;
+      const node = p.nodes.find(x => x.id === id);
+
+      const delBtn = el.querySelector('[data-fdel]');
+      if (delBtn) delBtn.addEventListener('click', e => { e.stopPropagation(); deleteNode(id); });
+      const menuBtn = el.querySelector('[data-fmenu]');
+      if (menuBtn) menuBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        BP.state.ui.flowSel = id; selEdgeId = null;
+        F.renderNodes(); F.renderEdges(); F.renderInspector();
+        const r = menuBtn.getBoundingClientRect();
+        openNodeMenu(r.left, r.bottom + 4, node);
+      });
+
+      const bodyBtn = el.querySelector('[data-fbody]');
+      if (bodyBtn) bodyBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        BP.state.ui.flowSel = id; selEdgeId = null;
+        F.renderNodes(); F.renderEdges(); F.renderInspector();
+        openNodeConfigModal(node);
+      });
+
+      el.addEventListener('dblclick', e => {
+        if (e.target.closest('.fact') || e.target.closest('.port')) return;
+        e.stopPropagation();
+        openNodeConfigModal(node);
+      });
+
+      el.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        BP.state.ui.flowSel = id; selEdgeId = null;
+        F.renderNodes(); F.renderEdges(); F.renderInspector();
+        openNodeMenu(e.clientX, e.clientY, node);
+      });
+
+      el.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        if (e.target.closest('[data-out]') || e.target.closest('[data-in]') || e.target.closest('.fact') || e.target.closest('[data-fbody]')) return;
+        BP.state.ui.flowSel = id; selEdgeId = null;
+        F.renderInspector();
+        F.renderEdges();
+        box.querySelectorAll('.fnode').forEach(x => x.classList.toggle('sel', x.dataset.fn === id));
+        const sx = e.clientX, sy = e.clientY, ox = node.x, oy = node.y;
+        let moved = false;
+        const move = (ev) => {
+          const dx = ev.clientX - sx, dy = ev.clientY - sy;
+          if (!moved && Math.hypot(dx, dy) < 3) return;
+          moved = true;
+          node.x = Math.max(10, Math.round((ox + dx) / 10) * 10);
+          node.y = Math.max(10, Math.round((oy + dy) / 10) * 10);
+          el.style.left = node.x + 'px'; el.style.top = node.y + 'px';
+          F.renderEdges();
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+          if (moved) BP.commit('Move flow node');
+        };
+        window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+      });
+
+      const outPort = el.querySelector('[data-out]');
+      if (outPort) {
+        outPort.addEventListener('pointerdown', e => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          const world = document.getElementById('flow-world');
+          const wr = world.getBoundingClientRect();
+          const x1 = node.x + 210, y1 = node.y + 27;
+          const move = (ev) => {
+            F.renderEdges({ x1, y1, x2: ev.clientX - wr.left, y2: ev.clientY - wr.top });
+          };
+          const up = (ev) => {
+            window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+            const targetEl = document.elementFromPoint(ev.clientX, ev.clientY);
+            const targetNode = targetEl && (targetEl.closest('[data-in]') || targetEl.closest('[data-fn]'));
+            const toId = targetNode && (targetNode.dataset.in || targetNode.dataset.fn);
+            if (toId && toId !== id) {
+              const target = p.nodes.find(x => x.id === toId);
+              if (target && target.kind !== 'extract' && !p.edges.some(ed => ed.from === id && ed.to === toId)) {
+                p.edges.push({ id: U.uid('e'), from: id, to: toId });
+                BP.commit('Connect nodes');
+                F.refreshCode();
+              }
+            }
+            F.renderEdges();
+            F.renderInspector();
+          };
+          window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+        });
+      }
+    });
+  };
+
+  function boundLayersFor(datasetName) {
+    const hits = [];
+    const walk = (list, pgName) => (list || []).forEach(x => {
+      if (x.bind && x.bind.dataset === datasetName) hits.push({ page: pgName, name: x.name || x.type, type: x.type });
+      if (x.children) walk(x.children, pgName);
+    });
+    (BP.state.doc.pages || []).forEach(pg => walk(pg.nodes, pg.name));
+    return hits;
+  }
+
+  function configFieldsHtml(n) {
+    const c = (n.config = n.config || {});
+    if (n.op === 'csv') {
+      return `<div class="field"><label>CSV path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.csv" /></div>
+        <div class="grid2"><div class="field"><label>Delimiter</label><input class="inp mono" data-ck="delimiter" value="${U.esc(c.delimiter || ',')}" /></div>
+        <label class="check" style="margin-top:16px"><input type="checkbox" data-cb="header" ${c.header !== false ? 'checked' : ''} /> Header row</label></div>`;
+    }
+    if (n.op === 'parquet' || n.op === 'json' || n.op === 'write_csv' || n.op === 'write_parquet' || n.op === 'write_excel') {
+      return `<div class="field"><label>File path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="out/result" /></div>`;
+    }
+    if (n.op === 'excel') {
+      return `<div class="field"><label>Workbook path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.xlsx" /></div>
+        <div class="field"><label>Sheet name (blank = first sheet)</label><input class="inp" data-ck="sheet" value="${U.esc(c.sheet || '')}" placeholder="Sheet1" /></div>`;
+    }
+    if (n.op === 'sql_db') {
+      return `<div class="field"><label>Connection URL / env:VAR</label><input class="inp mono" data-ck="connection" value="${U.esc(c.connection || '')}" /></div>
+        <div class="field"><label>SQL Query</label><textarea class="inp mono" rows="5" data-ck="query">${U.esc(c.query || '')}</textarea></div>`;
+    }
+    if (n.op === 'http_json') {
+      return `<div class="field"><label>URL</label><input class="inp mono" data-ck="url" value="${U.esc(c.url || '')}" /></div>
+        <div class="field"><label>Record path (dot path, optional)</label><input class="inp mono" data-ck="recordPath" value="${U.esc(c.recordPath || '')}" placeholder="data.items" /></div>`;
+    }
+    if (n.op === 'inline') {
+      return `<div class="hint" style="margin-bottom:8px">${(c.columns || []).length} columns · ${(c.rows || []).length} rows</div>
+        <button class="btn primary block" data-edit-inline>Edit inline sample table…</button>`;
+    }
+    if (n.op === 'sql') {
+      return `<div class="field"><label>DuckDB SQL (use {{input}} or any upstream card name)</label><textarea class="inp mono" rows="7" data-ck="sql">${U.esc(c.sql || '')}</textarea></div>`;
+    }
+    if (n.op === 'filter') {
+      return `<div class="field"><label>WHERE condition (DuckDB SQL boolean expression)</label><textarea class="inp mono" rows="4" data-ck="where" placeholder="active = true AND headcount > 10">${U.esc(c.where || '')}</textarea></div>`;
+    }
+    if (n.op === 'select') {
+      return `<div class="field"><label>Columns / SQL expressions</label><textarea class="inp mono" rows="4" data-ck="columns" placeholder="id, division, headcount AS hc">${U.esc(c.columns || '*')}</textarea></div>`;
+    }
+    if (n.op === 'join') {
+      return `<div class="field"><label>Join type</label><select class="inp" data-ck="how">${['inner', 'left', 'right', 'full'].map(h => `<option value="${h}" ${(c.how || 'left') === h ? 'selected' : ''}>${h}</option>`).join('')}</select></div>
+        <div class="field"><label>ON condition (first input = l, second = r)</label><input class="inp mono" data-ck="on" value="${U.esc(c.on || '')}" placeholder="l.id = r.id" /></div>`;
+    }
+    if (n.op === 'aggregate') {
+      return `<div class="field"><label>GROUP BY columns (comma-separated)</label><input class="inp mono" data-ck="groupBy" value="${U.esc(c.groupBy || '')}" placeholder="division, month" /></div>
+        <div class="field"><label>Measures (SQL aggregate expressions)</label><textarea class="inp mono" rows="4" data-ck="measures" placeholder="COUNT(*) AS headcount, AVG(score) AS avg_score">${U.esc(c.measures || '')}</textarea></div>`;
+    }
+    if (n.op === 'dedupe') {
+      return `<div class="field"><label>Key columns (comma list, blank = all columns)</label><input class="inp mono" data-ck="keys" value="${U.esc(c.keys || '')}" /></div>`;
+    }
+    if (n.op === 'python') {
+      return `<div class="field"><label>Python transform(df, params)</label><textarea class="inp mono" rows="9" data-ck="code">${U.esc(c.code || '')}</textarea></div>`;
+    }
+    if (n.op === 'validate') {
+      const rules = c.rules || [];
+      return `<div class="field"><label>On failure</label><select class="inp" data-ck="onFail"><option value="warn" ${c.onFail !== 'fail' ? 'selected' : ''}>Warn (log only)</option><option value="fail" ${c.onFail === 'fail' ? 'selected' : ''}>Fail pipeline</option></select></div>
+        <div class="section-head" style="margin-top:8px"><span>Validation Rules (${rules.length})</span><button class="btn sm" data-add-rule>+ Rule</button></div>
+        ${rules.map((r, i) => `<div style="background:var(--panel-2);padding:6px;border-radius:6px;margin-bottom:6px">
+          <div class="row" style="margin-bottom:4px">
+            <input class="inp mono" data-rc="${i}" value="${U.esc(r.column || '')}" placeholder="column name" />
+            <button class="icon-btn" data-rd="${i}" title="Remove rule">${BP.icon('x', true)}</button>
+          </div>
+          <div class="grid2">
+            <select class="inp" data-rk="${i}">${['not_null', 'unique', 'range', 'regex', 'accepted'].map(k => `<option value="${k}" ${r.check === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
+            <input class="inp mono" data-ra="${i}" value="${U.esc(r.arg || '')}" placeholder="arg (e.g. 0..100 or A,B)" />
+          </div>
+        </div>`).join('') || '<div class="hint">No rules yet. Click <b>+ Rule</b> to add a check.</div>'}`;
+    }
+    if (n.op === 'write_duckdb') {
+      return `<div class="field"><label>Database path</label><input class="inp mono" data-ck="database" value="${U.esc(c.database || '')}" /></div>
+        <div class="field"><label>Table</label><input class="inp mono" data-ck="table" value="${U.esc(c.table || '')}" /></div>
+        <div class="field"><label>Mode</label><select class="inp" data-ck="mode"><option value="replace" ${c.mode !== 'append' ? 'selected' : ''}>replace</option><option value="append" ${c.mode === 'append' ? 'selected' : ''}>append</option></select></div>`;
+    }
+    if (n.op === 'write_db') {
+      return `<div class="field"><label>Connection URL / env:VAR</label><input class="inp mono" data-ck="connection" value="${U.esc(c.connection || '')}" /></div>
+        <div class="field"><label>Table</label><input class="inp mono" data-ck="table" value="${U.esc(c.table || '')}" /></div>
+        <div class="field"><label>Mode</label><select class="inp" data-ck="mode"><option value="replace" ${c.mode !== 'append' ? 'selected' : ''}>replace</option><option value="append" ${c.mode === 'append' ? 'selected' : ''}>append</option></select></div>`;
+    }
+    if (n.op === 'dataset') {
+      const bound = boundLayersFor(n.name);
+      return `<div class="hint" style="margin-bottom:8px">Publishes its upstream relation as dataset <b>${U.esc(n.name)}</b> so KPI, Table and Chart layers in the Design workspace can bind to it (Design → select layer → Data tab).</div>
+        <div class="lbl" style="margin-bottom:4px">Currently bound layers (${bound.length})</div>
+        ${bound.map(b => `<div class="row" style="padding:3px 0"><span class="badge">${U.esc(b.type)}</span><span class="grow">${U.esc(b.name)}</span><span class="muted">${U.esc(b.page)}</span></div>`).join('') || '<div class="hint">No canvas layers bound yet.</div>'}`;
+    }
+    return '';
+  }
+
+  function openInlineEditor(n) {
+    const c = (n.config = n.config || {});
+    let cols = U.clone(c.columns || ['id', 'value']);
+    let rows = U.clone(c.rows || [[1, 10]]);
+    const draw = (root) => {
+      const host = root.querySelector('#ed-host');
+      host.innerHTML = `<table class="grid-editor">
+        <thead><tr>${cols.map((x, ci) => `<th><input data-c="${ci}" value="${U.esc(x)}" /></th>`).join('')}<th></th></tr></thead>
+        <tbody>${rows.map((r, ri) => `<tr>${cols.map((_, ci) => `<td><input data-r="${ri}" data-ci="${ci}" value="${U.esc(r[ci] != null ? r[ci] : '')}" /></td>`).join('')}<td><button class="icon-btn" data-dr="${ri}">${BP.icon('x', true)}</button></td></tr>`).join('')}</tbody>
+      </table>`;
+      host.querySelectorAll('[data-c]').forEach(el => el.oninput = () => cols[Number(el.dataset.c)] = el.value);
+      host.querySelectorAll('[data-r]').forEach(el => el.oninput = () => { const v = el.value; rows[Number(el.dataset.r)][Number(el.dataset.ci)] = v === 'true' ? true : v === 'false' ? false : v === '' ? null : (!isNaN(Number(v)) ? Number(v) : v); });
+      host.querySelectorAll('[data-dr]').forEach(b => b.onclick = () => { rows.splice(Number(b.dataset.dr), 1); draw(root); });
+    };
+    BP.modal({
+      title: `Inline Data — ${n.name}`, wide: true,
+      body: `<div class="row" style="margin-bottom:10px"><button class="btn sm" id="in-ar">+ Row</button><button class="btn sm" id="in-ac">+ Column</button></div><div id="ed-host" class="scroll"></div>`,
+      onMount: (root) => {
+        draw(root);
+        root.querySelector('#in-ar').onclick = () => { rows.push(cols.map(() => '')); draw(root); };
+        root.querySelector('#in-ac').onclick = () => { cols.push('col_' + (cols.length + 1)); rows.forEach(r => r.push('')); draw(root); };
+      },
+      buttons: [{ label: 'Cancel' }, { label: 'Apply', primary: true, onClick: () => { c.columns = cols; c.rows = rows; BP.commit('Inline data'); F.renderNodes(); F.renderInspector(); F.refreshCode(); } }]
+    });
+  }
+
+  function bindConfigFields(root, n, onRerender) {
+    const c = (n.config = n.config || {});
+    const updateCardBadge = () => {
+      const cardText = document.querySelector(`#flow-nodes [data-fbody="${CSS.escape(n.id)}"] .fbt`);
+      if (cardText) cardText.textContent = summaryText(n);
+    };
+    root.querySelectorAll('[data-ck]').forEach(el => {
+      el.oninput = () => { c[el.dataset.ck] = el.value; updateCardBadge(); };
+      el.onchange = () => { c[el.dataset.ck] = el.value; BP.commit('Flow config'); F.renderNodes(); F.refreshCode(); };
+    });
+    root.querySelectorAll('[data-cb]').forEach(el => {
+      el.onchange = () => { c[el.dataset.cb] = el.checked; BP.commit('Flow config'); F.refreshCode(); };
+    });
+    const addRule = root.querySelector('[data-add-rule]');
+    if (addRule) addRule.onclick = () => { (c.rules = c.rules || []).push({ column: '', check: 'not_null', arg: '' }); BP.commit('Add rule'); F.renderNodes(); F.refreshCode(); onRerender(); };
+    root.querySelectorAll('[data-rc]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.rc)].column = el.value; BP.commit('Rule'); F.refreshCode(); });
+    root.querySelectorAll('[data-rk]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.rk)].check = el.value; BP.commit('Rule'); F.refreshCode(); });
+    root.querySelectorAll('[data-ra]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.ra)].arg = el.value; BP.commit('Rule'); F.refreshCode(); });
+    root.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => { c.rules.splice(Number(b.dataset.rd), 1); BP.commit('Delete rule'); F.renderNodes(); F.refreshCode(); onRerender(); });
+    const edInline = root.querySelector('[data-edit-inline]');
+    if (edInline) edInline.onclick = () => openInlineEditor(n);
+  }
+
+  function openNodeConfigModal(n) {
+    if (!n) return;
+    if (n.op === 'inline') { openInlineEditor(n); return; }
+    const p = pipe();
+    const om = opMeta(n.op);
+    const ins = p.edges.filter(e => e.to === n.id).map(e => (p.nodes.find(x => x.id === e.from) || {}).name).filter(Boolean);
+    const params = (BP.state.doc.params || []).map(x => '${' + x.name + '}');
+    const chipsHtml = (ins.length || params.length)
+      ? `<div style="margin-bottom:12px;padding:8px 10px;background:var(--panel-2);border-radius:6px;font-size:11px">
+          ${ins.length ? `<div><span class="muted">Upstream inputs:</span> ${ins.map((x, i) => `<code>${U.esc(x)}</code>${i === 0 ? ' <span class="muted">(<code>{{input}}</code>)</span>' : ''}`).join(', ')}</div>` : ''}
+          ${params.length ? `<div style="margin-top:4px"><span class="muted">Parameters:</span> ${params.map(x => `<code>${U.esc(x)}</code>`).join(' ')}</div>` : ''}
+        </div>` : '';
+
+    const mountBody = (root) => {
+      const host = root.querySelector('#fm-cfg');
+      host.innerHTML = configFieldsHtml(n);
+      bindConfigFields(host, n, () => mountBody(root));
+    };
+
+    BP.modal({
+      title: `Configure ${n.name} — ${om.label}`,
+      body: `${chipsHtml}
+        <div class="grid2" style="margin-bottom:10px">
+          <div class="field"><label>Relation / Dataset name</label><input class="inp mono" id="fm-name" value="${U.esc(n.name)}" /></div>
+          <div class="field"><label>Notes</label><input class="inp" id="fm-note" value="${U.esc(n.note || '')}" placeholder="Optional comment" /></div>
+        </div>
+        <div id="fm-cfg"></div>`,
+      onMount: (root) => {
+        root.querySelector('#fm-name').onchange = (e) => { n.name = U.ident(e.target.value); BP.commit('Rename flow node'); F.renderNodes(); F.renderInspector(); F.refreshCode(); };
+        root.querySelector('#fm-note').onchange = (e) => { n.note = e.target.value; BP.commit('Flow note'); F.renderNodes(); F.renderInspector(); };
+        mountBody(root);
+      },
+      buttons: [
+        { label: 'Delete card', danger: true, onClick: () => deleteNode(n.id) },
+        { label: 'Done', primary: true, onClick: () => { F.renderNodes(); F.renderInspector(); F.refreshCode(); } }
+      ]
+    });
+  }
+
+  F.renderInspector = function () {
+    const box = document.getElementById('flow-inspector');
+    if (!box) return;
+    const p = pipe();
+    if (selEdgeId) {
+      const ed = p.edges.find(e => e.id === selEdgeId);
+      if (ed) {
+        const a = p.nodes.find(n => n.id === ed.from), b = p.nodes.find(n => n.id === ed.to);
+        box.innerHTML = `<div class="section">
+          <div class="section-head"><span>Connection</span></div>
+          <div style="margin-bottom:10px"><b>${U.esc(a ? a.name : ed.from)}</b> → <b>${U.esc(b ? b.name : ed.to)}</b></div>
+          <button class="btn danger block" id="f-del-edge">${BP.icon('trash', true)}Delete connection</button>
+        </div>`;
+        box.querySelector('#f-del-edge').onclick = () => deleteEdge(ed.id);
+        return;
+      }
+    }
+    const n = p.nodes.find(x => x.id === BP.state.ui.flowSel);
+    if (!n) {
+      box.innerHTML = `<div class="section"><div class="section-head"><span>ELT Pipeline</span></div>
+        <div class="hint">Click a card to edit its conditions here, or <b>click the bottom bar of any card</b> (or double-click it) to open the full editor.</div>
+        <div class="hint" style="margin-top:10px">Use <code>\${param_name}</code> in paths, queries or filters to inject Blueprint parameters.</div>
+      </div>`;
+      return;
+    }
+    const ins = p.edges.filter(e => e.to === n.id);
+    const outs = p.edges.filter(e => e.from === n.id);
+
+    box.innerHTML = `
+      <div class="section">
+        <div class="section-head">
+          <span>${U.esc(n.kind.toUpperCase())} · ${U.esc(n.op)}</span>
+          <div class="row" style="gap:2px">
+            <button class="icon-btn" id="f-pop-node" title="Open full editor">${BP.icon('settings', true)}</button>
+            <button class="icon-btn" id="f-del-node" title="Delete node">${BP.icon('trash', true)}</button>
+          </div>
+        </div>
+        <div class="field"><label>Relation / Dataset name</label><input class="inp mono" id="f-name" value="${U.esc(n.name)}" /></div>
+        <div class="field"><label>Notes</label><input class="inp" id="f-note" value="${U.esc(n.note || '')}" placeholder="Optional comment" /></div>
+      </div>
+      <div class="section" id="f-cfg-sec"><div class="section-head"><span>Conditions &amp; Config</span></div>${configFieldsHtml(n)}</div>
+      <div class="section">
+        <div class="section-head"><span>Connections</span></div>
+        <div class="lbl" style="margin-bottom:4px">Incoming (${ins.length})</div>
+        ${ins.map(e => {
+          const s = p.nodes.find(x => x.id === e.from);
+          return `<div class="row" style="padding:3px 0"><span class="grow mono" style="font-size:11px">← ${U.esc(s ? s.name : e.from)}</span><button class="icon-btn" data-de="${U.esc(e.id)}" title="Remove connection">${BP.icon('x', true)}</button></div>`;
+        }).join('') || '<div class="hint" style="margin-bottom:6px">No incoming connections.</div>'}
+        <div class="lbl" style="margin:8px 0 4px">Outgoing (${outs.length})</div>
+        ${outs.map(e => {
+          const t = p.nodes.find(x => x.id === e.to);
+          return `<div class="row" style="padding:3px 0"><span class="grow mono" style="font-size:11px">→ ${U.esc(t ? t.name : e.to)}</span><button class="icon-btn" data-de="${U.esc(e.id)}" title="Remove connection">${BP.icon('x', true)}</button></div>`;
+        }).join('') || '<div class="hint">No outgoing connections.</div>'}
+      </div>`;
+
+    box.querySelector('#f-name').onchange = (e) => { n.name = U.ident(e.target.value); BP.commit('Rename flow node'); F.render(); };
+    box.querySelector('#f-note').onchange = (e) => { n.note = e.target.value; BP.commit('Flow note'); F.renderNodes(); };
+    box.querySelector('#f-del-node').onclick = () => deleteNode(n.id);
+    box.querySelector('#f-pop-node').onclick = () => openNodeConfigModal(n);
+    box.querySelectorAll('[data-de]').forEach(b => b.onclick = () => deleteEdge(b.dataset.de));
+    bindConfigFields(box.querySelector('#f-cfg-sec'), n, () => F.renderInspector());
+  };
+
+  F.refreshCode = async function () {
+    const st = document.getElementById('flow-drawer-status');
+    if (BP.state.engine.online) {
+      try {
+        if (st) st.textContent = 'Generating…';
+        const res = await BP.api('/api/generate', { blueprint: BP.state.doc });
+        generatedCode = (res.files && res.files['pipeline.py']) || F.fallbackCode();
+        if (st) st.textContent = 'Generated by Python engine';
+      } catch (e) {
+        generatedCode = F.fallbackCode();
+        if (st) st.textContent = 'Error: ' + e.message;
+      }
+    } else {
+      generatedCode = F.fallbackCode();
+      if (st) st.textContent = 'Offline preview';
+    }
+    F.renderDrawer();
+  };
+
+  F.runPipeline = async function () {
+    if (!BP.requireEngine('Running the ELT pipeline')) return;
+    const st = document.getElementById('flow-drawer-status');
+    if (st) st.textContent = 'Running pipeline…';
+    try {
+      const res = await BP.api('/api/pipeline/run', { blueprint: BP.state.doc, previewRows: 50 });
+      lastRun = res;
+      drawerTab = 'preview';
+      updateDrawerTabs();
+      F.renderDrawer();
+      const count = Object.keys(res.datasets || {}).length;
+      if (st) st.textContent = `OK · ${count} dataset(s)`;
+      BP.toast(`Pipeline finished (${count} dataset${count === 1 ? '' : 's'})`);
+    } catch (e) {
+      if (st) st.textContent = 'Failed';
+      BP.toast('Pipeline failed: ' + e.message, true);
+    }
+  };
+
+  F.autoArrange = function () {
+    const p = pipe();
+    const order = topoOrder(p);
+    const depth = new Map();
+    order.forEach(n => {
+      const ins = p.edges.filter(e => e.to === n.id);
+      const d = ins.length ? Math.max(...ins.map(e => (depth.get(e.from) || 0) + 1)) : 0;
+      depth.set(n.id, d);
+    });
+    const cols = new Map();
+    order.forEach(n => {
+      const d = depth.get(n.id);
+      if (!cols.has(d)) cols.set(d, []);
+      cols.get(d).push(n);
+    });
+    cols.forEach((arr, d) => arr.forEach((n, i) => { n.x = 40 + d * 260; n.y = 40 + i * 140; }));
+    BP.commit('Auto-arrange flow');
+    F.render();
+  };
+
+  function updateDrawerTabs() {
+    document.querySelectorAll('#flow-drawer-tabs button').forEach(b => b.classList.toggle('active', b.dataset.dtab === drawerTab));
+  }
+
+  F.renderDrawer = function () {
+    const body = document.getElementById('flow-drawer-body');
+    if (!body) return;
+    if (drawerTab === 'code') {
+      body.innerHTML = `<pre class="code">${U.esc(generatedCode || F.fallbackCode())}</pre>`;
+    } else if (drawerTab === 'mermaid') {
+      body.innerHTML = `<pre class="code">${U.esc(F.mermaid())}</pre>`;
+    } else {
+      if (!lastRun) { body.innerHTML = '<div class="empty">Click <b>Run</b> to execute the pipeline via DuckDB and preview published datasets.</div>'; return; }
+      const names = Object.keys(lastRun.datasets || {});
+      const dsHtml = names.map(name => {
+        const d = lastRun.datasets[name];
+        return `<div style="margin-bottom:14px">
+          <div style="font-weight:600;margin-bottom:4px">${U.esc(name)} <span class="muted mono">(${d.rowCount} rows)</span></div>
+          <table class="data-table"><thead><tr>${(d.columns || []).map(c => `<th>${U.esc(c)}</th>`).join('')}</tr></thead>
+          <tbody>${(d.rows || []).map(r => `<tr>${r.map(v => `<td>${U.esc(v == null ? '' : v)}</td>`).join('')}</tr>`).join('')}</tbody></table>
+        </div>`;
+      }).join('') || '<div class="hint">Pipeline ran with no Publish → Dataset nodes.</div>';
+      const logHtml = (lastRun.log && lastRun.log.length) ? `<pre class="log" style="margin-top:8px">${U.esc(lastRun.log.join('\n'))}</pre>` : '';
+      body.innerHTML = `<div style="padding:10px 14px">${dsHtml}${logHtml}</div>`;
+    }
+  };
+
+  F.render = function () {
+    F.renderNodes();
+    F.renderEdges();
+    F.renderInspector();
+    F.refreshCode();
+  };
+
+  F.init = function () {
+    F.renderPalette();
+    const vp = document.getElementById('flow-viewport');
+    vp.addEventListener('pointerdown', e => {
+      if (e.target.id === 'flow-viewport' || e.target.id === 'flow-world' || e.target.id === 'flow-edges') {
+        BP.state.ui.flowSel = null; selEdgeId = null; F.renderNodes(); F.renderEdges(); F.renderInspector();
+      }
+    });
+    vp.addEventListener('contextmenu', e => {
+      if (e.target.closest('[data-fn]') || e.target.closest('[data-eid]')) return;
+      e.preventDefault();
+      const wr = document.getElementById('flow-world').getBoundingClientRect();
+      const wx = e.clientX - wr.left;
+      const wy = e.clientY - wr.top;
+      BP.menu(e.clientX, e.clientY, [
+        { header: 'Add node here' },
+        { label: 'CSV file', icon: 'file', action: () => addNodeAt('csv', wx, wy) },
+        { label: 'Excel sheet', icon: 'sheet', action: () => addNodeAt('excel', wx, wy) },
+        { label: 'DuckDB SQL', icon: 'code', action: () => addNodeAt('sql', wx, wy) },
+        { label: 'Filter rows', icon: 'filter', action: () => addNodeAt('filter', wx, wy) },
+        { label: 'Aggregate', icon: 'sigma', action: () => addNodeAt('aggregate', wx, wy) },
+        { label: 'Validate', icon: 'shield', action: () => addNodeAt('validate', wx, wy) },
+        { label: 'Publish dataset', icon: 'link', action: () => addNodeAt('dataset', wx, wy) },
+        { label: 'Write CSV', icon: 'save', action: () => addNodeAt('write_csv', wx, wy) },
+        'sep',
+        { label: 'Auto-arrange pipeline', icon: 'layout-grid', action: F.autoArrange },
+        { label: 'Run pipeline', icon: 'play', action: F.runPipeline }
+      ]);
+    });
+    window.addEventListener('keydown', e => {
+      if (BP.state.ui.ws !== 'flow') return;
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) BP.redo(); else BP.undo(); return; }
+      if (mod && k === 'y') { e.preventDefault(); BP.redo(); return; }
+      if (mod && k === 'd' && BP.state.ui.flowSel) { e.preventDefault(); duplicateNode(BP.state.ui.flowSel); return; }
+      if (k === 'delete' || k === 'backspace') {
+        if (selEdgeId) { e.preventDefault(); deleteEdge(selEdgeId); }
+        else if (BP.state.ui.flowSel) { e.preventDefault(); deleteNode(BP.state.ui.flowSel); }
+      }
+      if (k === 'escape') { BP.state.ui.flowSel = null; selEdgeId = null; F.renderNodes(); F.renderEdges(); F.renderInspector(); }
+    });
+    document.querySelectorAll('#flow-drawer-tabs button').forEach(b => b.onclick = () => {
+      drawerTab = b.dataset.dtab; updateDrawerTabs(); F.renderDrawer();
+    });
+    document.getElementById('btn-flow-arrange').onclick = F.autoArrange;
+    document.getElementById('btn-flow-refresh').onclick = F.refreshCode;
+    document.getElementById('btn-flow-run').onclick = F.runPipeline;
+    document.getElementById('btn-flow-copy').onclick = () => {
+      U.copy(drawerTab === 'mermaid' ? F.mermaid() : (generatedCode || F.fallbackCode()), drawerTab === 'mermaid' ? 'Mermaid' : 'pipeline.py');
+    };
+    document.getElementById('btn-flow-drawer-toggle').onclick = () => {
+      document.getElementById('flow-drawer').classList.toggle('collapsed');
+    };
+    BP.on('doc', () => { if (BP.state.ui.ws === 'flow') F.render(); });
+  };
+})();

@@ -1,0 +1,641 @@
+"""Standalone DuckDB + pandas ELT code generator for Blueprint Studio pipelines.
+
+Implements every operation defined in ``docs/SCHEMA.md`` §3 and emits a clean,
+readable, standalone ``pipeline.py`` script with CLI ``argparse`` parameter
+support, one function per node in topological order, and
+``run(params) -> dict[str, pandas.DataFrame]``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import deque
+from typing import Any
+
+
+class PipelineCycleError(ValueError):
+    """Raised when the pipeline graph contains a cycle."""
+
+
+def _safe_ident(name: str, fallback: str = "node") -> str:
+    s = re.sub(r"[^a-zA-Z0-9_]+", "_", (name or "").strip())
+    if not s or s[0].isdigit():
+        s = f"{fallback}_{s}" if s else fallback
+    return s.lower()
+
+
+def topological_sort(
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Topologically sort pipeline nodes and return ``(ordered_nodes, inputs_by_id)``.
+
+    Preserves edge order for each node's upstream inputs (first edge = primary).
+    Raises ``PipelineCycleError`` if a cycle exists and ``ValueError`` if edges
+    reference unknown node IDs.
+    """
+    by_id: dict[str, dict[str, Any]] = {}
+    order_index: dict[str, int] = {}
+    for idx, n in enumerate(nodes or []):
+        nid = str(n.get("id") or f"n{idx}")
+        if nid in by_id:
+            raise ValueError(f"Duplicate pipeline node id: {nid!r}")
+        by_id[nid] = n
+        order_index[nid] = idx
+
+    in_degree: dict[str, int] = {nid: 0 for nid in by_id}
+    adj: dict[str, list[str]] = {nid: [] for nid in by_id}
+    inputs_by_id: dict[str, list[dict[str, Any]]] = {nid: [] for nid in by_id}
+
+    for edge in edges or []:
+        src = str(edge.get("from", ""))
+        dst = str(edge.get("to", ""))
+        if src not in by_id:
+            raise ValueError(f"Pipeline edge references unknown source node: {src!r}")
+        if dst not in by_id:
+            raise ValueError(f"Pipeline edge references unknown target node: {dst!r}")
+        if src == dst:
+            raise PipelineCycleError(f"Pipeline self-cycle detected on node {src!r}")
+        adj[src].append(dst)
+        inputs_by_id[dst].append(by_id[src])
+        in_degree[dst] += 1
+
+    ready = deque(sorted([nid for nid, deg in in_degree.items() if deg == 0], key=lambda x: order_index[x]))
+    ordered_ids: list[str] = []
+
+    while ready:
+        cur = ready.popleft()
+        ordered_ids.append(cur)
+        newly_ready: list[str] = []
+        for nxt in adj[cur]:
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                newly_ready.append(nxt)
+        if newly_ready:
+            for nid in sorted(newly_ready, key=lambda x: order_index[x]):
+                ready.append(nid)
+
+    if len(ordered_ids) != len(by_id):
+        remaining = [nid for nid, deg in in_degree.items() if deg > 0]
+        names = [f"{nid} ({by_id[nid].get('name', '?')})" for nid in remaining]
+        raise PipelineCycleError(
+            "Pipeline contains a cycle involving nodes: " + ", ".join(names)
+        )
+
+    return [by_id[nid] for nid in ordered_ids], inputs_by_id
+
+
+def _py_repr(val: Any) -> str:
+    return repr(val)
+
+
+def _emit_node_function(
+    node: dict[str, Any],
+    upstream: list[dict[str, Any]],
+    fn_name: str,
+) -> list[str]:
+    """Generate a single standalone Python function for a pipeline node."""
+    nid = str(node.get("id", ""))
+    kind = str(node.get("kind", "transform"))
+    op = str(node.get("op", "sql"))
+    name = _safe_ident(str(node.get("name") or nid), "rel")
+    cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+    note = str(node.get("note") or "")
+    in_names = [_safe_ident(str(u.get("name") or u.get("id")), "rel") for u in upstream]
+
+    lines: list[str] = []
+    lines.append(f"def {fn_name}(con: duckdb.DuckDBPyConnection, params: dict[str, Any], base_dir: Path, log: list[str]) -> pd.DataFrame:")
+    doc = f"Node {nid} ({kind}.{op}) -> relation '{name}'."
+    if note:
+        doc += f" {note}"
+    lines.append(f"    {_py_repr(doc)}")
+
+    if kind == "extract" and op == "csv":
+        path = cfg.get("path", "")
+        delim = cfg.get("delimiter", ",")
+        header = bool(cfg.get("header", True))
+        lines.append(f"    path = _resolve_input_path(_sub({_py_repr(path)}, params), base_dir)")
+        lines.append(f"    delim = _sub({_py_repr(delim)}, params)")
+        lines.append(f"    header = {header!r}")
+        lines.append("    sql = f\"SELECT * FROM read_csv_auto({_sql_str(str(path))}, delim={_sql_str(delim)}, header={'true' if header else 'false'})\"")
+        lines.append("    df = con.execute(sql).df()")
+        lines.append(f"    log.append(f'[{name}] read CSV {{path}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "extract" and op == "parquet":
+        path = cfg.get("path", "")
+        lines.append(f"    path = _resolve_input_path(_sub({_py_repr(path)}, params), base_dir, allow_glob=True)")
+        lines.append("    df = con.execute(f\"SELECT * FROM read_parquet({_sql_str(str(path))})\").df()")
+        lines.append(f"    log.append(f'[{name}] read Parquet {{path}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "extract" and op == "excel":
+        path = cfg.get("path", "")
+        sheet = cfg.get("sheet", 0)
+        lines.append(f"    path = _resolve_input_path(_sub({_py_repr(path)}, params), base_dir)")
+        if isinstance(sheet, str) and sheet:
+            lines.append(f"    sheet = _sub({_py_repr(sheet)}, params)")
+        else:
+            lines.append(f"    sheet = {sheet if sheet not in (None, '') else 0!r}")
+        lines.append("    df = pd.read_excel(path, sheet_name=sheet)")
+        lines.append(f"    log.append(f'[{name}] read Excel {{path}} sheet={{sheet}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "extract" and op == "json":
+        path = cfg.get("path", "")
+        lines.append(f"    path = _resolve_input_path(_sub({_py_repr(path)}, params), base_dir)")
+        lines.append("    df = con.execute(f\"SELECT * FROM read_json_auto({_sql_str(str(path))})\").df()")
+        lines.append(f"    log.append(f'[{name}] read JSON {{path}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "extract" and op == "sql_db":
+        conn = cfg.get("connection", "")
+        query = cfg.get("query", "SELECT 1")
+        lines.append(f"    conn_str = _resolve_connection(_sub({_py_repr(conn)}, params))")
+        lines.append(f"    query = _sub({_py_repr(query)}, params)")
+        lines.append("    if sqlalchemy is None:")
+        lines.append("        raise RuntimeError('sql_db requires SQLAlchemy, which is not installed.')")
+        lines.append("    engine = sqlalchemy.create_engine(conn_str)")
+        lines.append("    with engine.connect() as db_conn:")
+        lines.append("        df = pd.read_sql(sqlalchemy.text(query), db_conn)")
+        lines.append(f"    log.append(f'[{name}] sql_db query ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "extract" and op == "http_json":
+        url = cfg.get("url", "")
+        record_path = cfg.get("recordPath", "")
+        lines.append(f"    url = _sub({_py_repr(url)}, params)")
+        lines.append(f"    record_path = _sub({_py_repr(record_path)}, params)")
+        lines.append("    payload = _http_get_json(url)")
+        lines.append("    records = _extract_dot_path(payload, record_path) if record_path else payload")
+        lines.append("    if isinstance(records, dict):")
+        lines.append("        records = [records]")
+        lines.append("    df = pd.DataFrame(records or [])")
+        lines.append(f"    log.append(f'[{name}] http_json {{url}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "extract" and op == "inline":
+        cols = cfg.get("columns") or []
+        rows = cfg.get("rows") or []
+        lines.append(f"    columns = {_py_repr(cols)}")
+        lines.append(f"    raw_rows = {_py_repr(rows)}")
+        lines.append("    rows = [[_sub(cell, params) if isinstance(cell, str) else cell for cell in r] for r in raw_rows]")
+        lines.append("    df = pd.DataFrame(rows, columns=columns)")
+        lines.append(f"    log.append(f'[{name}] inline data ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "transform" and op == "sql":
+        raw_sql = str(cfg.get("sql") or "SELECT 1")
+        primary_in = in_names[0] if in_names else ""
+        lines.append(f"    sql = _sub({_py_repr(raw_sql)}, params)")
+        if primary_in:
+            lines.append(f"    sql = sql.replace('{{{{input}}}}', {_py_repr(primary_in)})")
+        lines.append("    df = con.execute(sql).df()")
+        lines.append(f"    log.append(f'[{name}] sql transform ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "transform" and op == "filter":
+        if not in_names:
+            raise ValueError(f"Filter node {name!r} requires an upstream input")
+        where = str(cfg.get("where") or "TRUE")
+        lines.append(f"    where_clause = _sub({_py_repr(where)}, params)")
+        lines.append(f"    df = con.execute(f'SELECT * FROM {in_names[0]} WHERE {{where_clause}}').df()")
+        lines.append(f"    log.append(f'[{name}] filter ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "transform" and op == "select":
+        if not in_names:
+            raise ValueError(f"Select node {name!r} requires an upstream input")
+        cols = str(cfg.get("columns") or "*")
+        lines.append(f"    cols = _sub({_py_repr(cols)}, params)")
+        lines.append(f"    df = con.execute(f'SELECT {{cols}} FROM {in_names[0]}').df()")
+        lines.append(f"    log.append(f'[{name}] select ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "transform" and op == "join":
+        if len(in_names) < 2:
+            raise ValueError(f"Join node {name!r} requires at least two upstream inputs")
+        how = str(cfg.get("how") or "inner").upper()
+        if how not in ("INNER", "LEFT", "RIGHT", "FULL"):
+            how = "INNER"
+        on = str(cfg.get("on") or "TRUE")
+        lines.append(f"    on_clause = _sub({_py_repr(on)}, params)")
+        lines.append(
+            f"    sql = f'SELECT * FROM {in_names[0]} AS l {how} JOIN {in_names[1]} AS r ON {{on_clause}}'"
+        )
+        lines.append("    df = con.execute(sql).df()")
+        lines.append(f"    log.append(f'[{name}] {how.lower()} join ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "transform" and op == "aggregate":
+        if not in_names:
+            raise ValueError(f"Aggregate node {name!r} requires an upstream input")
+        group_by = str(cfg.get("groupBy") or "").strip()
+        measures = str(cfg.get("measures") or "COUNT(*) AS row_count").strip()
+        lines.append(f"    group_by = _sub({_py_repr(group_by)}, params).strip()")
+        lines.append(f"    measures = _sub({_py_repr(measures)}, params).strip()")
+        lines.append("    if group_by:")
+        lines.append(
+            f"        sql = f'SELECT {{group_by}}, {{measures}} FROM {in_names[0]} GROUP BY {{group_by}} ORDER BY {{group_by}}'"
+        )
+        lines.append("    else:")
+        lines.append(f"        sql = f'SELECT {{measures}} FROM {in_names[0]}'")
+        lines.append("    df = con.execute(sql).df()")
+        lines.append(f"    log.append(f'[{name}] aggregate ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "transform" and op == "dedupe":
+        if not in_names:
+            raise ValueError(f"Dedupe node {name!r} requires an upstream input")
+        keys = str(cfg.get("keys") or "").strip()
+        lines.append(f"    keys = _sub({_py_repr(keys)}, params).strip()")
+        lines.append("    if keys:")
+        lines.append(f"        sql = f'SELECT DISTINCT ON ({{keys}}) * FROM {in_names[0]}'")
+        lines.append("    else:")
+        lines.append(f"        sql = 'SELECT DISTINCT * FROM {in_names[0]}'")
+        lines.append("    df = con.execute(sql).df()")
+        lines.append(f"    log.append(f'[{name}] dedupe ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "transform" and op == "python":
+        if not in_names:
+            raise ValueError(f"Python transform node {name!r} requires an upstream input")
+        user_code = str(cfg.get("code") or "def transform(df, params):\n    return df\n")
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append(f"    user_code = {_py_repr(user_code)}")
+        lines.append("    ns: dict[str, Any] = {'pd': pd, 're': re, 'math': math}")
+        lines.append("    exec(compile(user_code, '<python-transform>', 'exec'), ns)")
+        lines.append("    if 'transform' not in ns or not callable(ns['transform']):")
+        lines.append(f"        raise ValueError({_py_repr(f'Python transform node {name!r} must define def transform(df, params): ...')})")
+        lines.append("    out = ns['transform'](df.copy(), params)")
+        lines.append("    if not isinstance(out, pd.DataFrame):")
+        lines.append(f"        raise TypeError({_py_repr(f'Python transform node {name!r} must return a pandas.DataFrame')})")
+        lines.append(f"    log.append(f'[{name}] python transform ({{len(out)}} rows)')")
+        lines.append("    return out")
+
+    elif kind == "quality" and op == "validate":
+        if not in_names:
+            raise ValueError(f"Validate node {name!r} requires an upstream input")
+        rules = cfg.get("rules") or []
+        on_fail = str(cfg.get("onFail") or "warn")
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append(f"    rules = {_py_repr(rules)}")
+        lines.append(f"    _validate_df(df, rules, on_fail={_py_repr(on_fail)}, node_name={_py_repr(name)}, params=params, log=log)")
+        lines.append("    return df")
+
+    elif kind == "load" and op == "write_csv":
+        if not in_names:
+            raise ValueError(f"write_csv node {name!r} requires an upstream input")
+        path = cfg.get("path", f"output/{name}.csv")
+        lines.append(f"    out_path = _resolve_output_path(_sub({_py_repr(path)}, params), base_dir)")
+        lines.append("    out_path.parent.mkdir(parents=True, exist_ok=True)")
+        lines.append(
+            f"    con.execute(f\"COPY {in_names[0]} TO {{_sql_str(str(out_path))}} (HEADER, DELIMITER ',')\")"
+        )
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append(f"    log.append(f'[{name}] wrote CSV {{out_path}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "load" and op == "write_parquet":
+        if not in_names:
+            raise ValueError(f"write_parquet node {name!r} requires an upstream input")
+        path = cfg.get("path", f"output/{name}.parquet")
+        lines.append(f"    out_path = _resolve_output_path(_sub({_py_repr(path)}, params), base_dir)")
+        lines.append("    out_path.parent.mkdir(parents=True, exist_ok=True)")
+        lines.append(
+            f"    con.execute(f\"COPY {in_names[0]} TO {{_sql_str(str(out_path))}} (FORMAT PARQUET)\")"
+        )
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append(f"    log.append(f'[{name}] wrote Parquet {{out_path}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "load" and op == "write_excel":
+        if not in_names:
+            raise ValueError(f"write_excel node {name!r} requires an upstream input")
+        path = cfg.get("path", f"output/{name}.xlsx")
+        lines.append(f"    out_path = _resolve_output_path(_sub({_py_repr(path)}, params), base_dir)")
+        lines.append("    out_path.parent.mkdir(parents=True, exist_ok=True)")
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append("    df.to_excel(out_path, index=False)")
+        lines.append(f"    log.append(f'[{name}] wrote Excel {{out_path}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "load" and op == "write_duckdb":
+        if not in_names:
+            raise ValueError(f"write_duckdb node {name!r} requires an upstream input")
+        db_path = cfg.get("database", "output/warehouse.duckdb")
+        table = cfg.get("table", name)
+        mode = str(cfg.get("mode") or "replace").lower()
+        lines.append(f"    db_path = _resolve_output_path(_sub({_py_repr(db_path)}, params), base_dir)")
+        lines.append("    db_path.parent.mkdir(parents=True, exist_ok=True)")
+        lines.append(f"    table = _sub({_py_repr(table)}, params)")
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append("    target_con = duckdb.connect(str(db_path))")
+        lines.append("    try:")
+        lines.append("        target_con.register('_incoming_df', df)")
+        if mode == "append":
+            lines.append("        target_con.execute(f'CREATE TABLE IF NOT EXISTS \"{table}\" AS SELECT * FROM _incoming_df WHERE 1=0')")
+            lines.append("        target_con.execute(f'INSERT INTO \"{table}\" SELECT * FROM _incoming_df')")
+        else:
+            lines.append("        target_con.execute(f'CREATE OR REPLACE TABLE \"{table}\" AS SELECT * FROM _incoming_df')")
+        lines.append("    finally:")
+        lines.append("        target_con.close()")
+        lines.append(f"    log.append(f'[{name}] wrote DuckDB {{db_path}}::{{table}} ({{len(df)}} rows, mode={mode})')")
+        lines.append("    return df")
+
+    elif kind == "load" and op == "write_db":
+        if not in_names:
+            raise ValueError(f"write_db node {name!r} requires an upstream input")
+        conn = cfg.get("connection", "")
+        table = cfg.get("table", name)
+        mode = str(cfg.get("mode") or "replace").lower()
+        lines.append(f"    conn_str = _resolve_connection(_sub({_py_repr(conn)}, params))")
+        lines.append(f"    table = _sub({_py_repr(table)}, params)")
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append("    if sqlalchemy is None:")
+        lines.append("        raise RuntimeError('write_db requires SQLAlchemy, which is not installed.')")
+        lines.append("    engine = sqlalchemy.create_engine(conn_str)")
+        lines.append(f"    df.to_sql(table, engine, if_exists={_py_repr(mode)}, index=False)")
+        lines.append(f"    log.append(f'[{name}] wrote DB table {{table}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "publish" and op == "dataset":
+        if not in_names:
+            raise ValueError(f"Publish dataset node {name!r} requires an upstream input")
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append(f"    log.append(f'[{name}] published dataset ({{len(df)}} rows, {{len(df.columns)}} cols)')")
+        lines.append("    return df")
+
+    else:
+        raise ValueError(f"Unsupported pipeline operation: kind={kind!r}, op={op!r} on node {name!r}")
+
+    return lines
+
+
+def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
+    """Generate a standalone, readable ``pipeline.py`` from a blueprint."""
+    meta = blueprint.get("meta") or {}
+    bp_name = meta.get("name", "Blueprint")
+    bp_desc = meta.get("description", "")
+    pipe = blueprint.get("pipeline") or {}
+    nodes = pipe.get("nodes") or []
+    edges = pipe.get("edges") or []
+    params_def = blueprint.get("params") or []
+
+    ordered_nodes, inputs_by_id = topological_sort(nodes, edges)
+
+    default_params: dict[str, Any] = {}
+    for p in params_def:
+        if isinstance(p, dict) and p.get("name"):
+            default_params[str(p["name"])] = p.get("default", "")
+
+    header_doc = f"Generated ELT pipeline for {bp_name}."
+    if bp_desc:
+        header_doc += f"\n\n{bp_desc}"
+
+    parts: list[str] = [
+        f'"""{header_doc}"""',
+        "",
+        "from __future__ import annotations",
+        "",
+        "import argparse",
+        "import json",
+        "import math",
+        "import os",
+        "import re",
+        "import urllib.request",
+        "from pathlib import Path",
+        "from typing import Any",
+        "",
+        "import duckdb",
+        "import pandas as pd",
+        "",
+        "try:",
+        "    import requests",
+        "except ImportError:  # pragma: no cover",
+        "    requests = None",
+        "",
+        "try:",
+        "    import sqlalchemy",
+        "except ImportError:  # pragma: no cover",
+        "    sqlalchemy = None",
+        "",
+        f"DEFAULT_PARAMS: dict[str, Any] = {json.dumps(default_params, indent=4)}",
+        "",
+        "_PARAM_RE = re.compile(r'\\$\\{([a-zA-Z0-9_.-]+)\\}')",
+        "",
+        "",
+        "def _sub(value: Any, params: dict[str, Any]) -> str:",
+        "    \"\"\"Substitute ${param_name} placeholders in a string config value.\"\"\"",
+        "    if value is None:",
+        "        return ''",
+        "    s = str(value)",
+        "    def _repl(m: re.Match[str]) -> str:",
+        "        key = m.group(1)",
+        "        return str(params[key]) if key in params and params[key] is not None else m.group(0)",
+        "    return _PARAM_RE.sub(_repl, s)",
+        "",
+        "",
+        "def _sql_str(value: str) -> str:",
+        "    \"\"\"Quote a string literal safely for DuckDB SQL.\"\"\"",
+        "    return \"'\" + str(value).replace(\"'\", \"''\") + \"'\"",
+        "",
+        "",
+        "def _resolve_input_path(raw: str, base_dir: Path, allow_glob: bool = False) -> Path:",
+        "    p = Path(raw)",
+        "    if p.is_absolute():",
+        "        return p",
+        "    cand = base_dir / p",
+        "    if allow_glob or cand.exists():",
+        "        return cand",
+        "    return p",
+        "",
+        "",
+        "def _resolve_output_path(raw: str, base_dir: Path) -> Path:",
+        "    p = Path(raw)",
+        "    return p if p.is_absolute() else (base_dir / p)",
+        "",
+        "",
+        "def _resolve_connection(conn: str) -> str:",
+        "    if conn.startswith('env:'):",
+        "        var = conn[4:].strip()",
+        "        val = os.environ.get(var)",
+        "        if not val:",
+        "            raise RuntimeError(f'Environment variable {var!r} is not set for database connection.')",
+        "        return val",
+        "    return conn",
+        "",
+        "",
+        "def _http_get_json(url: str) -> Any:",
+        "    if requests is not None:",
+        "        resp = requests.get(url, timeout=30)",
+        "        resp.raise_for_status()",
+        "        return resp.json()",
+        "    with urllib.request.urlopen(url, timeout=30) as resp:",
+        "        return json.loads(resp.read().decode('utf-8'))",
+        "",
+        "",
+        "def _extract_dot_path(obj: Any, path: str) -> Any:",
+        "    cur = obj",
+        "    for part in path.split('.'):",
+        "        if not part:",
+        "            continue",
+        "        if isinstance(cur, dict):",
+        "            cur = cur.get(part)",
+        "        elif isinstance(cur, list) and part.isdigit():",
+        "            cur = cur[int(part)]",
+        "        else:",
+        "            return None",
+        "    return cur",
+        "",
+        "",
+        "def _validate_df(",
+        "    df: pd.DataFrame,",
+        "    rules: list[dict[str, Any]],",
+        "    on_fail: str,",
+        "    node_name: str,",
+        "    params: dict[str, Any],",
+        "    log: list[str],",
+        ") -> None:",
+        "    failures: list[str] = []",
+        "    for rule in rules or []:",
+        "        col = _sub(rule.get('column', ''), params)",
+        "        check = str(rule.get('check', '')).lower()",
+        "        arg = rule.get('arg')",
+        "        if col not in df.columns:",
+        "            failures.append(f'column {col!r} not found')",
+        "            continue",
+        "        series = df[col]",
+        "        if check == 'not_null':",
+        "            bad = int(series.isna().sum())",
+        "            if bad > 0:",
+        "                failures.append(f'{col} has {bad} null value(s)')",
+        "        elif check == 'unique':",
+        "            dups = int(series.duplicated().sum())",
+        "            if dups > 0:",
+        "                failures.append(f'{col} has {dups} duplicate value(s)')",
+        "        elif check == 'range':",
+        "            lo, hi = None, None",
+        "            if isinstance(arg, (list, tuple)) and len(arg) == 2:",
+        "                lo, hi = arg[0], arg[1]",
+        "            elif isinstance(arg, dict):",
+        "                lo, hi = arg.get('min'), arg.get('max')",
+        "            elif isinstance(arg, str):",
+        "                parts = re.split(r'\\s*(?:\\.\\.|,)\\s*', _sub(arg, params))",
+        "                if len(parts) == 2:",
+        "                    lo = float(parts[0]) if parts[0] != '' else None",
+        "                    hi = float(parts[1]) if parts[1] != '' else None",
+        "            num = pd.to_numeric(series, errors='coerce')",
+        "            if lo is not None and (num.dropna() < float(lo)).any():",
+        "                failures.append(f'{col} has values below {lo}')",
+        "            if hi is not None and (num.dropna() > float(hi)).any():",
+        "                failures.append(f'{col} has values above {hi}')",
+        "        elif check == 'regex':",
+        "            pat = re.compile(_sub(arg or '', params))",
+        "            bad = [v for v in series.dropna().astype(str) if not pat.search(v)]",
+        "            if bad:",
+        "                failures.append(f'{col} has {len(bad)} value(s) failing regex {pat.pattern!r}')",
+        "        elif check == 'accepted':",
+        "            if isinstance(arg, str):",
+        "                allowed = {x.strip() for x in _sub(arg, params).split(',') if x.strip()}",
+        "            else:",
+        "                allowed = set(arg or [])",
+        "            bad = [v for v in series.dropna() if v not in allowed and str(v) not in allowed]",
+        "            if bad:",
+        "                failures.append(f'{col} has {len(bad)} unexpected value(s): {bad[:3]}')",
+        "    if failures:",
+        "        msg = f'[{node_name}] validation failed: ' + '; '.join(failures)",
+        "        log.append(msg)",
+        "        if on_fail == 'fail':",
+        "            raise ValueError(msg)",
+        "    else:",
+        "        log.append(f'[{node_name}] validation passed ({len(rules or [])} rule(s), {len(df)} rows)')",
+        "",
+    ]
+
+    # Emit one function per node in topological order
+    fn_plan: list[tuple[str, str, str, str]] = []  # (fn_name, rel_name, kind, op)
+    used_fns: set[str] = set()
+    for idx, node in enumerate(ordered_nodes):
+        nid = str(node.get("id") or f"n{idx}")
+        rel_name = _safe_ident(str(node.get("name") or nid), "rel")
+        fn_name = f"step_{rel_name}"
+        if fn_name in used_fns:
+            fn_name = f"step_{rel_name}_{idx}"
+        used_fns.add(fn_name)
+        fn_lines = _emit_node_function(node, inputs_by_id[nid], fn_name)
+        parts.append("")
+        parts.extend(fn_lines)
+        fn_plan.append((fn_name, rel_name, str(node.get("kind", "")), str(node.get("op", ""))))
+
+    # Emit run() orchestrator
+    parts.extend(
+        [
+            "",
+            "",
+            "def run(",
+            "    params: dict[str, Any] | None = None,",
+            "    base_dir: str | Path | None = None,",
+            "    log: list[str] | None = None,",
+            ") -> dict[str, pd.DataFrame]:",
+            "    \"\"\"Execute the ELT pipeline and return published datasets.\"\"\"",
+            "    eff_params = dict(DEFAULT_PARAMS)",
+            "    if params:",
+            "        eff_params.update(params)",
+            "    root = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parent if '__file__' in globals() else Path.cwd()",
+            "    run_log = log if log is not None else []",
+            "    datasets: dict[str, pd.DataFrame] = {}",
+            "    con = duckdb.connect(database=':memory:')",
+            "    try:",
+        ]
+    )
+
+    if not fn_plan:
+        parts.append("        run_log.append('Pipeline has no nodes.')")
+    else:
+        for fn_name, rel_name, kind, op in fn_plan:
+            parts.append(f"        df_{rel_name} = {fn_name}(con, eff_params, root, run_log)")
+            parts.append(f"        con.register({_py_repr(rel_name)}, df_{rel_name})")
+            if kind == "publish" and op == "dataset":
+                parts.append(f"        datasets[{_py_repr(rel_name)}] = df_{rel_name}")
+
+    parts.extend(
+        [
+            "        return datasets",
+            "    finally:",
+            "        con.close()",
+            "",
+            "",
+            "def _build_arg_parser() -> argparse.ArgumentParser:",
+            f"    parser = argparse.ArgumentParser(description={_py_repr(f'Run ELT pipeline for {bp_name}')})",
+            "    parser.add_argument('--base-dir', default=None, help='Base directory for relative file paths')",
+        ]
+    )
+    for p in params_def:
+        if not isinstance(p, dict) or not p.get("name"):
+            continue
+        pname = str(p["name"])
+        pdesc = str(p.get("description") or f"Parameter {pname}")
+        pdef = p.get("default", "")
+        parts.append(
+            f"    parser.add_argument('--{pname.replace('_', '-')}', dest={_py_repr(pname)}, default={_py_repr(pdef)}, help={_py_repr(pdesc)})"
+        )
+    parts.extend(
+        [
+            "    return parser",
+            "",
+            "",
+            "if __name__ == '__main__':",
+            "    args = _build_arg_parser().parse_args()",
+            "    cli_params = {k: v for k, v in vars(args).items() if k != 'base_dir'}",
+            "    logs: list[str] = []",
+            "    result = run(params=cli_params, base_dir=args.base_dir, log=logs)",
+            "    for line in logs:",
+            "        print(line)",
+            "    print(f'Published {len(result)} dataset(s): {list(result.keys())}')",
+            "",
+        ]
+    )
+
+    return "\n".join(parts)

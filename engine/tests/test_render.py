@@ -1,0 +1,95 @@
+"""Tests for all 6 renderers (PDF, PPTX, DOCX, XLSX, HTML, Markdown) and bundle."""
+
+from __future__ import annotations
+
+import io
+import re
+import zipfile
+from pathlib import Path
+
+from blueprint_studio.bind import apply_bindings
+from blueprint_studio.bundle import build_bundle_zip
+from blueprint_studio.model import ALL_FORMATS, load_blueprint
+from blueprint_studio.pipeline.runner import run_pipeline
+from blueprint_studio.render import render_format
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+EXAMPLE_BP = REPO_ROOT / "examples" / "workforce.blueprint.json"
+
+
+def test_render_all_formats_and_reopen(tmp_path: Path):
+    bp = load_blueprint(EXAMPLE_BP)
+    pipe_res = run_pipeline(bp, base_dir=tmp_path)
+    bound_bp = apply_bindings(bp, datasets=pipe_res.datasets)
+
+    outputs: dict[str, Path] = {}
+    for fmt in ALL_FORMATS:
+        outputs[fmt] = render_format(fmt, bound_bp, tmp_path / "out", datasets=pipe_res.datasets)
+        assert outputs[fmt].exists()
+        assert outputs[fmt].stat().st_size > 200
+
+    # PDF check: starts with %PDF and has 5 pages (3 slides + 2 letter pages; sheet has export.pdf=false)
+    pdf_bytes = outputs["pdf"].read_bytes()
+    assert pdf_bytes.startswith(b"%PDF-1.4")
+    page_objs = re.findall(rb"/Type\s*/Page\b", pdf_bytes)
+    assert len(page_objs) == 5
+
+    # PPTX check: reopen with python-pptx, verify 3 slides, native chart, table, speaker notes
+    from pptx import Presentation
+
+    prs = Presentation(str(outputs["pptx"]))
+    assert len(prs.slides) == 3
+    assert "2026-11" in prs.slides[0].notes_slide.notes_text_frame.text
+    slide2 = prs.slides[1]
+    assert any(s.has_chart for s in slide2.shapes)
+    assert any(s.has_table for s in slide2.shapes)
+
+    # DOCX check: reopen with python-docx, verify headings, tables, embedded chart image
+    from docx import Document
+
+    doc = Document(str(outputs["docx"]))
+    all_text = "\n".join(p.text for p in doc.paragraphs)
+    assert "Workforce Executive Brief" in all_text
+    assert len(doc.tables) >= 2  # KPI row + callout + scorecard table
+    assert len(doc.inline_shapes) >= 1  # matplotlib chart PNG
+
+    # XLSX check: reopen with openpyxl, verify Summary, tables, chart sheets, dataset sheets
+    import openpyxl
+
+    wb = openpyxl.load_workbook(str(outputs["xlsx"]))
+    assert "Summary" in wb.sheetnames
+    assert any(n.startswith("Dataset_") for n in wb.sheetnames)
+    assert any(len(wb[n]._charts) > 0 for n in wb.sheetnames)
+
+    # HTML check: CSS custom properties + inline SVG + real tables + print CSS
+    html_text = outputs["html"].read_text(encoding="utf-8")
+    assert "--color-primary:" in html_text
+    assert "<svg" in html_text
+    assert "<table" in html_text
+    assert "@media print" in html_text
+
+    # Markdown check: mermaid diagram, designer notes (including note node), layers
+    md_text = outputs["markdown"].read_text(encoding="utf-8")
+    assert "```mermaid" in md_text
+    assert "Confirm Q1 budget figures" in md_text
+    assert "division_scorecard" in md_text
+
+
+def test_bundle_zip_layout():
+    bp = load_blueprint(EXAMPLE_BP)
+    zbytes = build_bundle_zip(bp)
+    with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+        names = set(zf.namelist())
+        slug = bp["meta"]["slug"]
+        for req in (
+            f"{slug}/BLUEPRINT.md",
+            f"{slug}/THEME.md",
+            f"{slug}/blueprint.json",
+            f"{slug}/theme.json",
+            f"{slug}/pipeline.py",
+            f"{slug}/build_all.py",
+            f"{slug}/requirements.txt",
+            f"{slug}/README.md",
+            f"{slug}/blueprint_studio/__init__.py",
+        ):
+            assert req in names

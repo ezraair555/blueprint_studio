@@ -1,0 +1,161 @@
+"""Tests for importing PPTX, DOCX, XLSX, CSV, HTML, and PDF files into editable Blueprints."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import threading
+import urllib.request
+from pathlib import Path
+
+from docx import Document
+from openpyxl import Workbook
+from pptx import Presentation
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE
+from pptx.util import Inches
+
+from blueprint_studio.importer import import_document
+from blueprint_studio.model import normalize_blueprint
+from blueprint_studio.render.pdf import render_pdf
+from blueprint_studio.server import create_server
+
+
+def _sample_pptx_bytes() -> bytes:
+    prs = Presentation()
+    prs.slide_width = Inches(13.333)
+    prs.slide_height = Inches(7.5)
+    s1 = prs.slides.add_slide(prs.slide_layouts[6])
+    tb = s1.shapes.add_textbox(Inches(0.8), Inches(0.6), Inches(6), Inches(1))
+    tb.text_frame.text = "Quarterly Review"
+    tbl = s1.shapes.add_table(2, 2, Inches(0.8), Inches(2.0), Inches(5), Inches(1.5)).table
+    tbl.cell(0, 0).text, tbl.cell(0, 1).text = "Region", "Sales"
+    tbl.cell(1, 0).text, tbl.cell(1, 1).text = "North", "120"
+    cd = CategoryChartData()
+    cd.categories = ["Q1", "Q2"]
+    cd.add_series("Rev", (10, 25))
+    s1.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(6.5), Inches(2.0), Inches(5.5), Inches(3.5), cd)
+    s1.notes_slide.notes_text_frame.text = "Highlight Q2 growth."
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def _sample_docx_bytes() -> bytes:
+    doc = Document()
+    doc.add_heading("Annual Report", level=0)
+    doc.add_heading("Executive Summary", level=1)
+    doc.add_paragraph("Revenue grew 14% year over year.")
+    t = doc.add_table(rows=2, cols=2)
+    t.cell(0, 0).text, t.cell(0, 1).text = "Metric", "Value"
+    t.cell(1, 0).text, t.cell(1, 1).text = "NPS", "68"
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _sample_xlsx_bytes() -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Metrics"
+    ws.append(["Division", "Headcount"])
+    ws.append(["Ops", 420])
+    ws.append(["Eng", 310])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _sample_pdf_bytes(tmp_path: Path) -> bytes:
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "PDF Sample", "slug": "pdf_sample"},
+            "pages": [
+                {
+                    "id": "pg1",
+                    "name": "Page 1",
+                    "nodes": [
+                        {
+                            "id": "f1",
+                            "type": "frame",
+                            "name": "Page 1",
+                            "x": 0,
+                            "y": 0,
+                            "w": 816,
+                            "h": 1056,
+                            "role": "page",
+                            "children": [
+                                {"id": "t1", "type": "text", "name": "Heading", "x": 60, "y": 60, "w": 600, "h": 48, "text": "Board Deck Summary", "fontSize": 28, "fontWeight": 700},
+                                {"id": "t2", "type": "text", "name": "Body", "x": 60, "y": 130, "w": 600, "h": 40, "text": "Prepared for leadership review.", "fontSize": 14},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    out_pdf = render_pdf(bp, tmp_path / "sample.pdf")
+    return out_pdf.read_bytes()
+
+
+def test_import_all_five_formats(tmp_path: Path) -> None:
+    # PPTX
+    bp, rep = import_document("deck.pptx", _sample_pptx_bytes())
+    frame = bp["pages"][0]["nodes"][0]
+    types = {n["type"] for n in frame["children"]}
+    assert "table" in types and "chart" in types and "text" in types
+    assert "Highlight Q2" in frame["notes"]
+    assert rep
+
+    # DOCX
+    bp_d, _ = import_document("report.docx", _sample_docx_bytes())
+    d_children = bp_d["pages"][0]["nodes"][0]["children"]
+    assert any(n["type"] == "table" for n in d_children)
+    assert any("Annual Report" in n.get("text", "") for n in d_children)
+
+    # XLSX
+    bp_x, _ = import_document("data.xlsx", _sample_xlsx_bytes())
+    x_children = bp_x["pages"][0]["nodes"][0]["children"]
+    assert any(n["type"] == "table" and n["columns"] == ["Division", "Headcount"] for n in x_children)
+    assert any(n["op"] == "dataset" for n in bp_x["pipeline"]["nodes"])
+
+    # HTML
+    html = b"<html><head><title>Web Brief</title></head><body><h1>Hello</h1><p>World</p><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table></body></html>"
+    bp_h, _ = import_document("brief.html", html)
+    h_children = bp_h["pages"][0]["nodes"][0]["children"]
+    assert any(n["type"] == "table" for n in h_children)
+    assert any(n.get("text") == "Hello" for n in h_children)
+
+    # PDF
+    bp_p, _ = import_document("summary.pdf", _sample_pdf_bytes(tmp_path))
+    p_children = bp_p["pages"][0]["nodes"][0]["children"]
+    assert any("Board Deck Summary" in n.get("text", "") for n in p_children)
+
+
+def test_import_api_endpoint(tmp_path: Path) -> None:
+    srv = create_server("127.0.0.1", 0, workspace_dir=tmp_path)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        payload = {
+            "name": "sample.pptx",
+            "data": base64.b64encode(_sample_pptx_bytes()).decode("ascii"),
+            "extractTheme": True,
+        }
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/import",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with opener.open(req) as resp:
+            assert resp.status == 200
+            out = json.loads(resp.read().decode("utf-8"))
+        assert out["blueprint"]["pages"][0]["nodes"][0]["role"] == "slide"
+        assert len(out["report"]) >= 1
+    finally:
+        srv.shutdown()
+        srv.server_close()

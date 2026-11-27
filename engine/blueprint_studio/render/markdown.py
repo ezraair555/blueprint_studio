@@ -1,0 +1,257 @@
+"""Markdown specification renderer -> ``BLUEPRINT.md``."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from ..model import ALL_FORMATS, flatten_nodes, resolve_color, resolve_font
+
+
+def _md_escape(val: Any) -> str:
+    return str(val if val is not None else "").replace("|", "\\|").replace("\n", " ")
+
+
+def _summarize_style(node: dict[str, Any], theme: dict[str, Any]) -> str:
+    parts: list[str] = []
+    if node.get("textStyle"):
+        parts.append(f"style={node['textStyle']}")
+    if node.get("fontSize"):
+        parts.append(f"{node['fontSize']}px")
+    if node.get("fontWeight"):
+        parts.append(f"w{node['fontWeight']}")
+    fill = node.get("fill")
+    if fill and fill != "transparent":
+        parts.append(f"fill={fill}")
+    col = node.get("color")
+    if col:
+        parts.append(f"color={col}")
+    if node.get("type") == "chart":
+        parts.append(f"chart={node.get('chartType', 'column')}")
+    return ", ".join(parts) or "default"
+
+
+def _summarize_bind(bind: Any) -> str:
+    if not isinstance(bind, dict) or not bind.get("dataset"):
+        return "—"
+    ds = bind["dataset"]
+    if bind.get("column"):
+        return f"`{ds}.{bind['column']}` ({bind.get('agg', 'first')}, fmt `{bind.get('format', '')}`)"
+    if bind.get("columns"):
+        return f"`{ds}` cols={bind['columns']} (limit {bind.get('limit', 25)})"
+    if bind.get("categoryColumn") or bind.get("valueColumns"):
+        return f"`{ds}` x=`{bind.get('categoryColumn')}` y={bind.get('valueColumns')}"
+    return f"`{ds}`"
+
+
+def render_markdown(blueprint: dict[str, Any]) -> str:
+    """Render a complete human- and AI-readable ``BLUEPRINT.md`` specification."""
+    meta = blueprint.get("meta") or {}
+    brief = blueprint.get("brief") or {}
+    params = blueprint.get("params") or []
+    theme = blueprint.get("theme") or {}
+    pages = blueprint.get("pages") or []
+    pipe = blueprint.get("pipeline") or {}
+    outputs = blueprint.get("outputs") or {}
+    slug = meta.get("slug") or "blueprint"
+
+    lines: list[str] = [
+        f"# {meta.get('name', 'Blueprint Specification')}",
+        "",
+        f"> **Schema**: `{blueprint.get('schema', 'blueprint-studio/2')}` · "
+        f"**Slug**: `{slug}` · **Version**: `{meta.get('version', '1.0.0')}` · "
+        f"**Author**: {meta.get('author') or '—'} · **Updated**: `{meta.get('updated', '')}`",
+        "",
+    ]
+
+    if meta.get("description"):
+        lines.extend([meta["description"], ""])
+
+    # 1. Brief
+    lines.extend(["## 1. Design Brief", ""])
+    brief_rows = [
+        ("Idea / Goal", brief.get("idea") or "—"),
+        ("Audience", brief.get("audience") or "—"),
+        ("Tone", brief.get("tone") or "—"),
+        ("AI Rules", brief.get("aiRules") or "—"),
+        ("Notes", brief.get("notes") or "—"),
+    ]
+    lines.append("| Field | Details |")
+    lines.append("| :--- | :--- |")
+    for k, v in brief_rows:
+        lines.append(f"| **{k}** | {_md_escape(v)} |")
+    lines.append("")
+
+    # 2. Parameters
+    lines.extend(["## 2. Parameters", ""])
+    if params:
+        lines.append("| Name | Type | Default | Description |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for p in params:
+            lines.append(
+                f"| `{p.get('name')}` | `{p.get('type', 'string')}` | `{_md_escape(p.get('default', ''))}` | {_md_escape(p.get('description', ''))} |"
+            )
+    else:
+        lines.append("_No parameters defined._")
+    lines.append("")
+
+    # 3. Theme Summary
+    colors = theme.get("colors") or {}
+    fonts = theme.get("fonts") or {}
+    slide_cfg = theme.get("slide") or {}
+    page_cfg = theme.get("page") or {}
+    lines.extend(
+        [
+            "## 3. Theme Summary",
+            "",
+            f"- **Theme**: {theme.get('name', 'Blueprint Default')} (`{theme.get('id', 'blueprint_default')}` v{theme.get('version', '1.0')}) — see [THEME.md](./THEME.md) for full brand rules & tokens.",
+            f"- **Brand Colors**: Primary `{resolve_color('token:primary', theme)}` · Secondary `{resolve_color('token:secondary', theme)}` · Text `{resolve_color('token:text', theme)}` · Background `{resolve_color('token:background', theme)}`",
+            f"- **Chart Palette**: {', '.join(f'`{c}`' for c in (theme.get('chartPalette') or []))}",
+            f"- **Fonts**: Heading `{resolve_font('token:heading', theme)}` · Body `{resolve_font('token:body', theme)}` · Mono `{resolve_font('token:mono', theme)}`",
+            f"- **Dimensions**: Slide `{slide_cfg.get('w', 1280)}×{slide_cfg.get('h', 720)}px` · Page `{page_cfg.get('size', 'letter')}` (`{page_cfg.get('w', 816)}×{page_cfg.get('h', 1056)}px`)",
+            f"- **Voice**: {theme.get('voice') or '—'}",
+            "",
+        ]
+    )
+
+    # 4. Pages & Frames
+    lines.extend(["## 4. Pages, Frames & Layers", ""])
+    all_notes: list[tuple[str, str, str]] = []  # (location, author/name, text)
+
+    for page in pages:
+        lines.append(f"### Page: {page.get('name', 'Page')} (`{page.get('id', '')}`)")
+        lines.append("")
+        frames = [n for n in (page.get("nodes") or []) if n.get("type") == "frame"]
+        if not frames:
+            lines.append("_No artboard frames on this page._")
+            lines.append("")
+            continue
+        for frame in frames:
+            exp = frame.get("export") or {}
+            enabled_fmts = [k for k, v in exp.items() if v]
+            lines.append(
+                f"#### Frame: {frame.get('name', 'Frame')} (`{frame.get('id', '')}`)"
+            )
+            lines.append(
+                f"- **Role**: `{frame.get('role', 'slide')}` · **Preset**: `{frame.get('preset', 'custom')}` · "
+                f"**Size**: `{int(frame.get('w', 0))}×{int(frame.get('h', 0))}px` · "
+                f"**Fill**: `{frame.get('fill', 'token:background')}` · "
+                f"**Export**: {', '.join(f'`{f}`' for f in enabled_fmts) or 'none'}"
+            )
+            if frame.get("notes"):
+                lines.append(f"- **Frame Notes**: {frame['notes']}")
+                all_notes.append((f"{page.get('name')} / {frame.get('name')}", "Frame Notes", str(frame["notes"])))
+            lines.append("")
+
+            children = flatten_nodes(frame.get("children") or [], include_hidden=True, include_notes=True)
+            render_nodes = []
+            for ch in children:
+                if ch.get("type") == "note":
+                    all_notes.append(
+                        (
+                            f"{page.get('name')} / {frame.get('name')}",
+                            str(ch.get("name") or "Sticky Note"),
+                            str(ch.get("text") or ""),
+                        )
+                    )
+                else:
+                    render_nodes.append(ch)
+
+            if render_nodes:
+                lines.append("| ID | Type | Name | Geometry (x,y,w×h) | Content / Style | Binding | Intent |")
+                lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+                for nd in render_nodes:
+                    geom = f"{int(nd.get('x', 0))},{int(nd.get('y', 0))},{int(nd.get('w', 0))}×{int(nd.get('h', 0))}"
+                    txt = str(nd.get("text") or nd.get("sub") or "")
+                    if len(txt) > 48:
+                        txt = txt[:45] + "..."
+                    style_info = _summarize_style(nd, theme)
+                    content_col = f"{_md_escape(txt)} ({style_info})" if txt else style_info
+                    lines.append(
+                        f"| `{nd.get('id')}` | `{nd.get('type')}` | {_md_escape(nd.get('name', ''))} | `{geom}` | "
+                        f"{content_col} | {_summarize_bind(nd.get('bind'))} | {_md_escape(nd.get('intent', '')) or '—'} |"
+                    )
+                lines.append("")
+
+    # 5. Designer Notes
+    lines.extend(["## 5. Designer & Speaker Notes", ""])
+    if all_notes:
+        lines.append("| Location | Source | Note |")
+        lines.append("| :--- | :--- | :--- |")
+        for loc, src, body in all_notes:
+            lines.append(f"| {_md_escape(loc)} | {_md_escape(src)} | {_md_escape(body)} |")
+    else:
+        lines.append("_No designer or speaker notes._")
+    lines.append("")
+
+    # 6. Data Pipeline
+    lines.extend(["## 6. Data Pipeline (ELT)", ""])
+    p_nodes = pipe.get("nodes") or []
+    p_edges = pipe.get("edges") or []
+    if p_nodes:
+        lines.append(f"Engine: `{pipe.get('engine', 'duckdb')}` — generated script: [`pipeline.py`](./pipeline.py)")
+        lines.append("")
+        lines.append("```mermaid")
+        lines.append("flowchart LR")
+        for pn in p_nodes:
+            nid = pn.get("id", "n")
+            lbl = f"{pn.get('name', nid)} ({pn.get('kind', '')}.{pn.get('op', '')})"
+            lines.append(f'    {nid}["{lbl}"]')
+        for pe in p_edges:
+            lines.append(f"    {pe.get('from')} --> {pe.get('to')}")
+        lines.append("```")
+        lines.append("")
+        lines.append("| ID | Kind | Op | Relation Name | Config | Note |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
+        for pn in p_nodes:
+            cfg = pn.get("config") or {}
+            # Compact inline rows summary so the table stays clean
+            cfg_disp = dict(cfg)
+            if "rows" in cfg_disp and isinstance(cfg_disp["rows"], list):
+                cfg_disp["rows"] = f"<{len(cfg_disp['rows'])} inline rows>"
+            cfg_str = json.dumps(cfg_disp, ensure_ascii=False)
+            if len(cfg_str) > 90:
+                cfg_str = cfg_str[:87] + "..."
+            lines.append(
+                f"| `{pn.get('id')}` | `{pn.get('kind')}` | `{pn.get('op')}` | `{pn.get('name')}` | "
+                f"`{_md_escape(cfg_str)}` | {_md_escape(pn.get('note', '')) or '—'} |"
+            )
+    else:
+        lines.append("_No data pipeline configured._")
+    lines.append("")
+
+    # 7. Outputs & Build Commands
+    lines.extend(["## 7. Outputs & Build Commands", ""])
+    lines.append("| Format | Enabled | Artifact |")
+    lines.append("| :--- | :--- | :--- |")
+    ext_map = {
+        "pdf": f"{slug}.pdf",
+        "pptx": f"{slug}.pptx",
+        "docx": f"{slug}.docx",
+        "xlsx": f"{slug}.xlsx",
+        "html": f"{slug}.html",
+        "markdown": "BLUEPRINT.md",
+    }
+    for fmt in ALL_FORMATS:
+        en = bool((outputs.get(fmt) or {}).get("enabled", True))
+        lines.append(f"| `{fmt}` | {'Yes' if en else 'No'} | `{ext_map[fmt]}` |")
+
+    lines.extend(
+        [
+            "",
+            "### Build Commands",
+            "",
+            "```bash",
+            "# Run the ELT pipeline standalone",
+            "python pipeline.py",
+            "",
+            "# Build all enabled outputs from the bundle",
+            "python build_all.py",
+            "",
+            "# Or run via the Blueprint Studio CLI",
+            f"python -m blueprint_studio build blueprint.json --out ./output --formats {','.join(f for f in ALL_FORMATS if (outputs.get(f) or {}).get('enabled', True))}",
+            "```",
+            "",
+        ]
+    )
+    return "\n".join(lines)
