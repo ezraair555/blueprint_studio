@@ -118,6 +118,11 @@ The layer's current text remains the static fallback. When enabled, the prompt b
 exported into `BLUEPRINT.md` and `spec.md` so a downstream AI agent has explicit
 instructions instead of guessing what belongs in that box.
 
+For generated reports, keep the prompts in a project-level `ai_prompts.json` and merge
+that file into the blueprint during the monthly build. That way a rebuild does not wipe
+the writing briefs. The Westwyk report uses this pattern: `build_blueprint.py` applies
+`ai_prompts.json` to the generated nodes and updates `meta.aiPromptCount`.
+
 ## 4. The complete handoff package
 
 Use **Blueprint & Build → .ZIP Bundle**. The bundle contains:
