@@ -418,6 +418,7 @@ def _normalize_node(node: dict[str, Any], theme: dict[str, Any]) -> dict[str, An
     n["opacity"] = float(n.get("opacity", 1) if n.get("opacity") is not None else 1.0)
     n["visible"] = bool(n.get("visible", True))
     n["locked"] = bool(n.get("locked", False))
+    n["nameCustom"] = bool(n.get("nameCustom", False))
     n["underline"] = bool(n.get("underline", False))
     n.setdefault("intent", "")
     n.setdefault("bind", None)

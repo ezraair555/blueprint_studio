@@ -139,6 +139,7 @@
             <span class="lic">${BP.icon(NODE_ICON[n.type] || 'square', true)}</span>
             <span class="lname">${U.esc(n.name || n.type)}${n.aiText && n.aiText.enabled ? '<span class="ai-chip">AI</span>' : ''}</span>
             <span class="lact${n.locked || n.visible === false ? ' on' : ''}">
+              <button data-lrename="${U.esc(n.id)}" title="Rename layer">${BP.icon('pencil', true)}</button>
               <button data-lock="${U.esc(n.id)}" title="Lock">${BP.icon(n.locked ? 'lock' : 'unlock', true)}</button>
               <button data-vis="${U.esc(n.id)}" title="Visibility">${BP.icon(n.visible === false ? 'eye-off' : 'eye', true)}</button>
             </span>
@@ -161,15 +162,12 @@
           BP.canvas.select(s);
         } else BP.canvas.select([id]);
       };
+      const rename = () => beginLayerRename(row, id);
+      const renameBtn = row.querySelector('[data-lrename]');
+      if (renameBtn) renameBtn.onclick = (e) => { e.stopPropagation(); rename(); };
       row.ondblclick = (e) => {
         if (e.target.closest('button')) return;
-        const n = BP.node(id); if (!n) return;
-        const sp = row.querySelector('.lname');
-        sp.innerHTML = `<input value="${U.esc(n.name || '')}" />`;
-        const inp = sp.querySelector('input'); inp.focus(); inp.select();
-        const done = () => { n.name = inp.value.trim() || n.name; BP.commit('Rename'); BP.render.world(); P.renderLayers(); P.renderInspector(); };
-        inp.onblur = done;
-        inp.onkeydown = (ev) => { if (ev.key === 'Enter') inp.blur(); if (ev.key === 'Escape') { inp.value = n.name; inp.blur(); } ev.stopPropagation(); };
+        rename();
       };
       // Drag-and-drop reorder / reparent
       row.ondragstart = (e) => { dragLayerId = id; e.dataTransfer.effectAllowed = 'move'; };
@@ -219,6 +217,34 @@
       n.locked = !n.locked; BP.render.world(); BP.commit('Toggle lock'); P.renderLayers();
     });
   };
+
+  function beginLayerRename(row, id) {
+    const n = BP.node(id);
+    if (!n) return;
+    const sp = row.querySelector('.lname');
+    if (!sp || sp.querySelector('input')) return;
+    sp.innerHTML = `<input value="${U.esc(n.name || '')}" />`;
+    const inp = sp.querySelector('input');
+    inp.focus();
+    inp.select();
+    const done = () => {
+      const next = inp.value.trim();
+      if (next) {
+        n.name = next;
+        n.nameCustom = true;
+      }
+      BP.commit('Rename layer');
+      BP.render.world();
+      P.renderLayers();
+      P.renderInspector();
+    };
+    inp.onblur = done;
+    inp.onkeydown = (ev) => {
+      if (ev.key === 'Enter') inp.blur();
+      if (ev.key === 'Escape') { inp.value = n.name; inp.blur(); }
+      ev.stopPropagation();
+    };
+  }
 
   const BLOCKS = [
     { name: 'Hero Banner', make: () => [Object.assign(BP.nodes.make('rect', 40, 32, 1200, 120), { name: 'Hero Banner', fill: 'token:primary', stroke: 'transparent', text: 'Section Title', textStyle: 'h1', color: '#FFFFFF' })] },
@@ -561,6 +587,7 @@
       const num = el.type === 'number' || k === 'fontWeight';
       const apply = () => {
         n[k] = num ? (el.value === '' ? null : Number(el.value)) : el.value;
+        if (k === 'name') n.nameCustom = true;
         if (k === 'x' || k === 'y' || k === 'w' || k === 'h') BP.fitAncestors(n.id);
         BP.render.world();
         if (k === 'name') P.renderLayers();

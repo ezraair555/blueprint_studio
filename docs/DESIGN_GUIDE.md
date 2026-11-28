@@ -83,7 +83,7 @@ same controls remain available in the right **Design → Typography** section.
 Useful habits:
 
 - Turn on **Smart snap guides** in the right inspector when nothing is selected.
-- Use the **Layers** panel to rename layers. Names appear in `BLUEPRINT.md` and make AI handoffs much clearer.
+- Use the **Layers** panel to rename layers: double-click the name or use the pencil icon. Names appear in `BLUEPRINT.md`, the AI prompt table, and export diagnostics; a manual rename is marked `nameCustom` so generated-report rebuilds can preserve it.
 - Use **groups** for related layers. Groups keep frame-local child coordinates.
 - Create a **component** for repeated blocks such as a KPI card, section header, or callout. Components appear in **Assets** and can be inserted into other frames.
 - Use **notes** for comments and AI instructions that should not be rendered. Notes appear in `BLUEPRINT.md` under Designer & Speaker Notes.

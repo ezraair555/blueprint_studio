@@ -63,7 +63,7 @@ from all exported frames.
 
 ```jsonc
 { "id": "n1", "type": "rect|ellipse|line|text|image|kpi|chart|table|note|group",
-  "name": "Hero", "x": 40, "y": 40, "w": 400, "h": 120, "rotation": 0,
+  "name": "Hero", "nameCustom": false, "x": 40, "y": 40, "w": 400, "h": 120, "rotation": 0,
   "opacity": 1, "visible": true, "locked": false,
   "fill": "token:surface", "stroke": "token:border", "strokeWidth": 1, "radius": 8, "shadow": false,
   // text-capable nodes (rect, ellipse, text, kpi, chart(title), table(title), note):

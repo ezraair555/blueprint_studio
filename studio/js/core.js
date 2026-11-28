@@ -31,6 +31,7 @@
     'lock': '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
     'unlock': '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.9-1"/>',
     'trash': '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+    'pencil': '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
     'copy': '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
     'download': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
     'upload': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
@@ -359,6 +360,7 @@
     id: U.uid('n'), type, name: type[0].toUpperCase() + type.slice(1), x: 0, y: 0, w: 100, h: 100, rotation: 0,
     opacity: 1, visible: true, locked: false, fill: 'token:surface', stroke: 'transparent', strokeWidth: 1, radius: 0, shadow: false,
     text: '', textStyle: null, fontFamily: null, fontSize: null, fontWeight: null, italic: false, underline: false, color: null,
+    nameCustom: false,
     align: 'left', valign: 'top', lineHeight: null, intent: '', bind: null, aiText: null
   }, extra || {});
   N.make = function (type, x, y, w, h) {
