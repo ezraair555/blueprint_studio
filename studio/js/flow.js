@@ -392,6 +392,7 @@
           <div class="fic" style="background:${km.color}">${BP.icon(om.icon, true)}</div>
           <div class="grow" style="min-width:0"><div class="ft">${U.esc(n.name)}</div><div class="fs">${U.esc(km.label)} · ${U.esc(om.label)}</div></div>
           <div class="fact">
+            ${n.kind === 'extract' ? `<button data-fpreview="${U.esc(n.id)}" title="Preview extract data">${BP.icon('eye', true)}</button>` : ''}
             <button data-fmenu="${U.esc(n.id)}" title="More options (right-click)">${BP.icon('more', true)}</button>
             <button class="del" data-fdel="${U.esc(n.id)}" title="Delete card (Del)">${BP.icon('x', true)}</button>
           </div>
@@ -407,6 +408,8 @@
 
       const delBtn = el.querySelector('[data-fdel]');
       if (delBtn) delBtn.addEventListener('click', e => { e.stopPropagation(); deleteNode(id); });
+      const previewBtn = el.querySelector('[data-fpreview]');
+      if (previewBtn) previewBtn.addEventListener('click', e => { e.stopPropagation(); F.previewNode(id); });
       const menuBtn = el.querySelector('[data-fmenu]');
       if (menuBtn) menuBtn.addEventListener('click', e => {
         e.stopPropagation();
@@ -661,6 +664,21 @@
       bindConfigFields(host, n, () => mountBody(root));
     };
 
+    const buttons = [];
+    if (n.kind === 'extract') {
+      buttons.push({
+        label: 'Preview data',
+        onClick: () => {
+          BP.closeModal();
+          F.previewNode(n.id);
+          return false;
+        }
+      });
+    }
+    buttons.push(
+      { label: 'Delete card', danger: true, onClick: () => deleteNode(n.id) },
+      { label: 'Done', primary: true, onClick: () => { F.renderNodes(); F.renderInspector(); F.refreshCode(); } }
+    );
     BP.modal({
       title: `Configure ${n.name} — ${om.label}`,
       body: `${chipsHtml}
@@ -674,12 +692,50 @@
         root.querySelector('#fm-note').onchange = (e) => { n.note = e.target.value; BP.commit('Flow note'); F.renderNodes(); F.renderInspector(); };
         mountBody(root);
       },
-      buttons: [
-        { label: 'Delete card', danger: true, onClick: () => deleteNode(n.id) },
-        { label: 'Done', primary: true, onClick: () => { F.renderNodes(); F.renderInspector(); F.refreshCode(); } }
-      ]
+      buttons
     });
   }
+
+  F.previewNode = async function (id) {
+    const n = (pipe().nodes || []).find(x => x.id === id);
+    if (!n) return;
+    if (!BP.requireEngine('Previewing extract data')) return;
+    const root = BP.modal({
+      title: `Preview — ${n.name}`,
+      wide: true,
+      body: `<div class="empty">Reading ${U.esc(summaryText(n))}…</div>`,
+      buttons: [{ label: 'Close' }]
+    });
+    try {
+      const res = await BP.api('/api/pipeline/preview', {
+        blueprint: BP.state.doc,
+        nodeId: id,
+        previewRows: 25
+      });
+      if (!document.body.contains(root)) return;
+      const p = res.preview || {};
+      const cols = p.columns || [];
+      const rows = p.rows || [];
+      const total = p.rowCount == null ? rows.length : p.rowCount;
+      const table = cols.length
+        ? `<table class="data-table"><thead><tr>${cols.map(c => `<th>${U.esc(c)}</th>`).join('')}</tr></thead>
+            <tbody>${rows.map(r => `<tr>${r.map(v => `<td>${U.esc(v == null ? '' : v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+        : '<div class="empty">No columns returned.</div>';
+      root.querySelector('.modal-body').innerHTML = `
+        <div class="row" style="margin-bottom:8px">
+          <span class="badge">${U.esc(res.node && res.node.op || n.op)}</span>
+          <b>${U.esc(n.name)}</b>
+          <span class="muted">${U.esc(summaryText(n))}</span>
+          <span class="grow"></span>
+          <span class="muted mono">${U.esc(rows.length)} of ${U.esc(total)} row(s)</span>
+        </div>
+        ${rows.length ? '' : '<div class="hint" style="margin-bottom:8px">The extract returned no rows.</div>'}
+        <div class="scroll" style="max-height:52vh">${table}</div>`;
+    } catch (e) {
+      if (!document.body.contains(root)) return;
+      root.querySelector('.modal-body').innerHTML = `<div class="empty">Preview failed: ${U.esc(e.message)}</div>`;
+    }
+  };
 
   F.renderInspector = function () {
     const box = document.getElementById('flow-inspector');
@@ -714,6 +770,7 @@
         <div class="section-head">
           <span>${U.esc(n.kind.toUpperCase())} · ${U.esc(n.op)}</span>
           <div class="row" style="gap:2px">
+            ${n.kind === 'extract' ? `<button class="icon-btn" id="f-preview-node" title="Preview extract data">${BP.icon('eye', true)}</button>` : ''}
             <button class="icon-btn" id="f-pop-node" title="Open full editor">${BP.icon('settings', true)}</button>
             <button class="icon-btn" id="f-del-node" title="Delete node">${BP.icon('trash', true)}</button>
           </div>
@@ -738,6 +795,8 @@
 
     box.querySelector('#f-name').onchange = (e) => { n.name = U.ident(e.target.value); BP.commit('Rename flow node'); F.render(); };
     box.querySelector('#f-note').onchange = (e) => { n.note = e.target.value; BP.commit('Flow note'); F.renderNodes(); };
+    const previewBtn = box.querySelector('#f-preview-node');
+    if (previewBtn) previewBtn.onclick = () => F.previewNode(n.id);
     box.querySelector('#f-del-node').onclick = () => deleteNode(n.id);
     box.querySelector('#f-pop-node').onclick = () => openNodeConfigModal(n);
     box.querySelectorAll('[data-de]').forEach(b => b.onclick = () => deleteEdge(b.dataset.de));

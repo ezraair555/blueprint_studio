@@ -64,6 +64,19 @@ def test_server_endpoints_smoke(tmp_path: Path):
         assert "division_scorecard" in pr["datasets"]
         assert pr["datasets"]["division_scorecard"]["rowCount"] == 5
 
+        # 3b. /api/pipeline/preview — only the selected extract and its dependencies
+        st, raw, _ = _req(
+            base_url,
+            "/api/pipeline/preview",
+            {"blueprint": bp, "nodeId": "p1", "previewRows": 3},
+        )
+        assert st == 200
+        pv = json.loads(raw)
+        assert pv["node"]["id"] == "p1"
+        assert pv["node"]["kind"] == "extract"
+        assert pv["preview"]["rowCount"] == 20
+        assert len(pv["preview"]["rows"]) == 3
+
         # 4. /api/render + download /files/...
         st, raw, _ = _req(
             base_url,

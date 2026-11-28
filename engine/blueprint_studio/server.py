@@ -25,7 +25,7 @@ from .model import (
     save_json,
     slugify,
 )
-from .pipeline.runner import preview_datasets, run_pipeline
+from .pipeline.runner import preview_datasets, preview_node, run_pipeline
 from .render import render_format
 from .theme.extract import extract_theme
 from .theme.markdown import parse_theme_markdown, render_theme_markdown
@@ -324,6 +324,32 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                         "log": res.log,
                     }
                 )
+                return
+
+            if path == "/api/pipeline/preview":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                node_id = str(body.get("nodeId") or "").strip()
+                if not node_id:
+                    self._send_error_json("Missing 'nodeId'", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                preview_rows = int(body.get("previewRows", 50))
+                try:
+                    result = preview_node(
+                        bp,
+                        node_id,
+                        params=params,
+                        base_dir=self.server.workspace_dir,
+                        preview_rows=preview_rows,
+                    )
+                except (ValueError, RuntimeError) as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(result)
                 return
 
             if path == "/api/theme/extract":

@@ -73,6 +73,12 @@ division_scorecard  attrition_trend
 
 If a dataset is missing, the usual cause is a missing **Publish → Dataset** node or a broken edge.
 
+To preview one extract without running the whole graph, select an **Extract** card and
+click the eye icon in its header (or open the card editor and choose **Preview data**).
+Studio runs only that node and its upstream dependencies, then shows the first 25 rows,
+the full row count, and the column names. This is the fastest way to verify a CSV,
+Excel, Parquet, JSON, or inline source before wiring it into the rest of the pipeline.
+
 ### 2.4 Generate and inspect the Python
 
 Open the **pipeline.py** drawer tab and click **Generate**. The engine emits one function per node in topological order, plus a `run(params)` function that returns a dictionary of published datasets.

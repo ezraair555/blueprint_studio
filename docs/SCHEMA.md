@@ -203,6 +203,7 @@ All bodies JSON (UTF-8). Errors: HTTP 4xx/5xx with `{ "error": "message" }`.
 | `POST /api/generate` | `{ blueprint }` | `{ files: { "BLUEPRINT.md": str, "THEME.md": str, "pipeline.py": str, "build_all.py": str, "README.md": str } }` |
 | `POST /api/render` | `{ blueprint, formats: ["pdf","pptx","docx","xlsx","html","markdown"], runPipeline: bool, params: {} }` | `{ outputs: [ { format, file, url, bytes } ], log: [str] }` — files written to `workspace/output/<slug>/`, served at `url` (`/files/...`) |
 | `POST /api/pipeline/run` | `{ blueprint, params: {}, previewRows: 50 }` | `{ datasets: { name: { columns, rows, rowCount } }, log: [str] }` |
+| `POST /api/pipeline/preview` | `{ blueprint, nodeId, params: {}, previewRows: 50 }` | `{ node: { id, name, kind, op }, preview: { columns, rows, rowCount }, log: [str] }` — runs only the target node and its upstream dependencies |
 | `POST /api/theme/extract` | `{ name, files: [ { name, data } ] }` (`data` = base64) | `{ theme, markdown, report: [str] }` |
 | `POST /api/theme/markdown` | `{ theme }` | `{ markdown }` |
 | `POST /api/theme/parse-markdown` | `{ markdown }` | `{ theme }` |
