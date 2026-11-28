@@ -141,6 +141,50 @@
     setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 250); }, err ? 4200 : 2200);
   };
 
+  let modalDragCleanup = null;
+  function enableModalDrag(modal) {
+    const head = modal.querySelector('.modal-head');
+    if (!head) return;
+    head.title = 'Drag to move · double-click to center';
+    head.addEventListener('dblclick', e => {
+      if (e.target.closest('button, input, textarea, select, a')) return;
+      modal.style.transform = '';
+      modal.dataset.dragX = '0';
+      modal.dataset.dragY = '0';
+    });
+    head.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.target.closest('button, input, textarea, select, a')) return;
+      e.preventDefault();
+      const startX = e.clientX, startY = e.clientY;
+      const startDx = Number(modal.dataset.dragX || 0);
+      const startDy = Number(modal.dataset.dragY || 0);
+      const rect = modal.getBoundingClientRect();
+      const baseLeft = rect.left - startDx;
+      const baseTop = rect.top - startDy;
+      const minDx = 40 - baseLeft;
+      const maxDx = innerWidth - 40 - (rect.right - startDx);
+      const minDy = 40 - baseTop;
+      const maxDy = innerHeight - 40 - (rect.bottom - startDy);
+      const move = ev => {
+        const dx = Math.max(minDx, Math.min(maxDx, startDx + ev.clientX - startX));
+        const dy = Math.max(minDy, Math.min(maxDy, startDy + ev.clientY - startY));
+        modal.style.transform = `translate(${dx}px, ${dy}px)`;
+        modal.dataset.dragX = String(dx);
+        modal.dataset.dragY = String(dy);
+      };
+      const stop = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', stop);
+        window.removeEventListener('pointercancel', stop);
+        modalDragCleanup = null;
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', stop);
+      window.addEventListener('pointercancel', stop);
+      modalDragCleanup = stop;
+    });
+  }
+
   BP.modal = function ({ title, body, wide, buttons, onMount }) {
     BP.closeModal();
     const root = document.createElement('div');
@@ -157,10 +201,16 @@
     root.addEventListener('mousedown', e => { if (e.target === root) BP.closeModal(); });
     root.querySelector('[data-close]').onclick = BP.closeModal;
     document.body.appendChild(root);
+    const modal = root.querySelector('.modal');
+    if (modal) enableModalDrag(modal);
     if (onMount) onMount(root);
     return root;
   };
-  BP.closeModal = function () { const m = document.getElementById('modal-root'); if (m) m.remove(); };
+  BP.closeModal = function () {
+    if (modalDragCleanup) { modalDragCleanup(); modalDragCleanup = null; }
+    const m = document.getElementById('modal-root');
+    if (m) m.remove();
+  };
 
   /** Show a dropdown menu. items: {label, icon, kbd, action, disabled} | 'sep' | {header} */
   BP.menu = function (x, y, items) {
