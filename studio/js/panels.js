@@ -6,7 +6,7 @@
   const T = BP.tokens;
   const P = (BP.panels = {});
 
-  const NODE_ICON = { frame: 'frame', group: 'group', rect: 'square', ellipse: 'circle', line: 'line', text: 'type', image: 'image', kpi: 'kpi', chart: 'chart', table: 'table', note: 'note' };
+  const NODE_ICON = { frame: 'frame', group: 'group', rect: 'square', ellipse: 'circle', line: 'line', text: 'type', image: 'image', icon: 'star', kpi: 'kpi', chart: 'chart', table: 'table', note: 'note' };
 
   // ---------------------------------------------------------------- color picker popover
   let activePop = null;
@@ -463,6 +463,18 @@
         </div>
       </div>
 
+      ${n.type === 'icon' ? `<div class="section">
+        <div class="section-head"><span>Icon Library</span><span class="mono muted">${BP.ICON_LIBRARY.length}</span></div>
+        <div class="field"><input class="inp" id="i-icon-search" placeholder="Search icons…" /></div>
+        <div class="icon-grid" id="i-icon-grid">
+          ${BP.ICON_LIBRARY.map(([key, label]) => `<button class="icon-choice${n.icon === key ? ' active' : ''}" data-icon-choice="${U.esc(key)}" data-icon-label="${U.esc(label)}" title="${U.esc(label)}">${BP.icon(key)}<span>${U.esc(label)}</span></button>`).join('')}
+        </div>
+        <div class="grid2" style="margin-top:8px">
+          ${colorFieldHtml('color', n.color || 'token:primary', 'Icon color')}
+          <div class="field"><label>Stroke width</label><div class="num"><span>W</span><input type="number" min="1" max="6" step="0.5" data-k="iconStroke" value="${n.iconStroke || 2}" /></div></div>
+        </div>
+      </div>` : ''}
+
       ${hasShape ? `<div class="section">
         <div class="section-head"><span>Appearance</span></div>
         <div class="grid2">
@@ -581,6 +593,24 @@
     bindAlign(box);
     bindScrubs(box, () => BP.commit('Edit property'));
     if (canAiText) bindAiTextFields(box, n);
+    if (n.type === 'icon') {
+      const search = box.querySelector('#i-icon-search');
+      const choices = Array.from(box.querySelectorAll('[data-icon-choice]'));
+      if (search) search.oninput = () => {
+        const q = search.value.trim().toLowerCase();
+        choices.forEach(btn => {
+          const hay = (btn.dataset.iconChoice + ' ' + btn.dataset.iconLabel).toLowerCase();
+          btn.style.display = !q || hay.includes(q) ? '' : 'none';
+        });
+      };
+      choices.forEach(btn => btn.onclick = async () => {
+        n.icon = btn.dataset.iconChoice;
+        n.src = await BP.iconPng(n);
+        BP.render.world();
+        BP.commit('Choose icon');
+        P.renderInspector();
+      });
+    }
 
     box.querySelectorAll('[data-k]').forEach(el => {
       const k = el.dataset.k;
@@ -590,6 +620,9 @@
         if (k === 'name') n.nameCustom = true;
         if (k === 'x' || k === 'y' || k === 'w' || k === 'h') BP.fitAncestors(n.id);
         BP.render.world();
+        if (n.type === 'icon' && k === 'iconStroke') {
+          BP.iconPng(n).then(src => { n.src = src; BP.render.world(); });
+        }
         if (k === 'name') P.renderLayers();
       };
       el.oninput = apply;
@@ -623,6 +656,9 @@
       const k = cf.dataset.cf;
       cf.onclick = () => P.openColorPicker(cf, n[k], (v, commit) => {
         n[k] = v; BP.render.world();
+        if (n.type === 'icon' && k === 'color') {
+          BP.iconPng(n).then(src => { n.src = src; BP.render.world(); });
+        }
         if (commit) { BP.commit('Color'); P.renderInspector(); }
       });
     });

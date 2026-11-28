@@ -32,6 +32,8 @@ def _summarize_style(node: dict[str, Any], theme: dict[str, Any]) -> str:
         parts.append(f"color={col}")
     if node.get("type") == "chart":
         parts.append(f"chart={node.get('chartType', 'column')}")
+    if node.get("type") == "icon":
+        parts.append(f"icon={node.get('icon', '')}")
     return ", ".join(parts) or "default"
 
 

@@ -442,6 +442,14 @@ def _normalize_node(node: dict[str, Any], theme: dict[str, Any]) -> dict[str, An
         n.setdefault("strokeWidth", 0)
         n.setdefault("src", "")
         n.setdefault("fit", "contain")
+    elif ntype == "icon":
+        n.setdefault("fill", "transparent")
+        n.setdefault("stroke", "transparent")
+        n.setdefault("strokeWidth", 0)
+        n.setdefault("src", "")
+        n.setdefault("icon", "chart")
+        n.setdefault("color", "token:primary")
+        n.setdefault("iconStroke", 2)
     elif ntype == "kpi":
         n.setdefault("fill", "token:surface")
         n.setdefault("stroke", "token:border")

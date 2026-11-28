@@ -443,7 +443,7 @@ def render_docx(
                         for ci in range(len(cats))
                     ]
                     _add_data_table(doc, str(node.get("text") or "Chart Data"), cols, rows, theme)
-            elif ntype == "image":
+            elif ntype in ("image", "icon"):
                 raw, _ = load_image_bytes(node.get("src"), base_dir=base_dir)
                 if raw:
                     p_img = doc.add_paragraph()

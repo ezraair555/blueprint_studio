@@ -184,6 +184,12 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .asset:hover { border-color: var(--accent); color: var(--text); }
 .asset .thumb { height: 58px; border-radius: 5px; background: var(--canvas); overflow: hidden; position: relative; }
 .asset .aname { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 4px; }
+.icon-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 6px; }
+.icon-choice { min-width: 0; padding: 5px 2px; display: flex; flex-direction: column; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-2); color: var(--text-2); }
+.icon-choice:hover { border-color: var(--accent); color: var(--text); }
+.icon-choice.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.icon-choice svg { width: 17px; height: 17px; }
+.icon-choice span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 8px; line-height: 1.2; }
 
 /* ---------- Canvas ---------- */
 .stage { position: relative; overflow: hidden; background: var(--canvas); outline: none; }
@@ -210,6 +216,7 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .node svg.chart { width: 100%; height: 100%; display: block; overflow: visible; }
 .node .img { width: 100%; height: 100%; }
 .node .img-ph { width: 100%; height: 100%; display: grid; place-items: center; background: repeating-linear-gradient(45deg, rgba(128,128,128,.15) 0 10px, rgba(128,128,128,.25) 10px 20px); color: #888; }
+.node.n-icon svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .bind-dot { position: absolute; top: -7px; right: -7px; z-index: 3; width: 17px; height: 17px; padding: 0; border: 0; border-radius: 50%; background: var(--ok); color: #fff; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--canvas); cursor: pointer; transition: transform .12s, background .12s; }
 .bind-dot:hover { background: var(--accent); transform: scale(1.16); }
 .bind-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

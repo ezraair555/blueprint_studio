@@ -481,13 +481,13 @@ def _draw_node(
             opacity=op,
         )
         return
-    if ntype == "image":
+    if ntype in ("image", "icon"):
         raw, _ = load_image_bytes(node.get("src"), base_dir=base_dir)
         if raw:
             page.draw_image(x, y, w, h, raw, fit=str(node.get("fit") or "contain"), opacity=op, rotation=rot)
         else:
             page.rect(x, y, w, h, fill="#F1F2F6", stroke="#D2DAE2", stroke_width=0.75, opacity=op)
-            page.text_box(x, y, w, h, str(node.get("name") or "Image"), size_pt=9.0, color="#57606F", align="center", valign="middle")
+            page.text_box(x, y, w, h, str(node.get("name") or ("Icon" if ntype == "icon" else "Image")), size_pt=9.0, color="#57606F", align="center", valign="middle")
         return
 
     # rect, ellipse, text

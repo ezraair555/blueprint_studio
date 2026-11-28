@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import base64
 import re
 import zipfile
 from pathlib import Path
@@ -176,3 +177,40 @@ def test_underline_survives_text_renderers(tmp_path: Path):
 
     md = render_markdown(bound_bp)
     assert "underline" in md
+
+
+def test_icon_layer_renders_as_image(tmp_path: Path):
+    from PIL import Image
+
+    bp = load_blueprint(EXAMPLE_BP)
+    frame = next(
+        frame
+        for frame in bp["pages"][0]["nodes"]
+        if frame.get("type") == "frame"
+    )
+    buf = io.BytesIO()
+    Image.new("RGBA", (64, 64), (23, 59, 87, 255)).save(buf, format="PNG")
+    src = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    frame["children"].append({
+        "id": "icon-test",
+        "type": "icon",
+        "name": "Shield icon",
+        "x": 20,
+        "y": 20,
+        "w": 48,
+        "h": 48,
+        "src": src,
+        "icon": "shield",
+        "fill": "transparent",
+        "stroke": "transparent",
+        "strokeWidth": 0,
+    })
+
+    pipe_res = run_pipeline(bp, base_dir=tmp_path)
+    bound_bp = apply_bindings(bp, datasets=pipe_res.datasets)
+    out_dir = tmp_path / "icon"
+    for fmt in ("html", "pdf", "pptx", "docx"):
+        path = render_format(fmt, bound_bp, out_dir, datasets=pipe_res.datasets)
+        assert path.exists() and path.stat().st_size > 200
+
+    assert src in (out_dir / "workforce_brief.html").read_text(encoding="utf-8")

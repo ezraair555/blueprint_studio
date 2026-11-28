@@ -66,6 +66,7 @@ Use the toolbar or keyboard shortcuts:
 | Rectangle / ellipse | `R` / `O` |
 | Line / arrow | `L` / `Shift+L` |
 | Text / image | `T` / `I` |
+| Icon | `J` |
 | KPI / chart / table / note | `K` / `C` / `G` / `N` |
 | Zoom in / out / 100% | `Ctrl +` / `Ctrl -` / `Ctrl 0` |
 | Fit page / selection | `Shift+1` / `Shift+2` |
@@ -79,6 +80,12 @@ Use the toolbar or keyboard shortcuts:
 When a text-capable layer is selected, a contextual **Text** toolbar appears beside it
 with font family, size, bold, italic, underline, and left/center/right alignment. The
 same controls remain available in the right **Design → Typography** section.
+
+The **Icon** tool sits beside **Image** in the element toolbar. It opens a searchable
+library of 48 outline icons covering finance, operations, governance, insurance,
+weather, and communication. Pick an icon, set its color and stroke width, and resize it
+like any other layer. The icon is rendered as a vector on the canvas and rasterized into
+a PNG data URL for PDF, PPTX, and DOCX exports.
 
 Useful habits:
 

@@ -84,11 +84,61 @@
     'api': '<path d="M4 12h4l3-8 4 16 3-8h2"/>',
     'flip': '<path d="M12 3v18M16 7l4 5-4 5M8 7l-4 5 4 5"/>',
     'crosshair': '<circle cx="12" cy="12" r="9"/><path d="M22 12h-4M6 12H2M12 6V2M12 22v-4"/>',
-    'ruler': '<path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.4 2.4 0 0 1 0-3.4l2.6-2.6a2.4 2.4 0 0 1 3.4 0z"/><path d="M14.5 12.5l2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"/>'
+    'ruler': '<path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.4 2.4 0 0 1 0-3.4l2.6-2.6a2.4 2.4 0 0 1 3.4 0z"/><path d="M14.5 12.5l2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"/>',
+    'calendar': '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+    'clock': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    'users': '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+    'user': '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+    'building': '<path d="M3 21h18M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16M9 7h.01M15 7h.01M9 11h.01M15 11h.01M9 15h.01M15 15h.01"/>',
+    'home': '<path d="M3 10.5L12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+    'dollar': '<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
+    'wallet': '<path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/>',
+    'percent': '<line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>',
+    'trending-up': '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>',
+    'trending-down': '<path d="M3 7l6 6 4-4 8 8"/><path d="M14 17h7v-7"/>',
+    'alert-triangle': '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+    'info': '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+    'mail': '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M22 7l-10 7L2 7"/>',
+    'phone': '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.7a2 2 0 0 1-.5 2.1L8 9.7a16 16 0 0 0 6.3 6.3l1.2-1.2a2 2 0 0 1 2.1-.5c.9.3 1.8.5 2.7.6a2 2 0 0 1 1.7 2z"/>',
+    'map-pin': '<path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
+    'leaf': '<path d="M11 20A7 7 0 0 1 4 13c0-6 7-10 16-10-1 9-5 16-11 16z"/><path d="M4 21c3-6 7-9 12-11"/>',
+    'snowflake': '<path d="M12 2v20M4.2 7l15.6 10M19.8 7L4.2 17"/><path d="M9 4l3 3 3-3M9 20l3-3 3 3M4 10l4 2-4 2M20 10l-4 2 4 2"/>',
+    'droplets': '<path d="M12 2.7l5.5 6.5a7 7 0 1 1-11 0z"/>',
+    'flame': '<path d="M12 22c4.4 0 8-3.6 8-8 0-3-2-5.5-4-7.5-1.2-1.2-2.5-2.5-4-4.5-1.5 2-3.3 3.8-4.5 5.5C5.5 10 4 12 4 14c0 4.4 3.6 8 8 8z"/>',
+    'wrench': '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.8-2.8z"/>',
+    'hammer': '<path d="M14 4l6 6M17 7l-9 9-4 1 1-4 9-9z"/><path d="M5 21l3-3"/>',
+    'truck': '<rect x="1" y="5" width="14" height="12" rx="1"/><path d="M15 9h4l3 3v5h-7z"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
+    'key': '<circle cx="7.5" cy="15.5" r="3.5"/><path d="M10 13L21 2M16 7l3 3M18 5l3 3"/>',
+    'umbrella': '<path d="M12 2a10 10 0 0 1 10 10H2A10 10 0 0 1 12 2z"/><path d="M12 12v8a2 2 0 0 0 4 0"/>',
+    'camera': '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+    'message': '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    'target': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+    'bookmark': '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+    'award': '<circle cx="12" cy="8" r="6"/><path d="M8.2 13L7 22l5-3 5 3-1.2-9"/>',
+    'scale': '<path d="M12 3v18M7 21h10M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z"/>',
+    'file-check': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15l2 2 4-4"/>',
+    'check-circle': '<circle cx="12" cy="12" r="10"/><path d="M8 12l2.5 2.5L16 9"/>',
+    'x-circle': '<circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/>',
+    'arrow-up': '<path d="M12 19V5M5 12l7-7 7 7"/>',
+    'arrow-down': '<path d="M12 5v14M19 12l-7 7-7-7"/>',
+    'star': '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
+    'briefcase': '<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>'
   };
   BP.icon = function (name, sm) {
     return `<svg class="i${sm ? ' sm' : ''}" viewBox="0 0 24 24" aria-hidden="true">${P[name] || P.square}</svg>`;
   };
+  BP.iconPath = (name) => P[name] || P.square;
+  BP.ICON_LIBRARY = [
+    ['chart', 'Chart'], ['kpi', 'KPI'], ['table', 'Table'], ['file-text', 'Document'], ['presentation', 'Presentation'], ['sheet', 'Workbook'],
+    ['calendar', 'Calendar'], ['clock', 'Clock'], ['users', 'People'], ['user', 'Person'], ['building', 'Building'], ['home', 'Home'],
+    ['dollar', 'Dollar'], ['wallet', 'Wallet'], ['percent', 'Percent'], ['trending-up', 'Trend up'], ['trending-down', 'Trend down'],
+    ['shield', 'Shield'], ['lock', 'Lock'], ['key', 'Key'], ['umbrella', 'Insurance'], ['scale', 'Legal'], ['target', 'Target'],
+    ['alert-triangle', 'Alert'], ['info', 'Information'], ['check-circle', 'Check'], ['x-circle', 'Error'],
+    ['mail', 'Email'], ['phone', 'Phone'], ['message', 'Message'], ['map-pin', 'Location'], ['globe', 'Web'],
+    ['leaf', 'Landscape'], ['snowflake', 'Snow'], ['droplets', 'Water'], ['flame', 'Fire'], ['wrench', 'Repair'], ['hammer', 'Construction'], ['truck', 'Delivery'],
+    ['camera', 'Camera'], ['bookmark', 'Bookmark'], ['award', 'Award'], ['database', 'Database'], ['link', 'Link'], ['settings', 'Settings'],
+    ['sparkles', 'Highlight'], ['star', 'Star'], ['briefcase', 'Business']
+  ];
   BP.hydrateIcons = function (root) {
     (root || document).querySelectorAll('[data-icon]').forEach(el => {
       if (el.dataset.iconDone) return;
@@ -329,6 +379,28 @@
     return v;
   };
   T.cssFont = (fam) => `'${String(fam).replace(/['"]/g, '')}', 'Segoe UI', system-ui, sans-serif`;
+  /** Rasterize a library icon to PNG so PDF/PPTX/DOCX exports stay self-contained. */
+  BP.iconPng = function (n) {
+    return new Promise((resolve) => {
+      const color = T.color(n.color || 'token:primary');
+      const body = BP.iconPath(n.icon || 'chart');
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${n.iconStroke || 2}" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 256;
+          canvas.height = 256;
+          canvas.getContext('2d').drawImage(img, 0, 0, 256, 256);
+          resolve(canvas.toDataURL('image/png'));
+        } catch (e) {
+          resolve('');
+        }
+      };
+      img.onerror = () => resolve('');
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    });
+  };
   /** Resolved text style for a node: explicit node value → theme typeScale[textStyle] → defaults. */
   T.text = function (n, theme) {
     theme = theme || T.theme();
@@ -360,7 +432,7 @@
     id: U.uid('n'), type, name: type[0].toUpperCase() + type.slice(1), x: 0, y: 0, w: 100, h: 100, rotation: 0,
     opacity: 1, visible: true, locked: false, fill: 'token:surface', stroke: 'transparent', strokeWidth: 1, radius: 0, shadow: false,
     text: '', textStyle: null, fontFamily: null, fontSize: null, fontWeight: null, italic: false, underline: false, color: null,
-    nameCustom: false,
+    nameCustom: false, icon: null, iconStroke: 2,
     align: 'left', valign: 'top', lineHeight: null, intent: '', bind: null, aiText: null
   }, extra || {});
   N.make = function (type, x, y, w, h) {
@@ -373,6 +445,7 @@
       case 'arrow': return N.base('line', { name: 'Arrow', x, y, w: w || 200, h: h || 0, fill: 'transparent', stroke: 'token:primary', strokeWidth: 2, flipY: false, arrowStart: false, arrowEnd: true });
       case 'text': return N.base('text', { name: 'Text', x, y, w: w || 280, h: h || 40, fill: 'transparent', text: 'Type something', textStyle: 'body' });
       case 'image': return N.base('image', { name: 'Image', x, y, w: w || 240, h: h || 160, fill: 'transparent', src: '', fit: 'cover', radius: 0 });
+      case 'icon': return N.base('icon', { name: 'Icon', x, y, w: w || 72, h: h || 72, fill: 'transparent', src: '', icon: 'chart', color: 'token:primary', iconStroke: 2 });
       case 'kpi': return N.base('kpi', { name: 'KPI', x, y, w: w || 240, h: h || 120, fill: 'token:surface', stroke: 'token:border', radius: r, text: '94.2%', sub: 'Metric label', delta: '+2.1%', trend: 'up', fontSize: 36, fontWeight: 700, color: 'token:primary', valign: 'middle' });
       case 'chart': return N.base('chart', { name: 'Chart', x, y, w: w || 440, h: h || 260, fill: 'token:background', stroke: 'token:border', radius: r, text: 'Chart title', textStyle: 'h3', chartType: 'column', showLegend: true, showValues: false, data: { categories: ['Q1', 'Q2', 'Q3', 'Q4'], series: [{ name: 'Actual', values: [42, 55, 61, 73], color: null }, { name: 'Target', values: [50, 52, 58, 65], color: null }] } });
       case 'table': return N.base('table', { name: 'Table', x, y, w: w || 440, h: h || 200, fill: 'token:background', stroke: 'token:border', radius: 0, text: 'Table title', textStyle: 'h3', columns: ['Division', 'Headcount', 'Retention'], rows: [['Operations', '1,820', '92.1%'], ['Sales', '1,140', '88.4%'], ['Engineering', '960', '94.7%'], ['Support', '900', '90.2%']], headerFill: null, headerColor: null, zebra: true, fontSize: 12 });

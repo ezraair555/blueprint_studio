@@ -296,12 +296,12 @@ def _render_node_html(node: dict[str, Any], theme: dict[str, Any], base_dir: Pat
             f"{_svg_chart(node, theme)}</div>"
         )
 
-    if ntype == "image":
+    if ntype in ("image", "icon"):
         uri = _img_data_uri(node.get("src"), base_dir=base_dir)
         fit = str(node.get("fit") or "contain")
         if uri:
             return f'<img src="{uri}" alt="{_esc(node.get("name", ""))}" style="{base_pos}object-fit:{_esc(fit)};" />'
-        return f'<div style="{base_pos}background:var(--color-surface);border:1px dashed var(--color-border);display:flex;align-items:center;justify-content:center;color:var(--color-textMuted);font-size:12px;">{_esc(node.get("name", "Image"))}</div>'
+        return f'<div style="{base_pos}background:var(--color-surface);border:1px dashed var(--color-border);display:flex;align-items:center;justify-content:center;color:var(--color-textMuted);font-size:12px;">{_esc(node.get("name", "Icon" if ntype == "icon" else "Image"))}</div>'
 
     # rect, ellipse, text
     fill = resolve_color(node.get("fill"), theme)

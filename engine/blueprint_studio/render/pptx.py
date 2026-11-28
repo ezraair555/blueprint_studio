@@ -454,7 +454,7 @@ def render_pptx(
                 _add_table(slide, node, theme)
             elif ntype == "chart":
                 _add_chart(slide, node, theme)
-            elif ntype == "image":
+            elif ntype in ("image", "icon"):
                 raw, _ = load_image_bytes(node.get("src"), base_dir=base_dir)
                 if raw:
                     _add_image(slide, float(node["x"]), float(node["y"]), float(node["w"]), float(node["h"]), raw, fit=str(node.get("fit") or "contain"))

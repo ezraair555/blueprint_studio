@@ -224,6 +224,15 @@
       return `<div class="node n-image" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}overflow:hidden;${op}${rot}${sh}">${inner}</div>`;
     }
 
+    if (n.type === 'icon') {
+      const color = T.color(n.color || 'token:primary', theme);
+      const body = BP.iconPath(n.icon || 'chart');
+      const sw = n.iconStroke == null ? 2 : n.iconStroke;
+      return `<div class="node n-icon" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;${op}${rot}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>${aiTextBadge}
+      </div>`;
+    }
+
     if (n.type === 'kpi') {
       const muted = T.color('token:textMuted', theme);
       const trendCol = n.trend === 'down' ? T.color('token:danger', theme) : n.trend === 'flat' ? muted : T.color('token:success', theme);

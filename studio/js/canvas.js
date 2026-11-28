@@ -20,6 +20,7 @@
     { id: 'arrow', icon: 'arrow', title: 'Arrow (Shift+L)' },
     { id: 'text', icon: 'type', title: 'Text (T)' },
     { id: 'image', icon: 'image', title: 'Image (I)' },
+    { id: 'icon', icon: 'star', title: 'Icon (J)' },
     'sep',
     { id: 'kpi', icon: 'kpi', title: 'KPI Card (K)' },
     { id: 'chart', icon: 'chart', title: 'Chart (C)' },
@@ -585,6 +586,13 @@
           if (!dragged) { created.w = defW; created.h = defH; }
           C.setTool('select');
           BP.render.world(); BP.commit('Add ' + created.type); BP.emit('layers'); BP.emit('selection');
+          if (created.type === 'icon') {
+            BP.iconPng(created).then(src => {
+              if (!src) return;
+              created.src = src;
+              BP.render.world(); BP.commit('Render icon');
+            });
+          }
           if (created.type === 'text') startTextEdit(created.id);
           if (created.type === 'image') BP.panels.pickImage(created);
         };
@@ -747,7 +755,7 @@
       if (e.shiftKey && e.key === ')') { C.setZoom(1); return; }
       if (e.shiftKey && k === 'l') { C.setTool('arrow'); return; }
 
-      const toolMap = { v: 'select', h: 'hand', f: 'frame', r: 'rect', o: 'ellipse', l: 'line', t: 'text', i: 'image', k: 'kpi', c: 'chart', g: 'table', n: 'note' };
+      const toolMap = { v: 'select', h: 'hand', f: 'frame', r: 'rect', o: 'ellipse', l: 'line', t: 'text', i: 'image', j: 'icon', k: 'kpi', c: 'chart', g: 'table', n: 'note' };
       if (toolMap[k]) { C.setTool(toolMap[k]); return; }
       if (k === 'escape') { C.setTool('select'); BP.state.ui.enteredGroup = null; C.select([]); return; }
       if (k === 'delete' || k === 'backspace') { e.preventDefault(); C.deleteSelection(); return; }

@@ -62,7 +62,7 @@ from all exported frames.
 ### 1.2 Node (common fields)
 
 ```jsonc
-{ "id": "n1", "type": "rect|ellipse|line|text|image|kpi|chart|table|note|group",
+{ "id": "n1", "type": "rect|ellipse|line|text|image|icon|kpi|chart|table|note|group",
   "name": "Hero", "nameCustom": false, "x": 40, "y": 40, "w": 400, "h": 120, "rotation": 0,
   "opacity": 1, "visible": true, "locked": false,
   "fill": "token:surface", "stroke": "token:border", "strokeWidth": 1, "radius": 8, "shadow": false,
@@ -88,6 +88,7 @@ Resolution order for text styling: explicit node value (non-null) → theme `typ
 | `line` | `flipY` (bool; false = (x,y)→(x+w,y+h), true = (x,y+h)→(x+w,y)), `arrowStart`, `arrowEnd` (bool). Uses `stroke`/`strokeWidth`. |
 | `text` | text fields; `fill` usually `transparent` |
 | `image` | `src` (data URL or path relative to project), `fit`: `cover|contain|fill` |
+| `icon` | `icon` (library key), `src` (rendered PNG data URL for exports), `color`, `iconStroke` (1–6) |
 | `kpi` | `text` = value, `sub` = label, `delta` (e.g. "+3.2%"), `trend`: `up|down|flat` |
 | `chart` | `text` = title, `chartType`: `bar|column|line|area|pie|doughnut`, `data`: `{ "categories": [..], "series": [ { "name": "", "values": [..], "color": null } ] }`, `showLegend`, `showValues` |
 | `table` | `text` = title, `columns`: [str], `rows`: [[..]], `headerFill`, `headerColor`, `zebra` (bool), `fontSize` |

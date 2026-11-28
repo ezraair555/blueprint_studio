@@ -50,7 +50,7 @@ from .render import render_format
 from .theme.extract import extract_theme_from_paths
 from .theme.markdown import render_theme_markdown
 
-NODE_TYPES = {"rect", "ellipse", "line", "text", "image", "kpi", "chart", "table", "note", "group", "frame"}
+NODE_TYPES = {"rect", "ellipse", "line", "text", "image", "icon", "kpi", "chart", "table", "note", "group", "frame"}
 FRAME_ROLES = set(ROLE_FORMATS)
 ACTION_NAMES = (
     "describe",
