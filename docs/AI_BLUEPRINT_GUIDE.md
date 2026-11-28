@@ -110,7 +110,13 @@ Use **Blueprint & Build → .ZIP Bundle**. The bundle contains:
 
 ```text
 <slug>/
-├── BLUEPRINT.md        # human/AI design + data specification
+├── constitution.md     # workspace engineering contract
+├── spec.md             # human/AI design + data specification
+├── tasks.md            # dependency-ordered implementation tasks
+├── checklist.md        # pre-flight readiness gate
+├── bundle-manifest.json # status, counts, artifact inventory, hashes
+├── canvas.json         # portable visual layout state
+├── BLUEPRINT.md        # legacy alias of spec.md
 ├── THEME.md            # brand rules and machine-readable tokens
 ├── blueprint.json      # exact source of truth
 ├── theme.json          # standalone theme
@@ -131,6 +137,7 @@ Before handing it over:
 - [ ] The theme is embedded and `THEME.md` is present.
 - [ ] The bundle builds locally in a clean folder.
 - [ ] Known gaps are written down, not hidden.
+- [ ] `checklist.md` says **READY**, not **BLOCKED**.
 
 ## 5. A reliable AI implementation prompt
 

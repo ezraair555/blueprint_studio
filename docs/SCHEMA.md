@@ -216,7 +216,13 @@ All bodies JSON (UTF-8). Errors: HTTP 4xx/5xx with `{ "error": "message" }`.
 
 ```
 <slug>/
-├── BLUEPRINT.md        # full design + data + build specification (AI/human readable)
+├── constitution.md     # workspace engineering contract
+├── spec.md             # full design + data + build specification (AI/human readable)
+├── tasks.md            # dependency-ordered implementation tasks
+├── checklist.md        # pre-flight readiness gate
+├── bundle-manifest.json # status, counts, artifact inventory, hashes
+├── canvas.json         # portable visual layout state
+├── BLUEPRINT.md        # legacy alias of spec.md
 ├── THEME.md            # corporate theme instructions + machine-readable tokens
 ├── blueprint.json      # source of truth
 ├── theme.json
@@ -226,3 +232,8 @@ All bodies JSON (UTF-8). Errors: HTTP 4xx/5xx with `{ "error": "message" }`.
 ├── blueprint_studio/   # vendored engine (pure Python) so the bundle runs anywhere
 └── README.md
 ```
+
+`bundle-manifest.json` is the machine-readable status surface. A
+`checklist.md` with unchecked blockers is not a ready-to-implement handoff. The
+agent-facing `bundle` action is strict by default; see
+[`GOVERNANCE.md`](GOVERNANCE.md).

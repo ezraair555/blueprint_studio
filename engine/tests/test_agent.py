@@ -16,6 +16,8 @@ def test_describe_and_manifest_expose_actions():
     assert desc["ok"] is True
     assert desc["name"] == "blueprint_studio"
     assert "build" in desc["actions"]
+    assert "tasks" in desc["actions"]
+    assert "checklist" in desc["actions"]
     assert "theme_extract" in desc["actions"]
 
     man = agent.manifest()

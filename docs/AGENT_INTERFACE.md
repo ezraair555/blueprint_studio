@@ -8,7 +8,8 @@ Blueprint Studio has two front doors:
 
 The agent interface is intentionally narrow: every action returns one JSON
 object on stdout, never a traceback, and never requires the Studio server to be
-running. The existing CLI and HTTP API are unchanged.
+running. Existing non-bundle CLI and HTTP behavior is preserved; `bundle` adds
+the governance artifacts described in [`GOVERNANCE.md`](GOVERNANCE.md).
 
 ## Quick start
 
@@ -41,6 +42,8 @@ PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent build \
 | `manifest` | `agent manifest` | Function-calling tool schema |
 | `inspect` | `agent inspect <blueprint>` | Summary: pages, frames, nodes, datasets, bindings, outputs |
 | `validate` | `agent validate <blueprint>` | Structural, pipeline, and binding checks |
+| `tasks` | `agent tasks <blueprint>` | Generate dependency-ordered `tasks.md` from the pipeline graph |
+| `checklist` | `agent checklist <blueprint>` | Run the cross-modal pre-flight gate |
 | `build` | `agent build <blueprint> --out DIR` | Run pipeline, bind data, render formats, hash outputs |
 | `pipeline` | `agent pipeline <blueprint>` | Run and preview published datasets |
 | `theme_extract` | `agent theme-extract <files...> --name NAME --out DIR` | Extract `theme.json` + `THEME.md` |
@@ -55,6 +58,44 @@ PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent build \
 - `params` — `--param key=value` (repeatable) or a dict
 - `theme` — optional `theme.json` override
 - `--no-pipeline` — skip pipeline execution and use static values
+
+### Governance inputs
+
+- `--constitution PATH` — explicit workspace constitution; otherwise resolution
+  follows `BLUEPRINT_STUDIO_CONSTITUTION` → cwd → repository root → user config.
+- `--allow-blocked` — bundle a draft even when the checklist has blockers. The
+  default is strict: a blocked checklist returns a `GovernanceError`.
+
+```bash
+PYTHONPATH=engine python -m blueprint_studio.agent tasks \
+  examples/workforce.blueprint.json --pretty
+
+PYTHONPATH=engine python -m blueprint_studio.agent checklist \
+  examples/workforce.blueprint.json --pretty
+```
+
+`tasks` returns `tasks`, `phases`, `counts`, and the rendered `markdown`.
+`checklist` returns `status` (`ready` or `blocked`), `summary`, individual
+`checks`, `blocked`, `warnings`, and its rendered `markdown`.
+
+### Bundle output
+
+```json
+{
+  "ok": true,
+  "action": "bundle",
+  "path": "/abs/path/dist/workforce_brief",
+  "zip": false,
+  "constitution": {"source": "repository", "sha256": "..."},
+  "tasks": {"total": 17, "parallel": 7},
+  "checklist": {"status": "ready", "summary": {"pass": 10, "warn": 0, "fail": 0}},
+  "manifestPath": "/abs/path/dist/workforce_brief/bundle-manifest.json"
+}
+```
+
+For a zip, `manifestPath` is `null` and `manifestMember` is the path inside the
+archive. A blocked strict bundle returns `ok: false` and includes the
+`checklist` details under `error.details`.
 
 ### Build output
 
@@ -151,8 +192,8 @@ manifest declares one `action` enum and the common inputs. A minimal call:
 - **Local-first.** No server, no browser, no network requirement.
 - **One JSON document.** CLI stdout is exactly one JSON object.
 - **No hidden side effects.** Only `build`, `theme_extract`, `bundle`, and
-  `save` write files; `inspect`, `validate`, `describe`, `manifest`, and
-  `pipeline` do not.
+  `save` write files; `inspect`, `validate`, `describe`, `manifest`, `tasks`,
+  `checklist`, and `pipeline` do not.
 - **Absolute evidence.** Build returns absolute paths, byte counts, and hashes.
 - **No external delivery.** The interface never emails, uploads, or publishes.
 - **Frame-local IDs.** Node IDs are checked within each frame; duplicate frame

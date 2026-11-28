@@ -14,7 +14,7 @@ Design once on an infinite canvas — then compile synchronized **PDF**, **Power
   - **Renderers:** Zero-dependency exact-layout PDF writer, native `python-pptx` slides (with native charts & `.potx` template support), flow-layout `python-docx` Word reports, `openpyxl` Excel workbooks (headers, zebra striping, filters, frozen panes, native charts), standalone responsive HTML, and `BLUEPRINT.md`.
   - **ELT Code-Flow Engine:** Compiles visual Extract → Transform → Quality → Load → Publish graphs into standalone `pipeline.py` scripts (DuckDB + pandas) and binds published datasets directly into KPIs, tables, and charts.
   - **Corporate Theme Extractor:** Inspects sample `.pptx/.potx`, `.docx/.dotx`, `.xlsx/.xltx`, `.pdf`, and `.html/.css` files to extract colors, fonts, type scales, margins, and logos into editable `theme.json` + human/AI-readable `THEME.md` instructions (with a lossless machine-readable JSON block).
-  - **Standalone Bundle Exporter:** Packages `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, `pipeline.py`, `build_all.py`, and the vendored engine into a runnable `.zip`.
+  - **Standalone Bundle Exporter:** Packages `constitution.md`, `spec.md`, `tasks.md`, `checklist.md`, `bundle-manifest.json`, `canvas.json`, `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, `pipeline.py`, `build_all.py`, and the vendored engine into a runnable `.zip`. The checklist is a strict pre-flight gate by default.
 - **`docs/SCHEMA.md`** — Canonical JSON, Theme, Pipeline, and HTTP API contract.
 - **`docs/AGENT_INTERFACE.md`** — JSON-only agent API and CLI contract.
 - **`docs/REPO_REVIEW.md`** — Repository review and agent-readiness notes.
@@ -32,6 +32,7 @@ New to Blueprint Studio? Start with the guided path:
 - **[Templates](docs/TEMPLATES.md)** — copy-paste briefs, frame plans, data contracts, and AI prompts.
 - **[Data Contract](docs/SCHEMA.md)** — the exact v2 JSON, theme, pipeline, and HTTP contract.
 - **[Agent Interface](docs/AGENT_INTERFACE.md)** — JSON-only API for tools and automation.
+- **[Bundle Governance](docs/GOVERNANCE.md)** — workspace constitution, dependency-ordered tasks, and the pre-flight checklist gate.
 
 The one-slide starter project is at [`examples/templates/executive-kpi-brief.blueprint.json`](examples/templates/executive-kpi-brief.blueprint.json).
 
@@ -91,6 +92,8 @@ the Studio server to be running:
 PYTHONPATH=engine python -m blueprint_studio.agent describe --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent inspect examples/workforce.blueprint.json --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent validate examples/workforce.blueprint.json --pretty
+PYTHONPATH=engine python -m blueprint_studio.agent tasks examples/workforce.blueprint.json --pretty
+PYTHONPATH=engine python -m blueprint_studio.agent checklist examples/workforce.blueprint.json --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent build examples/workforce.blueprint.json \
   --out reports/latest --formats pdf,html,markdown --pretty
 ```

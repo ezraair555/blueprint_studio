@@ -24,6 +24,7 @@ INCLUDE_PATHS = [
     "start_studio.sh",
     "start_studio.bat",
     "export_ubuntu.py",
+    "constitution.md",
     "README.md",
     ".gitignore",
 ]

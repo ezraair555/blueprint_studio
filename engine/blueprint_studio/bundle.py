@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import shutil
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .governance import (
+    GovernanceError,
+    build_checklist,
+    build_tasks,
+    canvas_state,
+    load_constitution,
+)
 from .model import ALL_FORMATS, normalize_blueprint, slugify
 from .pipeline.codegen import generate_pipeline_code
 from .render.markdown import render_markdown
@@ -123,7 +132,13 @@ def generate_readme_md(blueprint: dict[str, Any]) -> str:
 
 ```text
 {slug}/
-├── BLUEPRINT.md        # Full design, data & build specification
+├── constitution.md     # Workspace engineering contract
+├── spec.md             # Unified design, data & build specification
+├── tasks.md            # Dependency-ordered implementation tasks
+├── checklist.md        # Pre-flight readiness gate
+├── bundle-manifest.json # Status, artifact inventory, hashes
+├── canvas.json         # Portable visual layout state
+├── BLUEPRINT.md        # Legacy alias of spec.md
 ├── THEME.md            # Corporate theme guidelines + machine-readable tokens
 ├── blueprint.json      # Source of truth
 ├── theme.json          # Extracted / active theme JSON
@@ -146,22 +161,148 @@ python pipeline.py
 python build_all.py
 ```
 
+Before handing the bundle to a coding agent, review `checklist.md`. A blocked
+checklist is a hard stop, not a suggestion.
+
 ## Parameters
 
 {param_lines}
 """
 
 
-def generate_artifacts(blueprint: dict[str, Any]) -> dict[str, str]:
-    """Generate all text artifacts required by ``POST /api/generate`` and bundles."""
+def _bundle_manifest(
+    bp: dict[str, Any],
+    constitution: dict[str, Any],
+    tasks_result: dict[str, Any],
+    checklist_result: dict[str, Any],
+    artifacts: dict[str, str],
+) -> str:
+    """Build the machine-readable bundle status and artifact inventory."""
+    artifact_names = sorted(
+        [
+            *artifacts.keys(),
+            "blueprint.json",
+            "theme.json",
+            "requirements.txt",
+            "bundle-manifest.json",
+        ]
+    )
+    manifest = {
+        "schema": "blueprint-studio/bundle-manifest/1",
+        "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "status": checklist_result.get("status", "blocked"),
+        "blueprint": {
+            "name": bp.get("meta", {}).get("name"),
+            "slug": bp.get("meta", {}).get("slug"),
+            "version": bp.get("meta", {}).get("version"),
+        },
+        "constitution": {
+            "file": "constitution.md",
+            "title": constitution.get("title"),
+            "version": constitution.get("version"),
+            "source": constitution.get("source"),
+            "sha256": constitution.get("sha256"),
+        },
+        "artifacts": {
+            "spec": "spec.md",
+            "legacySpec": "BLUEPRINT.md",
+            "tasks": "tasks.md",
+            "checklist": "checklist.md",
+            "canvas": "canvas.json",
+            "manifest": "bundle-manifest.json",
+        },
+        "files": artifact_names,
+        "counts": {
+            "pages": len(bp.get("pages") or []),
+            "frames": sum(
+                1
+                for page in bp.get("pages") or []
+                for node in page.get("nodes") or []
+                if isinstance(node, dict) and node.get("type") == "frame"
+            ),
+            "pipelineNodes": len((bp.get("pipeline") or {}).get("nodes") or []),
+            "tasks": tasks_result.get("counts", {}).get("total", 0),
+            "checks": checklist_result.get("summary", {}).get("total", 0),
+        },
+        "tasks": {
+            "counts": tasks_result.get("counts", {}),
+            "phases": [phase.get("name") for phase in tasks_result.get("phases", [])],
+        },
+        "checklist": {
+            "status": checklist_result.get("status"),
+            "summary": checklist_result.get("summary", {}),
+            "blockers": [
+                {"id": item.get("id"), "title": item.get("title"), "details": item.get("details")}
+                for item in checklist_result.get("blocked", [])
+            ],
+        },
+        "artifactHashes": {
+            fname: hashlib.sha256(content.encode("utf-8")).hexdigest()
+            for fname, content in sorted(artifacts.items())
+        },
+    }
+    return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+
+
+def _governance_payload(
+    bp: dict[str, Any],
+    constitution: dict[str, Any] | str | Path | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    info = constitution if isinstance(constitution, dict) else load_constitution(constitution)
+    tasks_result = build_tasks(bp, constitution=info)
+    checklist_result = build_checklist(bp, constitution=info)
+    return info, tasks_result, checklist_result
+
+
+def _blocked_message(checklist_result: dict[str, Any]) -> str:
+    ids = ", ".join(str(item.get("id")) for item in checklist_result.get("blocked", []))
+    return f"Pre-flight checklist is blocked ({ids or 'unknown blockers'}); resolve checklist.md before export."
+
+
+def generate_artifacts(
+    blueprint: dict[str, Any],
+    *,
+    include_governance: bool = False,
+    constitution: dict[str, Any] | str | Path | None = None,
+    tasks_result: dict[str, Any] | None = None,
+    checklist_result: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Generate text artifacts for ``/api/generate`` or a full bundle.
+
+    ``include_governance=False`` preserves the original five-file HTTP
+    contract. Bundle exporters pass ``True`` to add the constitution, tasks,
+    checklist, canvas, and manifest.
+    """
     bp = normalize_blueprint(blueprint)
-    return {
+    artifacts = {
         "BLUEPRINT.md": render_markdown(bp),
         "THEME.md": render_theme_markdown(bp["theme"]),
         "pipeline.py": generate_pipeline_code(bp),
         "build_all.py": generate_build_all_py(bp),
         "README.md": generate_readme_md(bp),
     }
+    if not include_governance:
+        return artifacts
+
+    if tasks_result is None or checklist_result is None:
+        info, tasks_result, checklist_result = _governance_payload(bp, constitution)
+    else:
+        info = constitution if isinstance(constitution, dict) else load_constitution(constitution)
+    spec = render_markdown(bp, constitution=info)
+    artifacts["BLUEPRINT.md"] = spec
+    artifacts["spec.md"] = spec
+    artifacts["constitution.md"] = str(info["text"])
+    artifacts["tasks.md"] = str(tasks_result["markdown"])
+    artifacts["checklist.md"] = str(checklist_result["markdown"])
+    artifacts["canvas.json"] = json.dumps(canvas_state(bp), indent=2, ensure_ascii=False) + "\n"
+    artifacts["bundle-manifest.json"] = _bundle_manifest(
+        bp,
+        info,
+        tasks_result,
+        checklist_result,
+        artifacts,
+    )
+    return artifacts
 
 
 def _iter_package_files() -> list[tuple[Path, str]]:
@@ -178,16 +319,31 @@ def _iter_package_files() -> list[tuple[Path, str]]:
     return results
 
 
-def build_bundle_dir(blueprint: dict[str, Any], out_dir: str | Path) -> Path:
+def build_bundle_dir(
+    blueprint: dict[str, Any],
+    out_dir: str | Path,
+    *,
+    strict: bool = False,
+    constitution: dict[str, Any] | str | Path | None = None,
+) -> Path:
     """Write an unpacked self-contained export bundle directory (SCHEMA §5)."""
     bp = normalize_blueprint(blueprint)
     slug = slugify(bp["meta"]["slug"])
     root = Path(out_dir)
     if root.name != slug:
         root = root / slug
-    root.mkdir(parents=True, exist_ok=True)
 
-    artifacts = generate_artifacts(bp)
+    info, tasks_result, checklist_result = _governance_payload(bp, constitution)
+    if strict and checklist_result["status"] == "blocked":
+        raise GovernanceError(_blocked_message(checklist_result))
+    root.mkdir(parents=True, exist_ok=True)
+    artifacts = generate_artifacts(
+        bp,
+        include_governance=True,
+        constitution=info,
+        tasks_result=tasks_result,
+        checklist_result=checklist_result,
+    )
     for fname, content in artifacts.items():
         (root / fname).write_text(content, encoding="utf-8")
 
@@ -203,11 +359,25 @@ def build_bundle_dir(blueprint: dict[str, Any], out_dir: str | Path) -> Path:
     return root
 
 
-def build_bundle_zip(blueprint: dict[str, Any]) -> bytes:
+def build_bundle_zip(
+    blueprint: dict[str, Any],
+    *,
+    strict: bool = False,
+    constitution: dict[str, Any] | str | Path | None = None,
+) -> bytes:
     """Build an in-memory self-contained ``.zip`` export bundle (SCHEMA §5)."""
     bp = normalize_blueprint(blueprint)
     slug = slugify(bp["meta"]["slug"])
-    artifacts = generate_artifacts(bp)
+    info, tasks_result, checklist_result = _governance_payload(bp, constitution)
+    if strict and checklist_result["status"] == "blocked":
+        raise GovernanceError(_blocked_message(checklist_result))
+    artifacts = generate_artifacts(
+        bp,
+        include_governance=True,
+        constitution=info,
+        tasks_result=tasks_result,
+        checklist_result=checklist_result,
+    )
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:

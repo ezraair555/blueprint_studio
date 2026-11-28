@@ -33,6 +33,7 @@ from typing import Any, Iterable, Sequence
 from . import SCHEMA_ID, __version__
 from .bind import apply_bindings
 from .bundle import build_bundle_dir, build_bundle_zip
+from .governance import GovernanceError, build_checklist, build_tasks, load_constitution
 from .model import (
     ALL_FORMATS,
     PRESETS,
@@ -43,14 +44,27 @@ from .model import (
     normalize_blueprint,
     save_json,
 )
-from .pipeline.runner import preview_datasets, run_pipeline as execute_pipeline
+from .pipeline.runner import preview_datasets
+from .pipeline.runner import run_pipeline as execute_pipeline
 from .render import render_format
 from .theme.extract import extract_theme_from_paths
 from .theme.markdown import render_theme_markdown
 
 NODE_TYPES = {"rect", "ellipse", "line", "text", "image", "kpi", "chart", "table", "note", "group", "frame"}
 FRAME_ROLES = set(ROLE_FORMATS)
-ACTION_NAMES = ("describe", "manifest", "inspect", "validate", "build", "pipeline", "theme_extract", "bundle", "save")
+ACTION_NAMES = (
+    "describe",
+    "manifest",
+    "inspect",
+    "validate",
+    "tasks",
+    "checklist",
+    "build",
+    "pipeline",
+    "theme_extract",
+    "bundle",
+    "save",
+)
 
 
 def _error(action: str, exc: BaseException, **extra: Any) -> dict[str, Any]:
@@ -316,11 +330,18 @@ def describe() -> dict[str, Any]:
         "formats": list(ALL_FORMATS),
         "roles": {k: sorted(v) for k, v in ROLE_FORMATS.items()},
         "presets": {k: list(v) for k, v in PRESETS.items()},
+        "governance": {
+            "constitutionEnv": "BLUEPRINT_STUDIO_CONSTITUTION",
+            "artifacts": ["constitution.md", "spec.md", "tasks.md", "checklist.md", "bundle-manifest.json", "canvas.json"],
+            "preflightGate": "bundle uses strict=True by default; pass strict=False or --allow-blocked to inspect a blocked bundle.",
+        },
         "actions": {
             "describe": "Return this catalog.",
             "manifest": "Return a function-calling tool schema.",
             "inspect": "Summarize a blueprint without running it.",
             "validate": "Statically validate structure, pipelines, and bindings.",
+            "tasks": "Generate dependency-ordered implementation tasks from the pipeline graph.",
+            "checklist": "Run the cross-modal pre-flight gate.",
             "build": "Run the pipeline, bind data, and render requested formats.",
             "pipeline": "Run and preview the pipeline datasets.",
             "theme_extract": "Extract theme.json and THEME.md from sample documents.",
@@ -351,6 +372,8 @@ def manifest() -> dict[str, Any]:
                 "name": {"type": "string"},
                 "zip": {"type": "boolean", "default": False},
                 "studio_projects": {"type": "string", "description": "Optional Studio projects directory for save."},
+                "constitution": {"type": "string", "description": "Optional path to a workspace constitution.md."},
+                "strict": {"type": "boolean", "default": True, "description": "Refuse to export a bundle when the pre-flight checklist is blocked."},
             },
         },
         "examples": [
@@ -380,6 +403,64 @@ def validate(source: str | Path | dict[str, Any]) -> dict[str, Any]:
         return result
     except Exception as exc:
         return _error("validate", exc)
+
+
+def tasks(
+    source: str | Path | dict[str, Any],
+    *,
+    constitution: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate dependency-ordered implementation tasks from the pipeline graph."""
+    try:
+        bp, path = _load_source(source)
+        info = load_constitution(constitution)
+        result = build_tasks(bp, constitution=info)
+        return {
+            "ok": True,
+            "action": "tasks",
+            "path": str(path) if path else None,
+            "constitution": {
+                "source": info.get("source"),
+                "path": info.get("path"),
+                "sha256": info.get("sha256"),
+            },
+            "tasks": result["tasks"],
+            "phases": result["phases"],
+            "counts": result["counts"],
+            "markdown": result["markdown"],
+        }
+    except Exception as exc:
+        return _error("tasks", exc)
+
+
+def checklist(
+    source: str | Path | dict[str, Any],
+    *,
+    constitution: str | Path | None = None,
+) -> dict[str, Any]:
+    """Run the cross-modal pre-flight checklist for a blueprint."""
+    try:
+        bp, path = _load_source(source)
+        info = load_constitution(constitution)
+        result = build_checklist(bp, constitution=info)
+        return {
+            "ok": True,
+            "action": "checklist",
+            "path": str(path) if path else None,
+            "constitution": {
+                "source": info.get("source"),
+                "path": info.get("path"),
+                "sha256": info.get("sha256"),
+            },
+            "status": result["status"],
+            "summary": result["summary"],
+            "checks": result["checks"],
+            "blocked": result["blocked"],
+            "warnings": result["warnings"],
+            "markdown": result["markdown"],
+        }
+    except Exception as exc:
+        return _error("checklist", exc)
 
 
 def _normalize_formats(bp: dict[str, Any], formats: Sequence[str] | str | None) -> list[str]:
@@ -546,22 +627,61 @@ def bundle(
     *,
     out: str | Path,
     zip: bool = False,
+    strict: bool = True,
+    constitution: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Generate a self-contained bundle directory or zip."""
+    """Generate a self-contained bundle directory or zip.
+
+    The workspace constitution, dependency-ordered ``tasks.md``, and
+    ``checklist.md`` pre-flight gate are included by default. A blocked
+    checklist raises a pre-flight error unless ``strict=False`` is explicit.
+    """
     try:
         bp, _ = _load_source(source)
+        info = load_constitution(constitution)
+        preflight = build_checklist(bp, constitution=info)
+        if strict and preflight["status"] == "blocked":
+            return {
+                "ok": False,
+                "action": "bundle",
+                "error": {
+                    "type": GovernanceError.__name__,
+                    "message": "Pre-flight checklist is blocked; resolve checklist.md before export.",
+                    "details": {
+                        "status": preflight["status"],
+                        "summary": preflight["summary"],
+                        "blocked": preflight["blocked"],
+                    },
+                },
+                "checklist": preflight,
+            }
         out_dir = Path(out).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         if zip:
             target = out_dir / f"{bp['meta']['slug']}.zip"
-            target.write_bytes(build_bundle_zip(bp))
+            target.write_bytes(build_bundle_zip(bp, constitution=info, strict=False))
         else:
-            target = build_bundle_dir(bp, out_dir)
+            target = build_bundle_dir(bp, out_dir, constitution=info, strict=False)
+        tasks_result = build_tasks(bp, constitution=info)
         return {
             "ok": True,
             "action": "bundle",
             "path": str(target.resolve()),
             "zip": bool(zip),
+            "constitution": {
+                "source": info.get("source"),
+                "path": info.get("path"),
+                "sha256": info.get("sha256"),
+            },
+            "tasks": tasks_result["counts"],
+            "checklist": {
+                "status": preflight["status"],
+                "summary": preflight["summary"],
+                "blocked": preflight["blocked"],
+                "warnings": preflight["warnings"],
+            },
+            "manifestPath": None if zip else str((target / "bundle-manifest.json").resolve()),
+            "manifestMember": f"{bp['meta']['slug']}/bundle-manifest.json" if zip else None,
         }
     except Exception as exc:
         return _error("bundle", exc)
@@ -606,6 +726,10 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
             return inspect(kwargs["blueprint"])
         if action == "validate":
             return validate(kwargs["blueprint"])
+        if action == "tasks":
+            return tasks(kwargs["blueprint"], constitution=kwargs.get("constitution"))
+        if action == "checklist":
+            return checklist(kwargs["blueprint"], constitution=kwargs.get("constitution"))
         if action == "build":
             return build(
                 kwargs["blueprint"],
@@ -624,7 +748,13 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
         if action == "theme_extract":
             return theme_extract(kwargs["files"], name=kwargs["name"], out=kwargs["out"])
         if action == "bundle":
-            return bundle(kwargs["blueprint"], out=kwargs["out"], zip=bool(kwargs.get("zip", False)))
+            return bundle(
+                kwargs["blueprint"],
+                out=kwargs["out"],
+                zip=bool(kwargs.get("zip", False)),
+                strict=bool(kwargs.get("strict", True)),
+                constitution=kwargs.get("constitution"),
+            )
         if action == "save":
             return save(
                 kwargs["blueprint"],
@@ -673,9 +803,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("inspect", "Summarize a blueprint without running it."),
         ("validate", "Statically validate a blueprint."),
+        ("tasks", "Generate dependency-ordered implementation tasks."),
+        ("checklist", "Run the cross-modal pre-flight gate."),
     ):
         p = sub.add_parser(name, parents=[common], help=help_text)
         p.add_argument("blueprint", help="Path to *.blueprint.json")
+        p.add_argument("--constitution", default=None, help="Optional constitution.md path")
 
     p_build = sub.add_parser("build", parents=[common], help="Run pipeline and render formats.")
     p_build.add_argument("blueprint", help="Path to *.blueprint.json")
@@ -699,6 +832,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_bundle.add_argument("blueprint", help="Path to *.blueprint.json")
     p_bundle.add_argument("--out", required=True, help="Output directory")
     p_bundle.add_argument("--zip", action="store_true", help="Write a zip instead of a directory")
+    p_bundle.add_argument("--constitution", default=None, help="Optional constitution.md path")
+    p_bundle.add_argument("--allow-blocked", action="store_true", help="Export even when the checklist is blocked")
 
     p_save = sub.add_parser("save", parents=[common], help="Normalize and save a blueprint.")
     p_save.add_argument("blueprint", help="Path to *.blueprint.json")
@@ -714,8 +849,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if action in {"describe", "manifest"}:
             result = run(action)
-        elif action in {"inspect", "validate"}:
-            result = run(action, blueprint=args.blueprint)
+        elif action in {"inspect", "validate", "tasks", "checklist"}:
+            result = run(action, blueprint=args.blueprint, constitution=args.constitution)
         elif action == "build":
             result = run(
                 action,
@@ -736,7 +871,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif action == "theme-extract":
             result = run("theme_extract", files=args.files, name=args.name, out=args.out)
         elif action == "bundle":
-            result = run(action, blueprint=args.blueprint, out=args.out, zip=args.zip)
+            result = run(
+                action,
+                blueprint=args.blueprint,
+                out=args.out,
+                zip=args.zip,
+                strict=not args.allow_blocked,
+                constitution=args.constitution,
+            )
         elif action == "save":
             result = run(action, blueprint=args.blueprint, out=args.out, studio_projects=args.studio_projects)
         else:  # pragma: no cover - argparse enforces choices

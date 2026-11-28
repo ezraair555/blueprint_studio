@@ -12,6 +12,7 @@ Blueprint Studio turns one source document into a designed deliverable, a runnab
 | **[AI Blueprint Guide](AI_BLUEPRINT_GUIDE.md)** | Preparing `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, and `pipeline.py` for an AI or developer handoff. |
 | **[Templates](TEMPLATES.md)** | Copy-paste briefs, frame plans, data contracts, and AI prompts. |
 | **[Agent Interface](AGENT_INTERFACE.md)** | Calling Blueprint Studio from a tool or automation with JSON-only actions. |
+| **[Bundle Governance](GOVERNANCE.md)** | Workspace constitution, dependency-ordered tasks, and the pre-flight checklist gate. |
 | **[Repository Review](REPO_REVIEW.md)** | Strengths, gaps, and the agent-readiness roadmap. |
 
 The exact JSON, theme, pipeline, and HTTP contract is in **[SCHEMA.md](SCHEMA.md)**. If this guide and the schema disagree, the schema is authoritative.
@@ -56,6 +57,8 @@ A useful way to remember it:
 | `workspace/output/` | Generated artifacts from the Studio. |
 | `docs/SCHEMA.md` | Canonical v2 data contract. |
 | `docs/AGENT_INTERFACE.md` | JSON-only agent API and CLI contract. |
+| `docs/GOVERNANCE.md` | Constitution, tasks, checklist, and bundle manifest rules. |
+| `constitution.md` | Workspace engineering rules applied to every bundle. |
 | `docs/REPO_REVIEW.md` | Repository review and agent-readiness notes. |
 | `examples/` | Demo blueprint, themes, and templates. |
 

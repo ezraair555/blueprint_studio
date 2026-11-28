@@ -83,6 +83,12 @@ def test_bundle_zip_layout():
         slug = bp["meta"]["slug"]
         for req in (
             f"{slug}/BLUEPRINT.md",
+            f"{slug}/spec.md",
+            f"{slug}/constitution.md",
+            f"{slug}/tasks.md",
+            f"{slug}/checklist.md",
+            f"{slug}/canvas.json",
+            f"{slug}/bundle-manifest.json",
             f"{slug}/THEME.md",
             f"{slug}/blueprint.json",
             f"{slug}/theme.json",

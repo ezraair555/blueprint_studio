@@ -44,7 +44,7 @@ def _summarize_bind(bind: Any) -> str:
     return f"`{ds}`"
 
 
-def render_markdown(blueprint: dict[str, Any]) -> str:
+def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | None = None) -> str:
     """Render a complete human- and AI-readable ``BLUEPRINT.md`` specification."""
     meta = blueprint.get("meta") or {}
     brief = blueprint.get("brief") or {}
@@ -63,6 +63,19 @@ def render_markdown(blueprint: dict[str, Any]) -> str:
         f"**Author**: {meta.get('author') or '—'} · **Updated**: `{meta.get('updated', '')}`",
         "",
     ]
+    if constitution:
+        digest = str(constitution.get("sha256", ""))[:12]
+        version = constitution.get("version", "1.0.0")
+        source = constitution.get("source", "unknown")
+        lines.extend(
+            [
+                f"> **Workspace Constitution v{version}** — [constitution.md](./constitution.md) "
+                f"(`sha256:{digest}`, source: `{source}`). This bundle is governed by "
+                "the workspace constitution; project-specific rules may add constraints "
+                "but must not weaken it.",
+                "",
+            ]
+        )
 
     if meta.get("description"):
         lines.extend([meta["description"], ""])
@@ -96,8 +109,6 @@ def render_markdown(blueprint: dict[str, Any]) -> str:
     lines.append("")
 
     # 3. Theme Summary
-    colors = theme.get("colors") or {}
-    fonts = theme.get("fonts") or {}
     slide_cfg = theme.get("slide") or {}
     page_cfg = theme.get("page") or {}
     lines.extend(
