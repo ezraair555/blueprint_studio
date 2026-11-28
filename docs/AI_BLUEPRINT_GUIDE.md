@@ -97,12 +97,26 @@ The engine generates a Markdown specification with these sections:
 1. **Design Brief** — idea, audience, tone, AI rules, notes.
 2. **Parameters** — names, types, defaults, descriptions.
 3. **Theme Summary** — colors, fonts, dimensions, voice, pointer to `THEME.md`.
-4. **Pages, Frames & Layers** — frame roles, geometry, layer names, content/style summary, binding, intent.
+4. **Pages, Frames & Layers** — frame roles, geometry, layer names, content/style summary, binding, intent, plus an **AI Text Generation Prompts** table for marked text layers.
 5. **Designer & Speaker Notes** — frame notes and sticky notes.
 6. **Data Pipeline (ELT)** — engine, Mermaid graph, node table, relation names, config.
 7. **Outputs & Build Commands** — enabled formats, artifact names, build commands.
 
 This is why naming matters. A layer called `Rectangle 17` is noise; a layer called `KPI · Headcount` is an instruction.
+
+### Marking a text box for AI generation
+
+Select a text, rectangle, ellipse, or note layer in **Design**. In the right panel, open
+**AI Text Generation**, enable **Use prompt**, and fill in:
+
+- **Generation prompt** — what the writer should produce.
+- **Context to review** — datasets, parameters, and facts it should inspect.
+- **Target answer / expected output** — the shape or answer the writer should target.
+- **Criteria / constraints** — must-use facts, length, tone, and “do not invent” rules.
+
+The layer's current text remains the static fallback. When enabled, the prompt block is
+exported into `BLUEPRINT.md` and `spec.md` so a downstream AI agent has explicit
+instructions instead of guessing what belongs in that box.
 
 ## 4. The complete handoff package
 

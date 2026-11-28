@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -47,6 +48,40 @@ def test_validate_reports_structural_errors():
     result = agent.validate(bad)
     assert result["ok"] is False
     assert any(e["code"] == "no_frames" for e in result["errors"])
+
+
+def test_inspect_and_validate_ai_text_prompts(tmp_path: Path):
+    bp = json.loads(EXAMPLE_BP.read_text(encoding="utf-8"))
+    text_node = next(
+        n
+        for frame in bp["pages"][0]["nodes"]
+        if frame.get("type") == "frame"
+        for n in (frame.get("children") or [])
+        if n.get("type") == "text"
+    )
+    text_node["aiText"] = {
+        "enabled": True,
+        "prompt": "Write a board-read summary.",
+        "context": "Use the published datasets.",
+        "target": "Two sentences.",
+        "criteria": "Do not invent numbers.",
+    }
+    path = tmp_path / "ai-text.blueprint.json"
+    path.write_text(json.dumps(bp), encoding="utf-8")
+    summary = agent.inspect(path)
+    assert summary["aiTextPrompts"] == [
+        {
+            "node": text_node["id"],
+            "name": text_node["name"],
+            "prompt": "Write a board-read summary.",
+            "context": "Use the published datasets.",
+            "target": "Two sentences.",
+            "criteria": "Do not invent numbers.",
+        }
+    ]
+    checked = agent.validate(path)
+    assert checked["ok"] is True
+    assert checked["checked"]["aiTextPrompts"] == 1
 
 
 def test_validation_scopes_node_ids_to_frames():

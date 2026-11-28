@@ -419,6 +419,7 @@ def _normalize_node(node: dict[str, Any], theme: dict[str, Any]) -> dict[str, An
     n["locked"] = bool(n.get("locked", False))
     n.setdefault("intent", "")
     n.setdefault("bind", None)
+    n.setdefault("aiText", None)
 
     shapes = (theme or {}).get("shapes") or {}
     if ntype == "text":

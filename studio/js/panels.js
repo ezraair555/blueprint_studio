@@ -137,7 +137,7 @@
                draggable="true" data-lid="${U.esc(n.id)}" style="padding-left:${6 + depth * 14}px">
             <span class="twisty" data-tw="${U.esc(n.id)}">${hasKids ? BP.icon(open ? 'chevron-down' : 'chevron-right', true) : ''}</span>
             <span class="lic">${BP.icon(NODE_ICON[n.type] || 'square', true)}</span>
-            <span class="lname">${U.esc(n.name || n.type)}</span>
+            <span class="lname">${U.esc(n.name || n.type)}${n.aiText && n.aiText.enabled ? '<span class="ai-chip">AI</span>' : ''}</span>
             <span class="lact${n.locked || n.visible === false ? ' on' : ''}">
               <button data-lock="${U.esc(n.id)}" title="Lock">${BP.icon(n.locked ? 'lock' : 'unlock', true)}</button>
               <button data-vis="${U.esc(n.id)}" title="Visibility">${BP.icon(n.visible === false ? 'eye-off' : 'eye', true)}</button>
@@ -279,6 +279,57 @@
   };
 
   // ---------------------------------------------------------------- right panel: inspector
+  function aiTextSectionHtml(n) {
+    const a = n.aiText || {};
+    const open = !!a.enabled;
+    const value = (k) => U.esc(a[k] || '');
+    return `<div class="section" id="i-ai-text">
+      <div class="section-head"><span>AI Text Generation</span><label class="check" style="font-weight:400"><input type="checkbox" id="i-ai-enabled" ${open ? 'checked' : ''} /> Use prompt</label></div>
+      <div class="hint" style="margin-bottom:8px">The layer's current text is the static fallback. Enable this to export a prompt, context, target answer, and criteria for an AI writer in <code>BLUEPRINT.md</code> / <code>spec.md</code>.</div>
+      <div id="i-ai-fields" class="${open ? '' : 'hidden'}">
+        <div class="field"><label>Generation prompt</label><textarea class="inp" rows="3" id="i-ai-prompt" placeholder="Write a concise board-read paragraph explaining the budget variance…">${value('prompt')}</textarea></div>
+        <div class="field"><label>Context to review</label><textarea class="inp" rows="3" id="i-ai-context" placeholder="Use datasets monthly_table and budget_table; compare 2026 YTD with the prior year…">${value('context')}</textarea></div>
+        <div class="field"><label>Target answer / expected output</label><textarea class="inp" rows="3" id="i-ai-target" placeholder="A 2–3 sentence answer that states the largest variance and its cause…">${value('target')}</textarea></div>
+        <div class="field"><label>Criteria / constraints</label><textarea class="inp" rows="3" id="i-ai-criteria" placeholder="Use only pipeline values; do not invent numbers; mention reserve fund and net income; max 70 words.">${value('criteria')}</textarea></div>
+        <button class="btn sm" id="i-ai-copy">${BP.icon('copy', true)}Copy prompt</button>
+      </div>
+    </div>`;
+  }
+
+  function bindAiTextFields(box, n) {
+    const enabled = box.querySelector('#i-ai-enabled');
+    if (!enabled) return;
+    const ensure = () => {
+      if (!n.aiText || typeof n.aiText !== 'object') {
+        n.aiText = { enabled: false, prompt: '', context: '', target: '', criteria: '' };
+      }
+      return n.aiText;
+    };
+    enabled.onchange = () => {
+      const a = ensure();
+      a.enabled = enabled.checked;
+      BP.commit('Toggle AI text');
+      BP.render.world();
+      P.renderLayers();
+      P.renderInspector();
+    };
+    [['prompt', 'i-ai-prompt'], ['context', 'i-ai-context'], ['target', 'i-ai-target'], ['criteria', 'i-ai-criteria']].forEach(([key, id]) => {
+      const el = box.querySelector('#' + id);
+      if (el) el.onchange = () => { ensure()[key] = el.value; BP.commit('Edit AI text prompt'); };
+    });
+    const copy = box.querySelector('#i-ai-copy');
+    if (copy) copy.onclick = () => {
+      const a = n.aiText || {};
+      U.copy([
+        `TEXT BOX: ${n.name || n.id} (${n.id})`,
+        `PROMPT: ${a.prompt || ''}`,
+        `CONTEXT: ${a.context || ''}`,
+        `TARGET: ${a.target || ''}`,
+        `CRITERIA: ${a.criteria || ''}`
+      ].join('\n'), 'AI text prompt');
+    };
+  }
+
   P.renderInspector = function () {
     const box = document.getElementById('inspector');
     if (!box) return;
@@ -367,6 +418,7 @@
     const th = T.theme();
     const hasText = ['text', 'rect', 'ellipse', 'kpi', 'chart', 'table', 'note'].includes(n.type);
     const hasShape = ['rect', 'ellipse', 'text', 'kpi', 'chart', 'table', 'note', 'image'].includes(n.type);
+    const canAiText = ['text', 'rect', 'ellipse', 'note'].includes(n.type);
     const ts = T.text(n, th);
 
     box.innerHTML = alignBar + `
@@ -458,6 +510,8 @@
         <label class="check"><input type="checkbox" data-b="zebra" ${n.zebra !== false ? 'checked' : ''} /> Zebra rows</label>
       </div>` : ''}
 
+      ${canAiText ? aiTextSectionHtml(n) : ''}
+
       ${hasText ? `<div class="section">
         <div class="section-head"><span>Typography</span></div>
         ${['text', 'rect', 'ellipse', 'note'].includes(n.type) ? `<div class="field"><textarea class="inp" rows="3" data-k="text" placeholder="Text (supports {{param}})">${U.esc(n.text || '')}</textarea></div>` : ''}
@@ -498,6 +552,7 @@
 
     bindAlign(box);
     bindScrubs(box, () => BP.commit('Edit property'));
+    if (canAiText) bindAiTextFields(box, n);
 
     box.querySelectorAll('[data-k]').forEach(el => {
       const k = el.dataset.k;
@@ -616,12 +671,14 @@
     }
     const n = sel[0];
     const bindable = ['kpi', 'table', 'chart'].includes(n.type);
+    const canAiText = ['text', 'rect', 'ellipse', 'note'].includes(n.type);
     const b = n.bind || {};
     box.innerHTML = `
       <div class="section">
         <div class="section-head"><span>AI / Developer Build Intent</span></div>
         <textarea class="inp" rows="4" id="d-intent" placeholder="Explain how this layer should behave, calculate or render when built by AI or Python…">${U.esc(n.intent || '')}</textarea>
       </div>
+      ${canAiText ? aiTextSectionHtml(n) : ''}
       ${bindable ? `<div class="section">
         <div class="section-head"><span>Pipeline Data Binding</span>${b.dataset ? '<button class="btn sm ghost danger" id="d-unbind">Clear</button>' : ''}</div>
         <div class="field"><label>Dataset</label>
@@ -647,6 +704,7 @@
     `;
     const intEl = box.querySelector('#d-intent');
     intEl.onchange = () => { n.intent = intEl.value; BP.commit('Edit intent'); };
+    if (canAiText) bindAiTextFields(box, n);
     const dsEl = box.querySelector('#d-ds');
     if (dsEl) dsEl.onchange = () => {
       if (!dsEl.value) n.bind = null;

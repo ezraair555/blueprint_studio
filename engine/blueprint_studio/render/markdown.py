@@ -128,6 +128,7 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
     # 4. Pages & Frames
     lines.extend(["## 4. Pages, Frames & Layers", ""])
     all_notes: list[tuple[str, str, str]] = []  # (location, author/name, text)
+    ai_text_prompts: list[tuple[str, str, str, str, str, str, str]] = []
 
     for page in pages:
         lines.append(f"### Page: {page.get('name', 'Page')} (`{page.get('id', '')}`)")
@@ -182,7 +183,43 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
                         f"| `{nd.get('id')}` | `{nd.get('type')}` | {_md_escape(nd.get('name', ''))} | `{geom}` | "
                         f"{content_col} | {_summarize_bind(nd.get('bind'))} | {_md_escape(nd.get('intent', '')) or '—'} |"
                     )
+                    ai = nd.get("aiText")
+                    if isinstance(ai, dict) and ai.get("enabled") and any(
+                        str(ai.get(k) or "").strip() for k in ("prompt", "context", "target", "criteria")
+                    ):
+                        ai_text_prompts.append(
+                            (
+                                f"{page.get('name')} / {frame.get('name')}",
+                                str(nd.get("id") or ""),
+                                str(nd.get("name") or nd.get("type") or ""),
+                                str(ai.get("prompt") or ""),
+                                str(ai.get("context") or ""),
+                                str(ai.get("target") or ""),
+                                str(ai.get("criteria") or ""),
+                            )
+                        )
                 lines.append("")
+
+    if ai_text_prompts:
+        lines.extend(
+            [
+                "### AI Text Generation Prompts",
+                "",
+                "These text layers are marked for AI generation. Use the prompt, context, target answer, and criteria "
+                "together; the current layer text is only a static fallback. Do not invent numbers outside the cited "
+                "datasets and parameters.",
+                "",
+                "| Location | Layer ID | Layer | Generation prompt | Context to review | Target answer | Criteria / constraints |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for location, layer_id, name, prompt, context, target, criteria in ai_text_prompts:
+            lines.append(
+                f"| {_md_escape(location)} | `{_md_escape(layer_id)}` | {_md_escape(name)} | "
+                f"{_md_escape(prompt) or '—'} | {_md_escape(context) or '—'} | "
+                f"{_md_escape(target) or '—'} | {_md_escape(criteria) or '—'} |"
+            )
+        lines.append("")
 
     # 5. Designer Notes
     lines.extend(["## 5. Designer & Speaker Notes", ""])

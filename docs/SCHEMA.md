@@ -72,7 +72,8 @@ from all exported frames.
   "color": "token:text", "align": "left|center|right", "valign": "top|middle|bottom",
   "lineHeight": 1.25,
   "intent": "Free-text designer/AI build intent for this layer",
-  "bind": null }
+  "bind": null,
+  "aiText": null }
 ```
 
 Resolution order for text styling: explicit node value (non-null) → theme `typeScale[textStyle]` → defaults.
@@ -105,6 +106,26 @@ bound values replace static content.
   "columns": ["division", "headcount"], "limit": 25,                   // table
   "categoryColumn": "month", "valueColumns": ["voluntary", "involuntary"] } // chart
 ```
+
+### 1.5 AI text generation (`aiText`)
+
+Marks a text-capable layer (`text`, `rect`, `ellipse`, or `note`) for AI authoring. The
+layer's current `text` remains the static fallback until an AI writer fills it. The
+prompt is exported into `BLUEPRINT.md` / `spec.md` under **AI Text Generation Prompts**
+so a downstream agent can review context and produce a grounded target answer.
+
+```jsonc
+"aiText": {
+  "enabled": true,
+  "prompt": "Write a concise board-read paragraph explaining the 2026 YTD budget variance.",
+  "context": "Review monthly_table, budget_table, and budget_chart; compare 2026 YTD with 2025.",
+  "target": "2–3 sentences naming the largest favorable and unfavorable variances.",
+  "criteria": "Use only pipeline values; do not invent numbers; mention reserve fund and net income; max 70 words."
+}
+```
+
+Set `aiText` to `null` for static text. `enabled: false` keeps the metadata but excludes
+the layer from the generated prompt table.
 
 ---
 

@@ -12,6 +12,7 @@ from blueprint_studio.bundle import build_bundle_zip
 from blueprint_studio.model import ALL_FORMATS, load_blueprint
 from blueprint_studio.pipeline.runner import run_pipeline
 from blueprint_studio.render import render_format
+from blueprint_studio.render.markdown import render_markdown
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_BP = REPO_ROOT / "examples" / "workforce.blueprint.json"
@@ -99,3 +100,26 @@ def test_bundle_zip_layout():
             f"{slug}/blueprint_studio/__init__.py",
         ):
             assert req in names
+
+
+def test_markdown_includes_ai_text_prompts():
+    bp = load_blueprint(EXAMPLE_BP)
+    text_node = next(
+        n
+        for frame in bp["pages"][0]["nodes"]
+        if frame.get("type") == "frame"
+        for n in (frame.get("children") or [])
+        if n.get("type") == "text"
+    )
+    text_node["aiText"] = {
+        "enabled": True,
+        "prompt": "Write a board-read summary of the reserve position.",
+        "context": "Review monthly_table and budget_table.",
+        "target": "Two sentences naming the reserve fund and net income.",
+        "criteria": "Use pipeline values only; do not invent numbers.",
+    }
+    md = render_markdown(bp)
+    assert "### AI Text Generation Prompts" in md
+    assert "Write a board-read summary of the reserve position." in md
+    assert "Review monthly_table and budget_table." in md
+    assert "Use pipeline values only" in md

@@ -166,6 +166,20 @@ Text sizes:
 - Theme `typeScale` sizes are in **points**. The engine converts them with `px = pt × 4/3`.
 - When a text style is selected, the type scale wins unless you explicitly override the node.
 
+### AI-written text
+
+Text, rectangle, ellipse, and note layers have an **AI Text Generation** section in both
+the **Design** and **Data** tabs. Turn on **Use prompt** and define:
+
+- **Generation prompt** — the writing task.
+- **Context to review** — datasets, parameters, and facts to inspect.
+- **Target answer / expected output** — the result shape to aim for.
+- **Criteria / constraints** — required facts, tone, length, and no-invention rules.
+
+The layer keeps its current text as a static fallback. Enabled prompts are exported to
+`BLUEPRINT.md` / `spec.md` and the layer is marked with an **AI** badge in Layers and on
+the canvas.
+
 ## 6. Data-aware layers
 
 Only three layer types can bind to pipeline datasets:

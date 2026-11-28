@@ -40,7 +40,7 @@ PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent build \
 |---|---|---|
 | `describe` | `agent describe` | Capabilities, formats, roles, presets, action catalog |
 | `manifest` | `agent manifest` | Function-calling tool schema |
-| `inspect` | `agent inspect <blueprint>` | Summary: pages, frames, nodes, datasets, bindings, outputs |
+| `inspect` | `agent inspect <blueprint>` | Summary: pages, frames, nodes, datasets, bindings, AI text prompts, outputs |
 | `validate` | `agent validate <blueprint>` | Structural, pipeline, and binding checks |
 | `tasks` | `agent tasks <blueprint>` | Generate dependency-ordered `tasks.md` from the pipeline graph |
 | `checklist` | `agent checklist <blueprint>` | Run the cross-modal pre-flight gate |

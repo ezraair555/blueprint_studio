@@ -135,7 +135,20 @@ def _blueprint_summary(bp: dict[str, Any]) -> dict[str, Any]:
     roles = Counter(str(f.get("role") or "slide") for f in frames)
     types = Counter(str(n.get("type") or "unknown") for n in nodes)
     bindings: list[dict[str, Any]] = []
+    text_prompts: list[dict[str, Any]] = []
     for node in nodes:
+        ai_text = node.get("aiText")
+        if isinstance(ai_text, dict) and ai_text.get("enabled"):
+            text_prompts.append(
+                {
+                    "node": node.get("id"),
+                    "name": node.get("name"),
+                    "prompt": ai_text.get("prompt", ""),
+                    "context": ai_text.get("context", ""),
+                    "target": ai_text.get("target", ""),
+                    "criteria": ai_text.get("criteria", ""),
+                }
+            )
         bind = node.get("bind")
         if not isinstance(bind, dict) or not bind.get("dataset"):
             continue
@@ -167,6 +180,7 @@ def _blueprint_summary(bp: dict[str, Any]) -> dict[str, Any]:
         "nodeTypes": dict(sorted(types.items())),
         "datasets": _dataset_names(bp),
         "bindings": bindings,
+        "aiTextPrompts": text_prompts,
         "params": [p.get("name") for p in bp.get("params") or []],
         "outputs": {k: bool((v or {}).get("enabled", True)) for k, v in (bp.get("outputs") or {}).items()},
         "pipeline": {
@@ -274,7 +288,22 @@ def _validate_loaded(bp: dict[str, Any], path: Path | None = None) -> dict[str, 
 
     dataset_set = set(publish_names)
     bind_count = 0
+    text_prompt_count = 0
     for node in _bind_nodes(bp):
+        ai_text = node.get("aiText")
+        if isinstance(ai_text, dict) and ai_text.get("enabled"):
+            text_prompt_count += 1
+            missing = [
+                key
+                for key in ("prompt", "context", "target", "criteria")
+                if not str(ai_text.get(key) or "").strip()
+            ]
+            if missing:
+                warn(
+                    "incomplete_ai_text_prompt",
+                    f"AI text layer {node.get('name') or node.get('id')!r} is missing: {', '.join(missing)}.",
+                    str(node.get("id") or ""),
+                )
         bind = node.get("bind")
         if not isinstance(bind, dict) or not bind.get("dataset"):
             continue
@@ -313,6 +342,7 @@ def _validate_loaded(bp: dict[str, Any], path: Path | None = None) -> dict[str, 
             "frames": len(frames),
             "pipelineNodes": len(pipe_nodes),
             "bindings": bind_count,
+            "aiTextPrompts": text_prompt_count,
         },
         "errors": errors,
         "warnings": warnings,

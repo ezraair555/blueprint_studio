@@ -166,6 +166,7 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .layer .lic { color: var(--muted); margin-right: 6px; display: grid; place-items: center; }
 .layer.sel .lic { color: var(--accent); }
 .layer .lname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer .ai-chip { display: inline-block; margin-left: 6px; padding: 0 4px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font: 600 8px/14px var(--font); letter-spacing: .04em; vertical-align: 1px; }
 .layer .lname input { width: 100%; height: 22px; background: var(--panel); border: 1px solid var(--accent); color: var(--text); padding: 0 4px; border-radius: 3px; outline: none; }
 .layer .lact { display: flex; gap: 1px; opacity: 0; }
 .layer:hover .lact, .layer .lact.on { opacity: 1; }
@@ -213,6 +214,8 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .bind-dot:hover { background: var(--accent); transform: scale(1.16); }
 .bind-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .bind-dot svg { width: 9px; height: 9px; stroke-width: 2.5; }
+.ai-text-badge { position: absolute; top: -7px; left: -7px; z-index: 3; width: 17px; height: 17px; border-radius: 50%; background: var(--component); color: #fff; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--canvas); pointer-events: none; }
+.ai-text-badge svg { width: 9px; height: 9px; stroke-width: 2.5; }
 .bind-layer-row { width: 100%; padding: 5px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .bind-layer-row:hover { color: var(--accent); }
 

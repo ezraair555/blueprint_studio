@@ -174,6 +174,9 @@
     const bindDot = n.bind && n.bind.dataset
       ? `<button type="button" class="bind-dot" data-bind-dataset="${U.esc(n.bind.dataset)}" title="Open ${U.esc(n.bind.dataset)} in Data Flow" aria-label="Open ${U.esc(n.bind.dataset)} in Data Flow">${BP.icon('link', true)}</button>`
       : '';
+    const aiTextBadge = n.aiText && n.aiText.enabled
+      ? `<div class="ai-text-badge" title="AI text prompt attached">${BP.icon('sparkles', true)}</div>`
+      : '';
 
     if (n.type === 'group') {
       const kids = (n.children || []).map(c => R.nodeHtml(c, theme, n.x, n.y)).join('');
@@ -205,13 +208,13 @@
     if (n.type === 'text') {
       const txt = U.esc(T.params(n.text || ''));
       return `<div class="node n-text" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh}">
-        <div class="tx" style="${fontCss}justify-content:${valignCss(ts.valign)};padding:2px 4px">${txt}</div>
+        <div class="tx" style="${fontCss}justify-content:${valignCss(ts.valign)};padding:2px 4px">${txt}</div>${aiTextBadge}
       </div>`;
     }
 
     if (n.type === 'rect' || n.type === 'ellipse' || n.type === 'note') {
       const txt = n.text ? `<div class="tx" style="${fontCss}justify-content:${valignCss(n.type === 'note' ? 'top' : ts.valign)};padding:${n.type === 'note' ? '12px 14px' : '14px 16px'}">${U.esc(T.params(n.text))}</div>` : '';
-      return `<div class="node n-${n.type}" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh}">${txt}</div>`;
+      return `<div class="node n-${n.type}" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh}">${txt}${aiTextBadge}</div>`;
     }
 
     if (n.type === 'image') {

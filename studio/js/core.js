@@ -359,7 +359,7 @@
     id: U.uid('n'), type, name: type[0].toUpperCase() + type.slice(1), x: 0, y: 0, w: 100, h: 100, rotation: 0,
     opacity: 1, visible: true, locked: false, fill: 'token:surface', stroke: 'transparent', strokeWidth: 1, radius: 0, shadow: false,
     text: '', textStyle: null, fontFamily: null, fontSize: null, fontWeight: null, italic: false, color: null,
-    align: 'left', valign: 'top', lineHeight: null, intent: '', bind: null
+    align: 'left', valign: 'top', lineHeight: null, intent: '', bind: null, aiText: null
   }, extra || {});
   N.make = function (type, x, y, w, h) {
     const th = T.theme();
