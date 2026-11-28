@@ -4,6 +4,8 @@ The **Data Flow** workspace builds an ELT graph. The engine compiles that graph 
 
 If you only read one sentence: **the graph owns the numbers; the canvas owns their presentation.**
 
+![Data Flow workspace with ELT nodes](screenshots/data-flow.png)
+
 ## 1. The five node families
 
 | Family | Purpose | Examples |

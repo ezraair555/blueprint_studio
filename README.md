@@ -4,17 +4,33 @@ A Figma-style visual design canvas, ELT data code-flow designer, corporate theme
 
 Design once on an infinite canvas — then compile synchronized **PDF**, **PowerPoint (.pptx)**, **Word (.docx)**, **Excel (.xlsx)**, **HTML**, **Python ELT pipelines (`pipeline.py`)**, and AI-ready **Markdown specifications (`BLUEPRINT.md` & `THEME.md`)** in your corporate theme.
 
+## Screenshots
+
+| Design workspace | Data Flow |
+| :---: | :---: |
+| [![Design workspace](docs/screenshots/design-workspace.png)](docs/screenshots/design-workspace.png) | [![Data Flow](docs/screenshots/data-flow.png)](docs/screenshots/data-flow.png) |
+
+| Themes | Blueprint & Build |
+| :---: | :---: |
+| [![Themes](docs/screenshots/themes.png)](docs/screenshots/themes.png) | [![Blueprint & Build](docs/screenshots/blueprint-build.png)](docs/screenshots/blueprint-build.png) |
+
+The screenshots use an anonymized board-report example. See the
+[screenshot index](docs/screenshots/README.md) for the full set, including text
+formatting, AI text briefs, and the icon library.
+
 ## Architecture
 
 - **`studio/`** — Zero-build browser Studio UI (Figma-style infinite canvas, multi-page/multi-frame artboards, smart snap guides, layers tree with drag-reordering, reusable components, ELT node graph, corporate theme extractor/editor, and Blueprint & Build panel). Works offline for designing/editing and connects automatically to the local Python engine.
 - **`engine/blueprint_studio/`** — Local Python engine & CLI:
   - **Agent interface:** `python -m blueprint_studio.agent` returns one JSON
-    object per action (`describe`, `inspect`, `validate`, `build`, `pipeline`,
-    `theme_extract`, `bundle`, `save`) without requiring the Studio server.
+    object per action (`describe`, `inspect`, `validate`, `tasks`, `checklist`,
+    `build`, `pipeline`, `theme_extract`, `bundle`, `save`) without requiring
+    the Studio server.
   - **Renderers:** Zero-dependency exact-layout PDF writer, native `python-pptx` slides (with native charts & `.potx` template support), flow-layout `python-docx` Word reports, `openpyxl` Excel workbooks (headers, zebra striping, filters, frozen panes, native charts), standalone responsive HTML, and `BLUEPRINT.md`.
   - **ELT Code-Flow Engine:** Compiles visual Extract → Transform → Quality → Load → Publish graphs into standalone `pipeline.py` scripts (DuckDB + pandas), previews any extract card's first rows without running the full graph, and binds published datasets directly into KPIs, tables, and charts.
   - **AI text briefs:** Marks text layers with a generation prompt, context, target answer, and criteria; exports the briefs into `BLUEPRINT.md` / `spec.md` so monthly AI-written sections stay grounded and reproducible.
   - **Icon library:** Adds outline icons beside the Image tool, with a searchable set of 48 finance, operations, governance, insurance, weather, and communication symbols.
+  - **Design editing controls:** A contextual text toolbar (font, size, bold, italic, underline, alignment), a searchable icon library, and discoverable layer renaming that propagates through the spec and export metadata.
   - **Corporate Theme Extractor:** Inspects sample `.pptx/.potx`, `.docx/.dotx`, `.xlsx/.xltx`, `.pdf`, and `.html/.css` files to extract colors, fonts, type scales, margins, and logos into editable `theme.json` + human/AI-readable `THEME.md` instructions (with a lossless machine-readable JSON block).
   - **Standalone Bundle Exporter:** Packages `constitution.md`, `spec.md`, `tasks.md`, `checklist.md`, `bundle-manifest.json`, `canvas.json`, `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, `pipeline.py`, `build_all.py`, and the vendored engine into a runnable `.zip`. The checklist is a strict pre-flight gate by default.
 - **`docs/SCHEMA.md`** — Canonical JSON, Theme, Pipeline, and HTTP API contract.
@@ -118,7 +134,7 @@ PYTHONPATH=engine python -m pytest engine/tests -q
 | Hand / Pan | `H` or `Space` + Drag |
 | Frame / Artboard | `F` |
 | Rectangle / Ellipse / Line / Arrow | `R` / `O` / `L` / `Shift+L` |
-| Text / Image | `T` / `I` |
+| Text / Image / Icon | `T` / `I` / `J` |
 | KPI / Chart / Table / Note | `K` / `C` / `G` / `N` |
 | Zoom In / Out / 100% / Fit | `Ctrl +` / `Ctrl -` / `Ctrl 0` / `Shift+1` |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Shift+Z` |

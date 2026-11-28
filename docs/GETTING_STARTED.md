@@ -2,6 +2,8 @@
 
 This guide takes you from a fresh checkout to a built, data-backed deliverable. It assumes you are on Ubuntu/Linux or can run the same commands in a terminal on another platform.
 
+![Blueprint Studio Design workspace with a sample board report](screenshots/design-workspace.png)
+
 ## 1. What you need
 
 - Python 3.10 or newer
@@ -78,14 +80,17 @@ Start with **Load starter demo (Workforce)** if you want to see the whole system
 
 ### Step 2 — Understand the four workspaces
 
-The tabs across the top are not separate apps. They are four views of the same blueprint:
+The tabs across the top are not separate apps. They are four views of the same
+blueprint, arranged in the order of the data-to-design workflow:
 
 | Workspace | What you do there |
 | :--- | :--- |
-| **Design** | Draw frames and layers, set layout, bind KPIs/tables/charts, choose output formats. |
 | **Data Flow** | Build the Extract → Transform → Quality → Load → Publish graph and preview datasets. |
+| **Design** | Draw frames and layers, set layout, bind KPIs/tables/charts, choose output formats. |
 | **Themes** | Extract or edit corporate colors, fonts, spacing, and `THEME.md`. |
 | **Blueprint & Build** | Write the brief and AI rules, define parameters, generate `BLUEPRINT.md`, render artifacts, and download the `.zip` bundle. |
+
+![Data Flow workspace](screenshots/data-flow.png)
 
 ### Step 3 — Inspect a frame
 
@@ -108,6 +113,10 @@ Try a small edit:
 3. Drag a text box inside the frame.
 4. Type a title in the inspector.
 5. Set **Text style** to `title` and **Text color** to `token:primary` or `#FFFFFF` depending on the background.
+
+When a text layer is selected, the contextual **Text** toolbar appears beside it
+with font, size, bold, italic, underline, and alignment controls. Use `J` for
+the searchable **Icon** library when you need a symbol rather than a text box.
 
 Press `Ctrl+Z` if you want to undo.
 

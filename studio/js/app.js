@@ -100,7 +100,7 @@
   function openShortcutsModal() {
     const rows = [
       ['Select / Move', 'V'], ['Hand / Pan', 'H or Space+Drag'], ['Frame / Artboard', 'F'],
-      ['Rectangle / Ellipse', 'R / O'], ['Line / Arrow', 'L / Shift+L'], ['Text / Image', 'T / I'],
+      ['Rectangle / Ellipse', 'R / O'], ['Line / Arrow', 'L / Shift+L'], ['Text / Image / Icon', 'T / I / J'],
       ['KPI / Chart / Table / Note', 'K / C / G / N'],
       ['Zoom in / out / 100%', 'Ctrl + / - / 0'], ['Zoom to fit / selection', 'Shift+1 / Shift+2'],
       ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z'], ['Copy / Paste / Duplicate', 'Ctrl+C / V / D'],

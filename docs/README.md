@@ -2,6 +2,14 @@
 
 Blueprint Studio turns one source document into a designed deliverable, a runnable data pipeline, and an AI-ready specification. This index is the shortest path from "I opened the app" to "I handed a complete blueprint to an AI or developer."
 
+## Screenshots
+
+The [screenshot index](screenshots/README.md) maps every major workspace and
+recent editing feature to a captured image. A quick view of the Design
+workspace:
+
+![Blueprint Studio Design workspace](screenshots/design-workspace.png)
+
 ## Start here
 
 | Guide | Use it when |
@@ -19,7 +27,7 @@ The exact JSON, theme, pipeline, and HTTP contract is in **[SCHEMA.md](SCHEMA.md
 
 ## The mental model
 
-A Blueprint Studio project has five parts:
+A Blueprint Studio project has four inputs and one output:
 
 ```text
 Design (what it looks like)
@@ -32,7 +40,7 @@ Design (what it looks like)
 A useful way to remember it:
 
 - **Frames are the pages.** Only frames export. Loose layers on the canvas are design scraps.
-- **Nodes are the layers.** Text, rectangles, images, KPIs, charts, and tables live inside frames.
+- **Nodes are the layers.** Text, rectangles, images, icons, KPIs, charts, and tables live inside frames.
 - **The pipeline is the source of truth for numbers.** A bound KPI, table, or chart must never be hand-typed in the final artifact.
 - **The theme is the source of truth for appearance.** Use tokens such as `token:primary`, not hard-coded colors.
 - **`blueprint.json` is the machine source.** `BLUEPRINT.md` is the human/AI explanation. `THEME.md` is the brand contract. `pipeline.py` is the executable data contract.
@@ -60,6 +68,7 @@ A useful way to remember it:
 | `docs/GOVERNANCE.md` | Constitution, tasks, checklist, and bundle manifest rules. |
 | `constitution.md` | Workspace engineering rules applied to every bundle. |
 | `docs/REPO_REVIEW.md` | Repository review and agent-readiness notes. |
+| `docs/screenshots/` | Documentation captures of each workspace and recent editing feature. |
 | `examples/` | Demo blueprint, themes, and templates. |
 
 ## One rule to carry forward

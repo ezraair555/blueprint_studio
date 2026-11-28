@@ -4,6 +4,13 @@ Repository: `ezraair555/blueprint_studio`
 Branch reviewed: `main`  
 Commit reviewed: `88001c1` (`Add new-user guides and AI blueprint templates`)
 
+> **Update 2026-11-28:** This review records the repository at `88001c1`.
+> Current `main` is `daf0078`; the suite now has 39 passing tests, and the
+> agent interface, Spec Kit-inspired governance, AI text briefs, contextual text
+> formatting, layer renaming, the icon library, and documentation screenshots
+> have landed. The remaining recommendations below still apply unless marked
+> otherwise.
+
 ## What is strong
 
 - **One schema contract.** `docs/SCHEMA.md` is explicit about frames, nodes,

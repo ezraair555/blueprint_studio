@@ -2,6 +2,8 @@
 
 This guide covers the **Design** workspace: pages, frames, layers, data-aware components, themes, and multi-format output rules. The goal is a design that is visually intentional and structurally machine-readable.
 
+![Design workspace with the Layers and Design inspector](screenshots/design-workspace.png)
+
 ## 1. The document hierarchy
 
 ```text
@@ -81,11 +83,15 @@ When a text-capable layer is selected, a contextual **Text** toolbar appears bes
 with font family, size, bold, italic, underline, and left/center/right alignment. The
 same controls remain available in the right **Design → Typography** section.
 
+![Contextual text formatting toolbar](screenshots/text-formatting.png)
+
 The **Icon** tool sits beside **Image** in the element toolbar. It opens a searchable
 library of 48 outline icons covering finance, operations, governance, insurance,
 weather, and communication. Pick an icon, set its color and stroke width, and resize it
 like any other layer. The icon is rendered as a vector on the canvas and rasterized into
 a PNG data URL for PDF, PPTX, and DOCX exports.
+
+![Searchable icon library in the Design inspector](screenshots/icon-library.png)
 
 Useful habits:
 
@@ -190,6 +196,8 @@ the **Design** and **Data** tabs. Turn on **Use prompt** and define:
 The layer keeps its current text as a static fallback. Enabled prompts are exported to
 `BLUEPRINT.md` / `spec.md` and the layer is marked with an **AI** badge in Layers and on
 the canvas.
+
+![AI Text Generation fields in the Data inspector](screenshots/ai-text-brief.png)
 
 ## 6. Data-aware layers
 
