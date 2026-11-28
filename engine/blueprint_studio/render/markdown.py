@@ -20,6 +20,10 @@ def _summarize_style(node: dict[str, Any], theme: dict[str, Any]) -> str:
         parts.append(f"{node['fontSize']}px")
     if node.get("fontWeight"):
         parts.append(f"w{node['fontWeight']}")
+    if node.get("italic"):
+        parts.append("italic")
+    if node.get("underline"):
+        parts.append("underline")
     fill = node.get("fill")
     if fill and fill != "transparent":
         parts.append(f"fill={fill}")

@@ -32,6 +32,7 @@ def test_tokens_and_type_scale_resolution():
     assert abs(ts["fontSize"] - pt_to_px(24)) < 1e-6
     assert ts["fontWeight"] == 700
     assert ts["color"] == "#1F3A93"
+    assert ts["underline"] is False
 
     # Explicit overrides win over typeScale
     node2 = {"type": "text", "textStyle": "h1", "fontSize": 40, "color": "#EE5253", "fontFamily": "Georgia"}
@@ -39,6 +40,9 @@ def test_tokens_and_type_scale_resolution():
     assert ts2["fontSize"] == 40.0
     assert ts2["color"] == "#EE5253"
     assert ts2["fontFamily"] == "Georgia"
+
+    node3 = {"type": "text", "underline": True}
+    assert resolve_text_style(node3, theme)["underline"] is True
 
 
 def test_presets_groups_substitution_and_role_routing():

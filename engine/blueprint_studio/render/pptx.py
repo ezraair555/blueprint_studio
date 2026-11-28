@@ -88,7 +88,17 @@ def _set_text_frame(
         p.font.size = Pt(max(6.0, float(ts["fontSizePt"])))
         p.font.bold = bool(ts["bold"])
         p.font.italic = bool(ts["italic"])
+        p.font.underline = bool(ts.get("underline", False))
         p.font.color.rgb = _rgb(ts["color"])
+        # python-pptx exposes paragraph fonts as defaults; mirror them onto the run
+        # so underline and the other text properties survive a round trip.
+        for run in p.runs:
+            run.font.name = ts["fontFamily"]
+            run.font.size = Pt(max(6.0, float(ts["fontSizePt"])))
+            run.font.bold = bool(ts["bold"])
+            run.font.italic = bool(ts["italic"])
+            run.font.underline = bool(ts.get("underline", False))
+            run.font.color.rgb = _rgb(ts["color"])
 
 
 def _add_arrow_xml(connector: Any, arrow_start: bool, arrow_end: bool) -> None:

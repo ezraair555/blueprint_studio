@@ -123,3 +123,56 @@ def test_markdown_includes_ai_text_prompts():
     assert "Write a board-read summary of the reserve position." in md
     assert "Review monthly_table and budget_table." in md
     assert "Use pipeline values only" in md
+
+
+def test_underline_survives_text_renderers(tmp_path: Path):
+    bp = load_blueprint(EXAMPLE_BP)
+    text_nodes = [
+        n
+        for page in bp["pages"]
+        for frame in page.get("nodes", [])
+        if frame.get("type") == "frame"
+        for n in (frame.get("children") or [])
+        if n.get("type") == "text"
+    ]
+    text_node = text_nodes[0]
+    text_node["text"] = "Underline check"
+    for n in text_nodes:
+        n["underline"] = True
+
+    pipe_res = run_pipeline(bp, base_dir=tmp_path)
+    bound_bp = apply_bindings(bp, datasets=pipe_res.datasets)
+
+    html_path = render_format("html", bound_bp, tmp_path / "underline", datasets=pipe_res.datasets)
+    assert "text-decoration:underline" in html_path.read_text(encoding="utf-8")
+
+    pdf_path = render_format("pdf", bound_bp, tmp_path / "underline", datasets=pipe_res.datasets)
+    assert pdf_path.read_bytes().startswith(b"%PDF")
+
+    pptx_path = render_format("pptx", bound_bp, tmp_path / "underline", datasets=pipe_res.datasets)
+    from pptx import Presentation
+
+    prs = Presentation(str(pptx_path))
+    assert any(
+        run.font.underline
+        for slide in prs.slides
+        for shape in slide.shapes
+        if shape.has_text_frame
+        for paragraph in shape.text_frame.paragraphs
+        for run in paragraph.runs
+        if run.font.underline
+    )
+
+    docx_path = render_format("docx", bound_bp, tmp_path / "underline", datasets=pipe_res.datasets)
+    from docx import Document
+
+    doc = Document(str(docx_path))
+    assert any(
+        run.font.underline
+        for paragraph in doc.paragraphs
+        for run in paragraph.runs
+        if run.font.underline
+    )
+
+    md = render_markdown(bound_bp)
+    assert "underline" in md

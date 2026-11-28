@@ -519,6 +519,7 @@ def _draw_node(
             size_pt=ts["fontSizePt"],
             bold=ts["bold"],
             italic=ts["italic"],
+            underline=ts.get("underline", False),
             color=ts["color"],
             align=ts["align"],
             valign=ts["valign"],

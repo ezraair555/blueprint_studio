@@ -76,6 +76,10 @@ Use the toolbar or keyboard shortcuts:
 | Bring front / send back | `]` / `[` |
 | Nudge 1 px / 10 px | Arrow keys / `Shift` + arrows |
 
+When a text-capable layer is selected, a contextual **Text** toolbar appears beside it
+with font family, size, bold, italic, underline, and left/center/right alignment. The
+same controls remain available in the right **Design → Typography** section.
+
 Useful habits:
 
 - Turn on **Smart snap guides** in the right inspector when nothing is selected.

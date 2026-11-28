@@ -201,7 +201,7 @@
     }
 
     const ts = T.text(n, theme);
-    const fontCss = `font-family:${T.cssFont(ts.family)};font-size:${ts.size}px;font-weight:${ts.weight};${ts.italic ? 'font-style:italic;' : ''}color:${ts.color};text-align:${ts.align};line-height:${ts.lineHeight};`;
+    const fontCss = `font-family:${T.cssFont(ts.family)};font-size:${ts.size}px;font-weight:${ts.weight};${ts.italic ? 'font-style:italic;' : ''}${ts.underline ? 'text-decoration:underline;' : ''}color:${ts.color};text-align:${ts.align};line-height:${ts.lineHeight};`;
     const borderCss = stroke && stroke !== 'transparent' && sw > 0 ? `border:${sw}px solid ${stroke};` : '';
     const radCss = n.type === 'ellipse' ? 'border-radius:50%;' : (n.radius ? `border-radius:${n.radius}px;` : '');
 
@@ -301,6 +301,7 @@
     }).join('');
     world.innerHTML = html;
     R.overlay();
+    if (BP.textbar && BP.textbar.update) BP.textbar.update();
   };
 
   R.logoHtml = function (logo, frame) {

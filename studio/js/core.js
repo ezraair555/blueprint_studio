@@ -327,7 +327,7 @@
     if (typeof v === 'string' && v.startsWith('token:')) return theme.fonts[v.slice(6)] || theme.fonts.body;
     return v;
   };
-  T.cssFont = (fam) => `"${String(fam).replace(/"/g, '')}", "Segoe UI", system-ui, sans-serif`;
+  T.cssFont = (fam) => `'${String(fam).replace(/['"]/g, '')}', 'Segoe UI', system-ui, sans-serif`;
   /** Resolved text style for a node: explicit node value → theme typeScale[textStyle] → defaults. */
   T.text = function (n, theme) {
     theme = theme || T.theme();
@@ -338,7 +338,7 @@
     const fam = pick(n.fontFamily, ts ? 'token:' + ts.font : 'token:body');
     const color = pick(n.color, ts ? ts.color : 'token:text');
     return {
-      size, weight, italic: !!n.italic, family: T.font(fam, theme), color: T.color(color, theme),
+      size, weight, italic: !!n.italic, underline: !!n.underline, family: T.font(fam, theme), color: T.color(color, theme),
       align: n.align || 'left', valign: n.valign || 'top', lineHeight: pick(n.lineHeight, 1.25)
     };
   };
@@ -358,7 +358,7 @@
   N.base = (type, extra) => Object.assign({
     id: U.uid('n'), type, name: type[0].toUpperCase() + type.slice(1), x: 0, y: 0, w: 100, h: 100, rotation: 0,
     opacity: 1, visible: true, locked: false, fill: 'token:surface', stroke: 'transparent', strokeWidth: 1, radius: 0, shadow: false,
-    text: '', textStyle: null, fontFamily: null, fontSize: null, fontWeight: null, italic: false, color: null,
+    text: '', textStyle: null, fontFamily: null, fontSize: null, fontWeight: null, italic: false, underline: false, color: null,
     align: 'left', valign: 'top', lineHeight: null, intent: '', bind: null, aiText: null
   }, extra || {});
   N.make = function (type, x, y, w, h) {

@@ -545,7 +545,9 @@
           <div class="seg">
             ${['top', 'middle', 'bottom'].map(v => `<button data-valign="${v}" class="${(n.valign || 'top') === v ? 'active' : ''}">${BP.icon('v-' + v, true)}</button>`).join('')}
           </div>
+          <button class="icon-btn${Number(ts.weight) >= 600 ? ' active' : ''}" data-b-btn="bold" title="Bold"><b>B</b></button>
           <button class="icon-btn${n.italic ? ' active' : ''}" data-b-btn="italic" title="Italic"><i>I</i></button>
+          <button class="icon-btn${n.underline ? ' active' : ''}" data-b-btn="underline" title="Underline"><u>U</u></button>
         </div>
       </div>` : ''}
     `;
@@ -575,7 +577,12 @@
       el.onchange = () => { n[el.dataset.b] = el.checked; BP.render.world(); BP.commit('Toggle ' + el.dataset.b); };
     });
     box.querySelectorAll('[data-b-btn]').forEach(b => {
-      b.onclick = () => { const k = b.dataset.bBtn; n[k] = !n[k]; BP.render.world(); BP.commit('Toggle ' + k); P.renderInspector(); };
+      b.onclick = () => {
+        const k = b.dataset.bBtn;
+        if (k === 'bold') n.fontWeight = Number(ts.weight) >= 600 ? 400 : 700;
+        else n[k] = !n[k];
+        BP.render.world(); BP.commit('Toggle ' + k); P.renderInspector();
+      };
     });
     const tsEl = box.querySelector('[data-ts]');
     if (tsEl) tsEl.onchange = () => {

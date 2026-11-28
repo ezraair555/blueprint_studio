@@ -15,6 +15,7 @@
     else if (ws === 'flow') BP.flow.render();
     else if (ws === 'themes') BP.themes.render();
     else if (ws === 'blueprint') BP.blueprint.render();
+    if (BP.textbar && BP.textbar.update) BP.textbar.update();
   };
 
   /** Open the Data Flow workspace and select the Publish → Dataset card for a binding. */

@@ -68,7 +68,7 @@ from all exported frames.
   "fill": "token:surface", "stroke": "token:border", "strokeWidth": 1, "radius": 8, "shadow": false,
   // text-capable nodes (rect, ellipse, text, kpi, chart(title), table(title), note):
   "text": "Hello {{report_month}}", "textStyle": "title|h1|h2|h3|body|caption|null",
-  "fontFamily": "token:heading", "fontSize": 24, "fontWeight": 700, "italic": false,
+  "fontFamily": "token:heading", "fontSize": 24, "fontWeight": 700, "italic": false, "underline": false,
   "color": "token:text", "align": "left|center|right", "valign": "top|middle|bottom",
   "lineHeight": 1.25,
   "intent": "Free-text designer/AI build intent for this layer",

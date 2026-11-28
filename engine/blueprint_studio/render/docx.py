@@ -475,6 +475,7 @@ def render_docx(
                         r.font.size = Pt(sz)
                         r.font.bold = bool(ts["bold"])
                         r.font.italic = bool(ts["italic"])
+                        r.font.underline = bool(ts.get("underline", False))
                         r.font.color.rgb = _rgb(ts["color"])
                         doc.add_paragraph().paragraph_format.space_after = Pt(4)
                     else:
@@ -494,6 +495,7 @@ def render_docx(
                         r.font.size = Pt(sz)
                         r.font.bold = bool(ts["bold"])
                         r.font.italic = bool(ts["italic"])
+                        r.font.underline = bool(ts.get("underline", False))
                         r.font.color.rgb = _rgb(ts["color"])
             i += 1
 

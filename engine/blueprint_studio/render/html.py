@@ -321,6 +321,7 @@ def _render_node_html(node: dict[str, Any], theme: dict[str, Any], base_dir: Pat
         f'padding:{pad};display:flex;align-items:{align_items};justify-content:{justify};text-align:{ts["align"]};'
         f'font-family:\'{_esc(ts["fontFamily"])}\',sans-serif;font-size:{ts["fontSize"]:.1f}px;'
         f'font-weight:{ts["fontWeight"]};font-style:{"italic" if ts["italic"] else "normal"};'
+        f'text-decoration:{("underline" if ts.get("underline", False) else "none")};'
         f'color:{ts["color"]};line-height:{ts["lineHeight"]};">{text_html}</div>'
     )
 

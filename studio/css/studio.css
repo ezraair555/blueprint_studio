@@ -239,6 +239,16 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .toolbar .tb svg { width: 18px; height: 18px; }
 .toolbar .sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; }
 .toolbar .caret { position: absolute; right: 2px; bottom: 2px; width: 7px; height: 7px; opacity: .6; }
+.text-toolbar { position: absolute; z-index: 30; display: flex; align-items: center; gap: 3px; padding: 4px 5px; background: var(--panel); border: 1px solid var(--border-2); border-radius: 9px; box-shadow: 0 8px 24px rgba(0,0,0,.32); white-space: nowrap; }
+.text-toolbar .tt-label { padding: 0 4px 0 2px; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+.text-toolbar .tt-font { width: 132px; height: 28px; padding: 0 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-2); color: var(--text); font-size: 11px; }
+.text-toolbar .tt-size { width: 42px; height: 28px; padding: 0 4px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-2); color: var(--text); font-size: 11px; text-align: center; }
+.text-toolbar .tt-sep { width: 1px; height: 20px; background: var(--border); margin: 0 3px; }
+.text-toolbar .tt-btn { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-2); display: grid; place-items: center; font-size: 13px; }
+.text-toolbar .tt-btn:hover { background: var(--panel-2); color: var(--text); }
+.text-toolbar .tt-btn.active { background: var(--accent); color: #fff; }
+.text-toolbar .tt-btn b, .text-toolbar .tt-btn i, .text-toolbar .tt-btn u { font-size: 13px; line-height: 1; }
+.text-toolbar .tt-btn svg { width: 15px; height: 15px; }
 .zoombar { position: absolute; right: 12px; bottom: 14px; display: flex; align-items: center; gap: 2px; padding: 3px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; z-index: 20; }
 .zoombar .zv { min-width: 46px; text-align: center; font-family: var(--mono); font-size: 11px; cursor: pointer; padding: 4px; border-radius: 6px; }
 .zoombar .zv:hover { background: var(--panel-2); }

@@ -560,6 +560,7 @@ class PDFPage:
         size_pt: float = 11.0,
         bold: bool = False,
         italic: bool = False,
+        underline: bool = False,
         color: str = "#1E272E",
         align: str = "left",
         valign: str = "top",
@@ -622,6 +623,17 @@ class PDFPage:
                 + enc
                 + b") Tj ET"
             )
+            if underline:
+                underline_y = line_top + ascent + max(1.0, size_pt * 0.08)
+                self.line(
+                    lx,
+                    underline_y,
+                    lx + lw,
+                    underline_y,
+                    stroke=color,
+                    stroke_width=max(0.5, size_pt * 0.055),
+                    opacity=opacity,
+                )
         self.restore_state()
 
     def draw_image(
