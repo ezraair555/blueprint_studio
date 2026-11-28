@@ -140,6 +140,13 @@ def _cmd_pipeline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_agent(args: argparse.Namespace) -> int:
+    """Forward to the machine-readable agent interface."""
+    from .agent import main as agent_main
+
+    return agent_main(args.agent_args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m blueprint_studio",
@@ -200,6 +207,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_pipe.add_argument("--code-only", action="store_true", help="Only print/write generated pipeline.py")
     p_pipe.add_argument("--out", default=None, help="Write generated pipeline.py to file")
     p_pipe.set_defaults(func=_cmd_pipeline)
+
+    # agent
+    p_agent = sub.add_parser(
+        "agent",
+        help="Machine-readable interface for agent callers (JSON on stdout)",
+    )
+    p_agent.add_argument(
+        "agent_args",
+        nargs=argparse.REMAINDER,
+        help="Agent action and arguments; run 'agent describe --pretty' for the catalog.",
+    )
+    p_agent.set_defaults(func=_cmd_agent)
 
     return parser
 

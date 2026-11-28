@@ -8,11 +8,16 @@ Design once on an infinite canvas — then compile synchronized **PDF**, **Power
 
 - **`studio/`** — Zero-build browser Studio UI (Figma-style infinite canvas, multi-page/multi-frame artboards, smart snap guides, layers tree with drag-reordering, reusable components, ELT node graph, corporate theme extractor/editor, and Blueprint & Build panel). Works offline for designing/editing and connects automatically to the local Python engine.
 - **`engine/blueprint_studio/`** — Local Python engine & CLI:
+  - **Agent interface:** `python -m blueprint_studio.agent` returns one JSON
+    object per action (`describe`, `inspect`, `validate`, `build`, `pipeline`,
+    `theme_extract`, `bundle`, `save`) without requiring the Studio server.
   - **Renderers:** Zero-dependency exact-layout PDF writer, native `python-pptx` slides (with native charts & `.potx` template support), flow-layout `python-docx` Word reports, `openpyxl` Excel workbooks (headers, zebra striping, filters, frozen panes, native charts), standalone responsive HTML, and `BLUEPRINT.md`.
   - **ELT Code-Flow Engine:** Compiles visual Extract → Transform → Quality → Load → Publish graphs into standalone `pipeline.py` scripts (DuckDB + pandas) and binds published datasets directly into KPIs, tables, and charts.
   - **Corporate Theme Extractor:** Inspects sample `.pptx/.potx`, `.docx/.dotx`, `.xlsx/.xltx`, `.pdf`, and `.html/.css` files to extract colors, fonts, type scales, margins, and logos into editable `theme.json` + human/AI-readable `THEME.md` instructions (with a lossless machine-readable JSON block).
   - **Standalone Bundle Exporter:** Packages `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, `pipeline.py`, `build_all.py`, and the vendored engine into a runnable `.zip`.
 - **`docs/SCHEMA.md`** — Canonical JSON, Theme, Pipeline, and HTTP API contract.
+- **`docs/AGENT_INTERFACE.md`** — JSON-only agent API and CLI contract.
+- **`docs/REPO_REVIEW.md`** — Repository review and agent-readiness notes.
 - **`examples/`** — Ready-to-run Workforce Intelligence Brief blueprint, demo corporate theme, and copyable starter templates.
 
 ## Documentation
@@ -26,6 +31,7 @@ New to Blueprint Studio? Start with the guided path:
 - **[AI Blueprint Guide](docs/AI_BLUEPRINT_GUIDE.md)** — prepare `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, and `pipeline.py` for an AI or developer handoff.
 - **[Templates](docs/TEMPLATES.md)** — copy-paste briefs, frame plans, data contracts, and AI prompts.
 - **[Data Contract](docs/SCHEMA.md)** — the exact v2 JSON, theme, pipeline, and HTTP contract.
+- **[Agent Interface](docs/AGENT_INTERFACE.md)** — JSON-only API for tools and automation.
 
 The one-slide starter project is at [`examples/templates/executive-kpi-brief.blueprint.json`](examples/templates/executive-kpi-brief.blueprint.json).
 
@@ -74,6 +80,30 @@ python -m blueprint_studio pipeline examples/workforce.blueprint.json --param re
 
 # Export a self-contained runnable bundle folder
 python -m blueprint_studio generate examples/workforce.blueprint.json --out dist/bundle
+```
+
+### Agent interface
+
+For tools and automation, use the JSON-only agent interface. It does not require
+the Studio server to be running:
+
+```bash
+PYTHONPATH=engine python -m blueprint_studio.agent describe --pretty
+PYTHONPATH=engine python -m blueprint_studio.agent inspect examples/workforce.blueprint.json --pretty
+PYTHONPATH=engine python -m blueprint_studio.agent validate examples/workforce.blueprint.json --pretty
+PYTHONPATH=engine python -m blueprint_studio.agent build examples/workforce.blueprint.json \
+  --out reports/latest --formats pdf,html,markdown --pretty
+```
+
+Every action returns one JSON object with `ok`, `action`, and either structured
+outputs or an `error`. See [docs/AGENT_INTERFACE.md](docs/AGENT_INTERFACE.md)
+for the full contract and Python API.
+
+### Tests
+
+```bash
+python -m pip install -r requirements-dev.txt
+PYTHONPATH=engine python -m pytest engine/tests -q
 ```
 
 ## Keyboard Shortcuts (Design Canvas)
