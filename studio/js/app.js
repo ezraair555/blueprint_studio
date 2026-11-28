@@ -17,6 +17,44 @@
     else if (ws === 'blueprint') BP.blueprint.render();
   };
 
+  /** Open the Data Flow workspace and select the Publish → Dataset card for a binding. */
+  A.openDataset = function (dataset) {
+    if (!dataset) return false;
+    const pipeline = BP.state.doc.pipeline || {};
+    const target = (pipeline.nodes || []).find(n => n.op === 'dataset' && n.name === dataset);
+    BP.state.ui.flowSel = target ? target.id : null;
+    A.switchWorkspace('flow');
+    if (!target) {
+      BP.toast(`No Publish → Dataset card named “${dataset}”. Add one in Data Flow.`, true);
+      return false;
+    }
+    if (BP.flow && BP.flow.focusNode) BP.flow.focusNode(target.id);
+    BP.toast(`Data Flow → ${dataset}`);
+    return true;
+  };
+
+  /** Jump from a Data Flow dataset to a bound canvas layer, opening the Data tab. */
+  A.openLayer = function (pageId, nodeId) {
+    const page = (BP.state.doc.pages || []).find(p => p.id === pageId);
+    if (!page) return false;
+    BP.state.ui.pageId = page.id;
+    BP.state.ui.enteredGroup = null;
+    BP.reindex();
+    const target = BP.node(nodeId);
+    if (!target) {
+      BP.toast('The bound layer no longer exists on this page.', true);
+      return false;
+    }
+    BP.state.ui.selection = [nodeId];
+    BP.state.ui.rightTab = 'data';
+    document.querySelectorAll('[data-right-tab]').forEach(b => b.classList.toggle('active', b.dataset.rightTab === 'data'));
+    A.switchWorkspace('design');
+    BP.panels.renderPages();
+    BP.panels.renderLayers();
+    BP.canvas.fit([target]);
+    return true;
+  };
+
   function updateHistoryBtns() {
     document.getElementById('btn-undo').disabled = BP.history.idx <= 0;
     document.getElementById('btn-redo').disabled = BP.history.idx >= BP.history.stack.length - 1;

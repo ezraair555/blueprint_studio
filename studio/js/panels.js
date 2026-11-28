@@ -630,6 +630,7 @@
             ${ds.map(d => `<option value="${U.esc(d)}" ${b.dataset === d ? 'selected' : ''}>${U.esc(d)}</option>`).join('')}
           </select>
         </div>
+        ${b.dataset ? `<div class="row" style="margin:-2px 0 10px"><button class="btn sm" id="d-open-flow">${BP.icon('git-branch', true)}Open ${U.esc(b.dataset)} in Data Flow</button></div>` : ''}
         ${b.dataset && n.type === 'kpi' ? `
           <div class="field"><label>Column</label><input class="inp mono" data-bk="column" value="${U.esc(b.column || '')}" placeholder="e.g. headcount" /></div>
           <div class="grid2">
@@ -654,6 +655,8 @@
     };
     const unb = box.querySelector('#d-unbind');
     if (unb) unb.onclick = () => { n.bind = null; BP.render.world(); BP.commit('Unbind'); P.renderInspector(); };
+    const openFlow = box.querySelector('#d-open-flow');
+    if (openFlow) openFlow.onclick = () => BP.app.openDataset(b.dataset);
     box.querySelectorAll('[data-bk]').forEach(el => el.onchange = () => {
       if (!n.bind) return;
       n.bind[el.dataset.bk] = el.type === 'number' ? Number(el.value) || 25 : el.value;

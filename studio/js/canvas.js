@@ -485,6 +485,10 @@
       if (e.button === 2) return;
       stage.focus({ preventScroll: true });
 
+      // Green binding badge: navigate to the matching Publish → Dataset card
+      // instead of selecting or dragging the layer underneath it.
+      if (e.target.closest('[data-bind-dataset]')) return;
+
       // 1. Pan (middle click, hand tool, or space held)
       if (e.button === 1 || BP.state.ui.tool === 'hand' || spaceDown) {
         vp.classList.add('panning');
@@ -691,6 +695,14 @@
         BP.reindex(); BP.render.world(); BP.commit('Move'); BP.emit('layers'); BP.emit('selection');
       };
       window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    });
+
+    vp.addEventListener('click', e => {
+      const badge = e.target.closest('[data-bind-dataset]');
+      if (!badge) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (BP.app && BP.app.openDataset) BP.app.openDataset(badge.dataset.bindDataset);
     });
 
     // Zoom controls

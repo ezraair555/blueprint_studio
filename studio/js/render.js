@@ -171,7 +171,9 @@
     const rot = n.rotation ? `transform:rotate(${n.rotation}deg);` : '';
     const op = (n.opacity != null && n.opacity !== 1) ? `opacity:${n.opacity};` : '';
     const sh = n.shadow ? 'box-shadow:0 8px 24px rgba(0,0,0,.18);' : '';
-    const bindDot = n.bind && n.bind.dataset ? `<div class="bind-dot" title="Bound to ${U.esc(n.bind.dataset)}">${BP.icon('link', true)}</div>` : '';
+    const bindDot = n.bind && n.bind.dataset
+      ? `<button type="button" class="bind-dot" data-bind-dataset="${U.esc(n.bind.dataset)}" title="Open ${U.esc(n.bind.dataset)} in Data Flow" aria-label="Open ${U.esc(n.bind.dataset)} in Data Flow">${BP.icon('link', true)}</button>`
+      : '';
 
     if (n.type === 'group') {
       const kids = (n.children || []).map(c => R.nodeHtml(c, theme, n.x, n.y)).join('');
@@ -255,7 +257,7 @@
       const title = n.text ? `<div style="${fontCss}margin-bottom:6px">${U.esc(T.params(n.text))}</div>` : '';
       const thead = `<thead><tr>${cols.map(c => `<th style="background:${hFill};color:${hCol};border:1px solid ${bCol};font-weight:600">${U.esc(c)}</th>`).join('')}</tr></thead>`;
       const tbody = `<tbody>${rows.map((r, ri) => `<tr style="background:${n.zebra && ri % 2 === 1 ? zFill : 'transparent'};color:${txtCol}">${cols.map((_, ci) => `<td style="border:1px solid ${bCol}">${U.esc(r[ci] != null ? r[ci] : '')}</td>`).join('')}</tr>`).join('')}</tbody>`;
-      return `<div class="node n-table" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh};padding:10px;display:flex;flex-direction:column;overflow:hidden">
+      return `<div class="node n-table" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh};padding:10px;display:flex;flex-direction:column;overflow:visible">
         ${title}
         <div style="flex:1;overflow:hidden"><table style="font-family:${T.cssFont(theme.fonts.body)};font-size:${fSize}px">${thead}${tbody}</table></div>
         ${bindDot}

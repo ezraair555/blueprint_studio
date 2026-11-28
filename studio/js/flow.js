@@ -498,11 +498,11 @@
 
   function boundLayersFor(datasetName) {
     const hits = [];
-    const walk = (list, pgName) => (list || []).forEach(x => {
-      if (x.bind && x.bind.dataset === datasetName) hits.push({ page: pgName, name: x.name || x.type, type: x.type });
-      if (x.children) walk(x.children, pgName);
+    const walk = (list, pg) => (list || []).forEach(x => {
+      if (x.bind && x.bind.dataset === datasetName) hits.push({ id: x.id, pageId: pg.id, page: pg.name, name: x.name || x.type, type: x.type });
+      if (x.children) walk(x.children, pg);
     });
-    (BP.state.doc.pages || []).forEach(pg => walk(pg.nodes, pg.name));
+    (BP.state.doc.pages || []).forEach(pg => walk(pg.nodes, pg));
     return hits;
   }
 
@@ -584,7 +584,7 @@
       const bound = boundLayersFor(n.name);
       return `<div class="hint" style="margin-bottom:8px">Publishes its upstream relation as dataset <b>${U.esc(n.name)}</b> so KPI, Table and Chart layers in the Design workspace can bind to it (Design → select layer → Data tab).</div>
         <div class="lbl" style="margin-bottom:4px">Currently bound layers (${bound.length})</div>
-        ${bound.map(b => `<div class="row" style="padding:3px 0"><span class="badge">${U.esc(b.type)}</span><span class="grow">${U.esc(b.name)}</span><span class="muted">${U.esc(b.page)}</span></div>`).join('') || '<div class="hint">No canvas layers bound yet.</div>'}`;
+        ${bound.map(b => `<button type="button" class="bind-layer-row" data-bind-layer="${U.esc(b.id)}" data-bind-page="${U.esc(b.pageId)}" title="Open ${U.esc(b.name)} in Design"><span class="badge">${U.esc(b.type)}</span><span class="grow">${U.esc(b.name)}</span><span class="muted">${U.esc(b.page)}</span><span class="muted">↗</span></button>`).join('') || '<div class="hint">No canvas layers bound yet.</div>'}`;
     }
     return '';
   }
@@ -636,6 +636,10 @@
     root.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => { c.rules.splice(Number(b.dataset.rd), 1); BP.commit('Delete rule'); F.renderNodes(); F.refreshCode(); onRerender(); });
     const edInline = root.querySelector('[data-edit-inline]');
     if (edInline) edInline.onclick = () => openInlineEditor(n);
+    root.querySelectorAll('[data-bind-layer]').forEach(b => b.onclick = () => {
+      BP.closeModal();
+      if (BP.app && BP.app.openLayer) BP.app.openLayer(b.dataset.bindPage, b.dataset.bindLayer);
+    });
   }
 
   function openNodeConfigModal(n) {
@@ -823,6 +827,31 @@
       const logHtml = (lastRun.log && lastRun.log.length) ? `<pre class="log" style="margin-top:8px">${U.esc(lastRun.log.join('\n'))}</pre>` : '';
       body.innerHTML = `<div style="padding:10px 14px">${dsHtml}${logHtml}</div>`;
     }
+  };
+
+  F.focusNode = function (id) {
+    const n = (pipe().nodes || []).find(x => x.id === id);
+    if (!n) return false;
+    BP.state.ui.flowSel = id;
+    selEdgeId = null;
+    F.renderNodes();
+    F.renderEdges();
+    F.renderInspector();
+    requestAnimationFrame(() => {
+      const vp = document.getElementById('flow-viewport');
+      if (!vp) return;
+      vp.scrollTo({
+        left: Math.max(0, n.x + 105 - vp.clientWidth / 2),
+        top: Math.max(0, n.y + 40 - vp.clientHeight / 2),
+        behavior: 'smooth'
+      });
+      const el = document.querySelector(`#flow-nodes [data-fn="${CSS.escape(id)}"]`);
+      if (el) {
+        el.classList.add('flash');
+        setTimeout(() => el.classList.remove('flash'), 900);
+      }
+    });
+    return true;
   };
 
   F.render = function () {
