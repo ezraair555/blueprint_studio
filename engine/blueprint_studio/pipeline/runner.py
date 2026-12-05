@@ -73,6 +73,68 @@ def preview_datasets(
     return out
 
 
+MAX_PROFILE_SAMPLE_ROWS = 5
+MAX_PROFILE_SCAN_ROWS = 100_000
+MAX_PROFILE_COLUMNS = 200
+
+
+def profile_datasets(
+    datasets: dict[str, Any],
+    *,
+    max_sample_rows: int = MAX_PROFILE_SAMPLE_ROWS,
+    max_scan_rows: int = MAX_PROFILE_SCAN_ROWS,
+    max_columns: int = MAX_PROFILE_COLUMNS,
+) -> dict[str, dict[str, Any]]:
+    """Profile published datasets with per-column stats and capped sample rows."""
+    sample_limit = max(0, min(MAX_PROFILE_SAMPLE_ROWS, int(max_sample_rows)))
+    scan_limit = max(1, min(MAX_PROFILE_SCAN_ROWS, int(max_scan_rows)))
+    col_limit = max(1, min(MAX_PROFILE_COLUMNS, int(max_columns)))
+
+    out: dict[str, dict[str, Any]] = {}
+    for name, df in (datasets or {}).items():
+        row_count = len(df)
+        all_cols = list(df.columns)
+        col_count = len(all_cols)
+        cols_to_profile = all_cols[:col_limit]
+        scan_df = df.head(scan_limit) if row_count > scan_limit else df
+        truncated_rows = row_count > scan_limit
+        truncated_cols = col_count > col_limit
+
+        col_profiles: list[dict[str, Any]] = []
+        for col in cols_to_profile:
+            series = scan_df[col]
+            null_count = int(series.isna().sum())
+            try:
+                distinct_count = int(series.nunique(dropna=True))
+            except TypeError:
+                distinct_count = int(series.dropna().astype(str).nunique())
+            col_profiles.append(
+                {
+                    "name": str(col),
+                    "dtype": str(series.dtype),
+                    "nullCount": null_count,
+                    "distinctCount": distinct_count,
+                }
+            )
+
+        sample_df = df[cols_to_profile].head(sample_limit) if cols_to_profile else df.head(0)
+        col_names = [str(c) for c in cols_to_profile]
+        sample_rows = [
+            {col_names[idx]: _json_scalar(val) for idx, val in enumerate(row)}
+            for row in sample_df.itertuples(index=False, name=None)
+        ]
+
+        out[str(name)] = {
+            "rowCount": row_count,
+            "columnCount": col_count,
+            "columns": col_profiles,
+            "sampleRows": sample_rows,
+            "truncated": truncated_rows or truncated_cols,
+            "profiledRows": len(scan_df),
+        }
+    return out
+
+
 def run_pipeline(
     blueprint: dict[str, Any],
     params: dict[str, Any] | None = None,

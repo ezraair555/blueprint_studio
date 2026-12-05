@@ -149,6 +149,27 @@ def _emit_node_function(
         lines.append(f"    log.append(f'[{name}] read JSON {{path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
+    elif kind == "extract" and op == "duckdb":
+        database = cfg.get("database", "data/warehouse.duckdb")
+        query = cfg.get("query", "")
+        table = cfg.get("table", "")
+        lines.append(f"    db_path = _resolve_input_path(_sub({_py_repr(database)}, params), base_dir)")
+        lines.append("    if not db_path.is_file():")
+        lines.append(f"        raise FileNotFoundError(f'DuckDB database not found: {{db_path}}')")
+        if str(query).strip():
+            lines.append(f"    query = _sub({_py_repr(query)}, params)")
+        elif str(table).strip():
+            lines.append(f"    query = 'SELECT * FROM ' + _sql_ident(_sub({_py_repr(table)}, params))")
+        else:
+            raise ValueError(f"DuckDB extract node {name!r} requires 'query' or 'table'")
+        lines.append("    source_con = duckdb.connect(str(db_path), read_only=True)")
+        lines.append("    try:")
+        lines.append("        df = source_con.execute(query).df()")
+        lines.append("    finally:")
+        lines.append("        source_con.close()")
+        lines.append(f"    log.append(f'[{name}] read DuckDB {{db_path}} ({{len(df)}} rows)')")
+        lines.append("    return df")
+
     elif kind == "extract" and op == "sql_db":
         conn = cfg.get("connection", "")
         query = cfg.get("query", "SELECT 1")
@@ -335,10 +356,10 @@ def _emit_node_function(
         lines.append("    try:")
         lines.append("        target_con.register('_incoming_df', df)")
         if mode == "append":
-            lines.append("        target_con.execute(f'CREATE TABLE IF NOT EXISTS \"{table}\" AS SELECT * FROM _incoming_df WHERE 1=0')")
-            lines.append("        target_con.execute(f'INSERT INTO \"{table}\" SELECT * FROM _incoming_df')")
+            lines.append("        target_con.execute(f'CREATE TABLE IF NOT EXISTS {_sql_ident(table)} AS SELECT * FROM _incoming_df WHERE 1=0')")
+            lines.append("        target_con.execute(f'INSERT INTO {_sql_ident(table)} SELECT * FROM _incoming_df')")
         else:
-            lines.append("        target_con.execute(f'CREATE OR REPLACE TABLE \"{table}\" AS SELECT * FROM _incoming_df')")
+            lines.append("        target_con.execute(f'CREATE OR REPLACE TABLE {_sql_ident(table)} AS SELECT * FROM _incoming_df')")
         lines.append("    finally:")
         lines.append("        target_con.close()")
         lines.append(f"    log.append(f'[{name}] wrote DuckDB {{db_path}}::{{table}} ({{len(df)}} rows, mode={mode})')")
@@ -395,7 +416,7 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         header_doc += f"\n\n{bp_desc}"
 
     parts: list[str] = [
-        f'"""{header_doc}"""',
+        _py_repr(header_doc),
         "",
         "from __future__ import annotations",
         "",
@@ -442,19 +463,33 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "    return \"'\" + str(value).replace(\"'\", \"''\") + \"'\"",
         "",
         "",
+        "def _contain_path(raw: str, base_dir: Path) -> Path:",
+        "    raw_str = '' if raw is None else str(raw).strip()",
+        "    if not raw_str or '\\x00' in raw_str:",
+        "        raise ValueError(f'Invalid path: {raw!r}')",
+        "    base_str = os.path.abspath(str(base_dir))",
+        "    cand_str = os.path.abspath(raw_str if os.path.isabs(raw_str) else os.path.join(base_str, raw_str))",
+        "    try:",
+        "        inside = os.path.commonpath([base_str, cand_str]) == base_str",
+        "    except ValueError:",
+        "        inside = False",
+        "    if not inside:",
+        "        raise ValueError(f'Path {raw!r} escapes base directory {base_str!r}')",
+        "    return Path(cand_str)",
+        "",
+        "",
+        "def _sql_ident(value: str) -> str:",
+        "    \"\"\"Quote a DuckDB identifier safely.\"\"\"",
+        "    return '\"' + str(value).replace('\"', '\"\"') + '\"'",
+        "",
+        "",
         "def _resolve_input_path(raw: str, base_dir: Path, allow_glob: bool = False) -> Path:",
-        "    p = Path(raw)",
-        "    if p.is_absolute():",
-        "        return p",
-        "    cand = base_dir / p",
-        "    if allow_glob or cand.exists():",
-        "        return cand",
-        "    return p",
+        "    _ = allow_glob",
+        "    return _contain_path(raw, base_dir)",
         "",
         "",
         "def _resolve_output_path(raw: str, base_dir: Path) -> Path:",
-        "    p = Path(raw)",
-        "    return p if p.is_absolute() else (base_dir / p)",
+        "    return _contain_path(raw, base_dir)",
         "",
         "",
         "def _resolve_connection(conn: str) -> str:",

@@ -90,14 +90,40 @@ def _bind_node(
     node: dict[str, Any],
     datasets: dict[str, Any],
     log: list[str],
+    metrics: list[dict[str, Any]] | None = None,
 ) -> None:
     if node.get("type") == "group":
         for child in node.get("children") or []:
-            _bind_node(child, datasets, log)
+            _bind_node(child, datasets, log, metrics)
         return
 
     bind = node.get("bind")
-    if not isinstance(bind, dict) or not bind.get("dataset"):
+    if not isinstance(bind, dict):
+        return
+
+    if bind.get("metric"):
+        metric = next(
+            (m for m in (metrics or []) if str(m.get("id") or "") == str(bind.get("metric"))),
+            None,
+        )
+        if metric is not None:
+            ds_name = str(metric.get("dataset") or bind.get("dataset") or "")
+            df = datasets.get(ds_name)
+            if df is None:
+                log.append(f"[bind] metric {metric.get('id')!r} dataset {ds_name!r} not found; keeping static data")
+                return
+            col = metric.get("column") or None
+            agg = str(metric.get("agg") or "first")
+            fmt = metric.get("format")
+            val = _aggregate_series(df, col, agg)
+            node["text"] = _format_value(val, fmt)
+            log.append(
+                f"[bind] metric {metric.get('id')!r} <- {ds_name}.{col or '*'} ({agg}) = {node['text']}"
+            )
+            return
+        log.append(f"[bind] metric {bind.get('metric')!r} not found; falling back to dataset binding")
+
+    if not bind.get("dataset"):
         return
 
     ds_name = str(bind["dataset"])
@@ -188,11 +214,12 @@ def apply_bindings(
     run_log = log if log is not None else []
     bp = copy.deepcopy(blueprint)
     if datasets:
+        metrics = bp.get("metrics") if isinstance(bp.get("metrics"), list) else []
         for page in bp.get("pages") or []:
             for node in page.get("nodes") or []:
                 if node.get("type") == "frame":
                     for child in node.get("children") or []:
-                        _bind_node(child, datasets, run_log)
+                        _bind_node(child, datasets, run_log, metrics)
                 else:
-                    _bind_node(node, datasets, run_log)
+                    _bind_node(node, datasets, run_log, metrics)
     return substitute_blueprint_texts(bp, overrides=param_overrides)

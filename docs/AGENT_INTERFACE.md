@@ -49,6 +49,38 @@ PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent build \
 | `theme_extract` | `agent theme-extract <files...> --name NAME --out DIR` | Extract `theme.json` + `THEME.md` |
 | `bundle` | `agent bundle <blueprint> --out DIR` | Generate a self-contained bundle directory or zip |
 | `save` | `agent save <blueprint> --out FILE` | Normalize and save; optionally copy into Studio projects |
+| `workflow_prepare` | `agent workflow-prepare <blueprint> --out DIR` | Prepare a portable workflow directory (`AGENT_RUNBOOK.md`, `ai_prompts.json`, `ai_answers.template.json`, `workflow.json`, `pipeline.py`, `build_all.py`, `verify_workflow.py`, `workflow_manifest.json`) |
+| `workflow_run` | `agent workflow-run <source> [--out DIR] [--ai-answers FILE]` | Run workflow end-to-end (optional AI answers -> pipeline -> binding -> render) and write `run_manifest.json` |
+| `ai_prompts` | `agent ai-prompts <blueprint>` | Collect all `aiText.enabled` prompts in deterministic document order |
+| `ai_apply` | `agent ai-apply <blueprint> --answers FILE [--out FILE]` | Apply AI answers to existing `aiText.enabled` nodes without mutating layout geometry or prompts |
+| `workflow_verify` | `agent workflow-verify <dir>` | Verify `workflow_manifest.json` and/or `output/run_manifest.json` SHA-256 digests |
+| `figma_import` | `agent figma-import <file>` | Import a local `.fig`, `.svg`, or Figma-exported `.json` |
+| `figma_url` | `agent figma-url <url> --token …` | Import a Figma file by URL/key; token is never stored |
+| `metrics_validate` | `agent metrics-validate <blueprint>` | Validate metric definitions and dataset columns |
+| `metrics_compute` | `agent metrics-compute <blueprint>` | Compute certified metrics with lineage |
+| `qa` | `agent qa <blueprint>` | Run structural, data, narrative, accessibility, and output QA |
+| `snapshot` | `agent snapshot <blueprint> --workspace DIR` | Save a versioned blueprint snapshot |
+| `versions` | `agent versions <slug> --workspace DIR` | List version history |
+| `review_status` | `agent review-status <blueprint> <status>` | Set draft/in_review/approved with history |
+| `scenario_capture` | `agent scenario-capture <blueprint> --workspace DIR --name NAME` | Capture parameters, dataset fingerprints, and metrics |
+| `scenario_compare` | `agent scenario-compare <slug> <left> <right> --workspace DIR` | Compare two scenarios |
+| `template_save` | `agent template-save <frame.json> --workspace DIR --name NAME` | Save a reusable frame template |
+| `template_list` | `agent template-list --workspace DIR` | List frame templates |
+| `template_load` | `agent template-load <id> --workspace DIR` | Load a frame template |
+
+### Workflow artifacts & Local Studio HTTP endpoints
+
+When running with the local Studio server (e.g. `powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1` on `http://127.0.0.1:8050/` or `python run_studio.py --port 8050`), the same workflow capabilities are exposed via authenticated HTTP endpoints (using the session cookie or `Authorization: Bearer <token>` from `workspace/.studio-token`):
+
+- `POST /api/workflow/prepare` — writes `workspace/workflows/<slug>/` with `AGENT_RUNBOOK.md`, `ai_prompts.json`, `ai_answers.template.json`, `workflow.json`, `pipeline.py`, `build_all.py`, `verify_workflow.py`, and `workflow_manifest.json`.
+- `POST /api/workflow/run` — runs the workflow into `workspace/workflows/<slug>/output/`, writes `run_manifest.json`, and returns download `url` paths under `/workflow-files/<slug>/...`.
+- `GET /workflow-files/<slug>/<path>` — authenticated file download strictly confined to `workspace/workflows/<slug>/`.
+- `POST /api/ai/prompts` and `POST /api/ai/apply` — export prompts and apply `ai_answers.json` without mutating layout.
+- `POST /api/validate` — returns the same validation schema as `agent.validate`.
+- `POST /api/pipeline/profile` — returns per-dataset row/column counts, dtypes, nulls, distincts, and sample rows.
+- `POST /api/theme/tokenize` — replaces exact theme palette hex colors on canvas nodes and chart series with `token:<key>`.
+
+See [`DOCUMENT_WORKFLOW.md`](DOCUMENT_WORKFLOW.md) for the complete designer/data/agent loop and [`LOCAL_WINDOWS.md`](LOCAL_WINDOWS.md) for the port `8050` Windows launcher.
 
 ### Build inputs
 

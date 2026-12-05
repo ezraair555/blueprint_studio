@@ -135,6 +135,7 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
     lines.extend(["## 4. Pages, Frames & Layers", ""])
     all_notes: list[tuple[str, str, str]] = []  # (location, author/name, text)
     ai_text_prompts: list[tuple[str, str, str, str, str, str, str]] = []
+    ai_text_boxes: list[tuple[str, str, str, str, str, str]] = []
 
     for page in pages:
         lines.append(f"### Page: {page.get('name', 'Page')} (`{page.get('id', '')}`)")
@@ -176,8 +177,8 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
                     render_nodes.append(ch)
 
             if render_nodes:
-                lines.append("| ID | Type | Name | Geometry (x,y,w×h) | Content / Style | Binding | Intent |")
-                lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+                lines.append("| ID | Type | Name | Geometry (x,y,w×h) | Content / Style | Binding | Intent | AI text | AI directions |")
+                lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
                 for nd in render_nodes:
                     geom = f"{int(nd.get('x', 0))},{int(nd.get('y', 0))},{int(nd.get('w', 0))}×{int(nd.get('h', 0))}"
                     txt = str(nd.get("text") or nd.get("sub") or "")
@@ -185,12 +186,35 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
                         txt = txt[:45] + "..."
                     style_info = _summarize_style(nd, theme)
                     content_col = f"{_md_escape(txt)} ({style_info})" if txt else style_info
+                    ai = nd.get("aiText") if isinstance(nd.get("aiText"), dict) else {}
+                    ai_enabled = bool(ai.get("enabled"))
+                    if ai_enabled:
+                        direction_parts = [
+                            f"Prompt: {ai.get('prompt') or '—'}",
+                            f"Context: {ai.get('context') or '—'}",
+                            f"Target: {ai.get('target') or '—'}",
+                            f"Criteria: {ai.get('criteria') or '—'}",
+                        ]
+                        ai_direction = " · ".join(direction_parts)
+                    else:
+                        ai_direction = "Static text; no AI generation"
                     lines.append(
                         f"| `{nd.get('id')}` | `{nd.get('type')}` | {_md_escape(nd.get('name', ''))} | `{geom}` | "
-                        f"{content_col} | {_summarize_bind(nd.get('bind'))} | {_md_escape(nd.get('intent', '')) or '—'} |"
+                        f"{content_col} | {_summarize_bind(nd.get('bind'))} | {_md_escape(nd.get('intent', '')) or '—'} | "
+                        f"{'YES' if ai_enabled else 'no'} | {_md_escape(ai_direction)} |"
                     )
-                    ai = nd.get("aiText")
-                    if isinstance(ai, dict) and ai.get("enabled") and any(
+                    if nd.get("type") in {"text", "rect", "ellipse", "note"}:
+                        ai_text_boxes.append(
+                            (
+                                f"{page.get('name')} / {frame.get('name')}",
+                                str(nd.get("name") or nd.get("type") or ""),
+                                str(nd.get("id") or ""),
+                                "YES" if ai_enabled else "no",
+                                ai_direction,
+                                str(nd.get("text") or ""),
+                            )
+                        )
+                    if ai_enabled and any(
                         str(ai.get(k) or "").strip() for k in ("prompt", "context", "target", "criteria")
                     ):
                         ai_text_prompts.append(
@@ -224,6 +248,25 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
                 f"| {_md_escape(location)} | `{_md_escape(layer_id)}` | {_md_escape(name)} | "
                 f"{_md_escape(prompt) or '—'} | {_md_escape(context) or '—'} | "
                 f"{_md_escape(target) or '—'} | {_md_escape(criteria) or '—'} |"
+            )
+        lines.append("")
+
+    if ai_text_boxes:
+        lines.extend(
+            [
+                "### AI Text Box Instructions",
+                "",
+                "Every text-capable box is listed below. `YES` means an AI writer must replace the "
+                "fallback text using the directions in that row; `no` means the text is static.",
+                "",
+                "| Location | Text box | Node ID | AI generate? | Directions for the AI writer | Fallback text |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for location, name, node_id, generate, directions, fallback in ai_text_boxes:
+            lines.append(
+                f"| {_md_escape(location)} | {_md_escape(name)} | `{_md_escape(node_id)}` | "
+                f"{generate} | {_md_escape(directions)} | {_md_escape(fallback) or '—'} |"
             )
         lines.append("")
 

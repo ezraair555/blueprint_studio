@@ -549,14 +549,18 @@ def normalize_blueprint(doc: dict[str, Any]) -> dict[str, Any]:
 
     meta = bp.get("meta") if isinstance(bp.get("meta"), dict) else {}
     name = str(meta.get("name") or "Untitled Blueprint")
-    bp["meta"] = {
-        "name": name,
-        "slug": slugify(str(meta.get("slug") or name)),
-        "version": str(meta.get("version") or "1.0.0"),
-        "author": str(meta.get("author") or ""),
-        "description": str(meta.get("description") or ""),
-        "updated": str(meta.get("updated") or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
-    }
+    norm_meta = copy.deepcopy(meta)
+    norm_meta.update(
+        {
+            "name": name,
+            "slug": slugify(str(meta.get("slug") or name)),
+            "version": str(meta.get("version") or "1.0.0"),
+            "author": str(meta.get("author") or ""),
+            "description": str(meta.get("description") or ""),
+            "updated": str(meta.get("updated") or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        }
+    )
+    bp["meta"] = norm_meta
 
     brief = bp.get("brief") if isinstance(bp.get("brief"), dict) else {}
     bp["brief"] = {
@@ -614,6 +618,9 @@ def normalize_blueprint(doc: dict[str, Any]) -> dict[str, Any]:
         "nodes": list(pipe.get("nodes") or []),
         "edges": list(pipe.get("edges") or []),
     }
+
+    metrics_raw = bp.get("metrics") if isinstance(bp.get("metrics"), list) else []
+    bp["metrics"] = [dict(m) for m in metrics_raw if isinstance(m, dict)]
 
     outputs_raw = bp.get("outputs") if isinstance(bp.get("outputs"), dict) else {}
     outputs: dict[str, dict[str, Any]] = {}

@@ -54,6 +54,36 @@ def _argb(hex_color: str) -> str:
     return hex_color.lstrip("#").upper()
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def _is_formula_like(value: Any) -> bool:
+    """Return True if ``value`` is a string that spreadsheets may evaluate as a formula."""
+    if not isinstance(value, str) or not value:
+        return False
+    stripped = value.lstrip(" \t\r\n")
+    return bool(stripped) and (value[0] in _FORMULA_PREFIXES or stripped[0] in _FORMULA_PREFIXES)
+
+
+def _set_cell_value(cell: Any, value: Any) -> None:
+    """Assign ``value`` to an openpyxl cell, forcing string type for formula-like strings."""
+    cell.value = value
+    if _is_formula_like(value):
+        cell.data_type = "s"
+        cell.quotePrefix = True
+
+
+def _append_safe_row(ws: Any, values: list[Any]) -> None:
+    """Append a row to ``ws``, forcing string type for any formula-like string cells."""
+    ws.append(values)
+    row_idx = ws.max_row
+    for col_idx, val in enumerate(values, start=1):
+        if _is_formula_like(val):
+            cell = ws.cell(row=row_idx, column=col_idx)
+            cell.data_type = "s"
+            cell.quotePrefix = True
+
+
 def _autofit_sheet(ws: Any, min_w: int = 10, max_w: int = 44) -> None:
     from openpyxl.utils import get_column_letter
 
@@ -136,15 +166,15 @@ def _add_chart_sheet(wb: Any, node: dict[str, Any], theme: dict[str, Any], used_
 
     head_font = resolve_font("token:heading", theme)
     primary = resolve_color("token:primary", theme, fallback="#1F3A93") or "#1F3A93"
-    ws["A1"] = title
+    _set_cell_value(ws["A1"], title)
     ws["A1"].font = Font(name=head_font, size=14, bold=True, color=_argb(primary))
 
     headers = ["Category"] + [str(s.get("name") or f"Series {i + 1}") for i, s in enumerate(series)]
     ws.append([])
-    ws.append(headers)  # row 3
+    _append_safe_row(ws, headers)  # row 3
     for ci, cname in enumerate(cats):
         row = [cname] + [float((s.get("values") or [])[ci] or 0) if ci < len(s.get("values") or []) else 0.0 for s in series]
-        ws.append(row)
+        _append_safe_row(ws, row)
 
     _style_table_range(ws, header_row=3, n_rows=len(cats), n_cols=len(headers), theme=theme)
     _autofit_sheet(ws)
@@ -254,22 +284,23 @@ def render_xlsx(
                 charts.append((fname, node))
 
     # Populate Summary sheet
-    ws_summary["A1"] = str(meta.get("name") or "Blueprint Summary")
+    _set_cell_value(ws_summary["A1"], str(meta.get("name") or "Blueprint Summary"))
     ws_summary["A1"].font = Font(name=head_font, size=16, bold=True, color=_argb(primary))
-    ws_summary["A2"] = str(meta.get("description") or f"Version {meta.get('version', '1.0.0')}")
+    _set_cell_value(ws_summary["A2"], str(meta.get("description") or f"Version {meta.get('version', '1.0.0')}"))
     ws_summary["A2"].font = Font(name=body_font, size=10, italic=True, color=_argb(muted))
 
     ws_summary.append([])
-    ws_summary.append(["Metric", "Value", "Delta", "Trend", "Frame"])  # row 4
+    _append_safe_row(ws_summary, ["Metric", "Value", "Delta", "Trend", "Frame"])  # row 4
     for fname, kpi in kpis:
-        ws_summary.append(
+        _append_safe_row(
+            ws_summary,
             [
                 str(kpi.get("sub") or kpi.get("name") or "KPI"),
                 str(kpi.get("text") or ""),
                 str(kpi.get("delta") or ""),
                 str(kpi.get("trend") or "flat"),
                 fname,
-            ]
+            ],
         )
 
     _style_table_range(ws_summary, header_row=4, n_rows=len(kpis), n_cols=5, theme=theme)
@@ -291,12 +322,12 @@ def render_xlsx(
             continue
         sname = _safe_sheet_name(title, used_names, fallback="Table")
         ws = wb.create_sheet(title=sname)
-        ws["A1"] = title
+        _set_cell_value(ws["A1"], title)
         ws["A1"].font = Font(name=head_font, size=14, bold=True, color=_argb(primary))
         ws.append([])
-        ws.append(cols)  # row 3
+        _append_safe_row(ws, cols)  # row 3
         for row in rows:
-            ws.append([row[ci] if ci < len(row) else "" for ci in range(len(cols))])
+            _append_safe_row(ws, [row[ci] if ci < len(row) else "" for ci in range(len(cols))])
         _style_table_range(
             ws,
             header_row=3,
@@ -318,11 +349,11 @@ def render_xlsx(
         for ds_name, df in datasets.items():
             sname = _safe_sheet_name(f"Dataset_{ds_name}", used_names, fallback="Dataset")
             ws = wb.create_sheet(title=sname)
-            ws["A1"] = f"Dataset: {ds_name}"
+            _set_cell_value(ws["A1"], f"Dataset: {ds_name}")
             ws["A1"].font = Font(name=head_font, size=13, bold=True, color=_argb(primary))
             ws.append([])
             cols = [str(c) for c in list(df.columns)]
-            ws.append(cols)  # row 3
+            _append_safe_row(ws, cols)  # row 3
             for row in df.itertuples(index=False, name=None):
                 clean = []
                 for v in row:
@@ -332,7 +363,7 @@ def render_xlsx(
                         except Exception:
                             pass
                     clean.append("" if v is None else v)
-                ws.append(clean)
+                _append_safe_row(ws, clean)
             _style_table_range(ws, header_row=3, n_rows=len(df), n_cols=len(cols), theme=theme)
             _autofit_sheet(ws)
 

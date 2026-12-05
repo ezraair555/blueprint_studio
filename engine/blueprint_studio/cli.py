@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -104,15 +105,16 @@ def _cmd_theme_md(args: argparse.Namespace) -> int:
 
 
 def _cmd_generate(args: argparse.Namespace) -> int:
-    bp = load_blueprint(args.blueprint)
+    bp_path = Path(os.path.abspath(os.path.expanduser(args.blueprint)))
+    bp = load_blueprint(bp_path)
     out_dir = Path(args.out).resolve()
     if args.zip:
         out_dir.mkdir(parents=True, exist_ok=True)
         zpath = out_dir / f"{bp['meta']['slug']}.zip"
-        zpath.write_bytes(build_bundle_zip(bp))
+        zpath.write_bytes(build_bundle_zip(bp, base_dir=bp_path.parent))
         print(f"Generated bundle zip -> {zpath}")
     else:
-        bundle_root = build_bundle_dir(bp, out_dir)
+        bundle_root = build_bundle_dir(bp, out_dir, base_dir=bp_path.parent)
         print(f"Generated bundle directory -> {bundle_root}")
     return 0
 

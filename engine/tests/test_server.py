@@ -15,17 +15,27 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_BP = REPO_ROOT / "examples" / "workforce.blueprint.json"
 
 
-def _req(base_url: str, path: str, payload: dict | None = None) -> tuple[int, bytes, dict[str, str]]:
+def _req(
+    base_url: str,
+    path: str,
+    payload: dict | None = None,
+    *,
+    token: str | None = None,
+) -> tuple[int, bytes, dict[str, str]]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     url = base_url + path
+    headers: dict[str, str] = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if payload is None:
-        req = urllib.request.Request(url, method="GET")
+        req = urllib.request.Request(url, headers=headers, method="GET")
     else:
         data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
         req = urllib.request.Request(
             url,
             data=data,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
     with opener.open(req, timeout=30) as resp:
@@ -36,14 +46,16 @@ def test_server_endpoints_smoke(tmp_path: Path):
     srv = create_server(host="127.0.0.1", port=0, workspace_dir=tmp_path / "workspace")
     port = srv.server_address[1]
     base_url = f"http://127.0.0.1:{port}"
+    token = srv.auth_token
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
 
     try:
         # 1. /api/health
-        st, raw, headers = _req(base_url, "/api/health")
+        st, raw, headers = _req(base_url, "/api/health", token=token)
         assert st == 200
-        assert headers.get("Access-Control-Allow-Origin") == "*"
+        assert headers.get("Access-Control-Allow-Origin") is None
+        assert headers.get("Vary") == "Origin"
         health = json.loads(raw)
         assert health["ok"] is True
         assert health["capabilities"]["pdf"] is True
@@ -52,13 +64,13 @@ def test_server_endpoints_smoke(tmp_path: Path):
         bp = load_blueprint(EXAMPLE_BP)
 
         # 2. /api/generate
-        st, raw, _ = _req(base_url, "/api/generate", {"blueprint": bp})
+        st, raw, _ = _req(base_url, "/api/generate", {"blueprint": bp}, token=token)
         assert st == 200
         gen = json.loads(raw)
         assert set(gen["files"].keys()) == {"BLUEPRINT.md", "THEME.md", "pipeline.py", "build_all.py", "README.md"}
 
         # 3. /api/pipeline/run
-        st, raw, _ = _req(base_url, "/api/pipeline/run", {"blueprint": bp, "previewRows": 10})
+        st, raw, _ = _req(base_url, "/api/pipeline/run", {"blueprint": bp, "previewRows": 10}, token=token)
         assert st == 200
         pr = json.loads(raw)
         assert "division_scorecard" in pr["datasets"]
@@ -69,6 +81,7 @@ def test_server_endpoints_smoke(tmp_path: Path):
             base_url,
             "/api/pipeline/preview",
             {"blueprint": bp, "nodeId": "p1", "previewRows": 3},
+            token=token,
         )
         assert st == 200
         pv = json.loads(raw)
@@ -82,12 +95,13 @@ def test_server_endpoints_smoke(tmp_path: Path):
             base_url,
             "/api/render",
             {"blueprint": bp, "formats": ["pdf", "html", "markdown"], "runPipeline": True, "params": {}},
+            token=token,
         )
         assert st == 200
         rr = json.loads(raw)
         assert len(rr["outputs"]) == 3
         pdf_out = next(o for o in rr["outputs"] if o["format"] == "pdf")
-        st_f, pdf_bytes, _ = _req(base_url, pdf_out["url"])
+        st_f, pdf_bytes, _ = _req(base_url, pdf_out["url"], token=token)
         assert st_f == 200
         assert pdf_bytes.startswith(b"%PDF-1.4")
 
@@ -100,29 +114,30 @@ def test_server_endpoints_smoke(tmp_path: Path):
                 "name": "API Brand",
                 "files": [{"name": "brand.css", "data": base64.b64encode(sample_css).decode("ascii")}],
             },
+            token=token,
         )
         assert st == 200
         ext = json.loads(raw)
         assert ext["theme"]["colors"]["primary"] == "#004488"
         assert "## Machine-Readable Tokens" in ext["markdown"]
 
-        st, raw, _ = _req(base_url, "/api/themes", {"theme": ext["theme"]})
+        st, raw, _ = _req(base_url, "/api/themes", {"theme": ext["theme"]}, token=token)
         assert st == 200
-        st, raw, _ = _req(base_url, "/api/themes")
+        st, raw, _ = _req(base_url, "/api/themes", token=token)
         assert any(t["id"] == "api_brand" for t in json.loads(raw)["themes"])
-        st, raw, _ = _req(base_url, "/api/themes/api_brand")
+        st, raw, _ = _req(base_url, "/api/themes/api_brand", token=token)
         assert json.loads(raw)["theme"]["name"] == "API Brand"
 
         # 6. /api/projects save, list, get
-        st, raw, _ = _req(base_url, "/api/projects", {"blueprint": bp})
+        st, raw, _ = _req(base_url, "/api/projects", {"blueprint": bp}, token=token)
         assert st == 200
-        st, raw, _ = _req(base_url, "/api/projects")
+        st, raw, _ = _req(base_url, "/api/projects", token=token)
         assert any(p["slug"] == "workforce_brief" for p in json.loads(raw)["projects"])
-        st, raw, _ = _req(base_url, "/api/projects/workforce_brief")
+        st, raw, _ = _req(base_url, "/api/projects/workforce_brief", token=token)
         assert json.loads(raw)["blueprint"]["meta"]["name"] == "Workforce Executive Brief"
 
         # 7. /api/bundle
-        st, zraw, headers = _req(base_url, "/api/bundle", {"blueprint": bp})
+        st, zraw, headers = _req(base_url, "/api/bundle", {"blueprint": bp}, token=token)
         assert st == 200
         assert zraw[:2] == b"PK"
     finally:

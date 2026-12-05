@@ -138,12 +138,22 @@ def _to_data_url(raw: bytes, ext: str = "") -> str:
 # =====================================================================
 
 
-def _import_pptx(filename: str, data: bytes, report: list[str]) -> list[dict[str, Any]]:
+def _import_pptx(
+    filename: str,
+    data: bytes,
+    report: list[str],
+    stats: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     from pptx import Presentation
     from pptx.enum.chart import XL_CHART_TYPE
     from pptx.enum.dml import MSO_FILL
     from pptx.enum.shapes import MSO_SHAPE_TYPE
     from pptx.enum.text import PP_ALIGN
+
+    _stats = stats if stats is not None else {}
+
+    def _bump_approx(count: int = 1) -> None:
+        _stats["approximated"] = _stats.get("approximated", 0) + count
 
     raw = data
     if filename.lower().endswith(".potx"):
@@ -212,7 +222,7 @@ def _import_pptx(filename: str, data: bytes, report: list[str]) -> list[dict[str
             notes=notes_text,
         )
 
-        def _walk_shapes(shapes: Any, ox: float = 0.0, oy: float = 0.0) -> None:
+        def _walk_shapes(shapes: Any, ox: float = 0.0, oy: float = 0.0, slide_num: int = idx) -> None:
             nonlocal total_nodes
             for shp in shapes:
                 try:
@@ -225,7 +235,7 @@ def _import_pptx(filename: str, data: bytes, report: list[str]) -> list[dict[str
 
                 if shp.shape_type == MSO_SHAPE_TYPE.GROUP:
                     try:
-                        _walk_shapes(shp.shapes, ox=ox, oy=oy)
+                        _walk_shapes(shp.shapes, ox=ox, oy=oy, slide_num=slide_num)
                     except Exception:
                         pass
                     continue
@@ -275,15 +285,19 @@ def _import_pptx(filename: str, data: bytes, report: list[str]) -> list[dict[str
                         pass
                     cats: list[str] = []
                     series_list: list[dict[str, Any]] = []
+                    chart_label = shp.name or title or "Chart"
                     try:
                         plot = ch.plots[0]
                         cats = [str(c.label) for c in plot.categories]
                         for s in plot.series:
                             vals = [float(v) if v is not None else 0.0 for v in s.values]
                             series_list.append({"name": str(s.name or "Series"), "values": vals, "color": None})
-                    except Exception:
-                        cats = ["A", "B", "C"]
-                        series_list = [{"name": "Series 1", "values": [10, 20, 30], "color": None}]
+                    except Exception as exc:
+                        cats = []
+                        series_list = []
+                        report.append(
+                            f"Warning: Slide {slide_num} chart '{chart_label}' data could not be extracted ({exc}); left empty."
+                        )
                     frame["children"].append(
                         _base_node(
                             "chart",
@@ -441,12 +455,22 @@ def _import_pptx(filename: str, data: bytes, report: list[str]) -> list[dict[str
 # =====================================================================
 
 
-def _import_docx(filename: str, data: bytes, report: list[str]) -> list[dict[str, Any]]:
+def _import_docx(
+    filename: str,
+    data: bytes,
+    report: list[str],
+    stats: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     from docx import Document
     from docx.oxml.table import CT_Tbl
     from docx.oxml.text.paragraph import CT_P
     from docx.table import Table
     from docx.text.paragraph import Paragraph
+
+    _stats = stats if stats is not None else {}
+
+    def _bump_approx(count: int = 1) -> None:
+        _stats["approximated"] = _stats.get("approximated", 0) + count
 
     raw = data
     if filename.lower().endswith(".dotx"):
@@ -581,6 +605,8 @@ def _import_docx(filename: str, data: bytes, report: list[str]) -> list[dict[str
             if not rows_data:
                 continue
             cols = rows_data[0]
+            if len(rows_data) > 31:
+                _bump_approx()
             body = rows_data[1:31]
             th = max(110, min(420, 42 + len(body) * 26))
             _ensure_space(th + 14)
@@ -605,6 +631,10 @@ def _import_docx(filename: str, data: bytes, report: list[str]) -> list[dict[str
             total_nodes += 1
 
     report.append(f"Imported Word document: {len(frames)} page(s), {total_nodes} editable element(s).")
+    report.append(
+        "Warning (DOCX fidelity): Flow paragraphs and tables are approximated into fixed page frames; "
+        "headers/footers, multi-column layouts, footnotes, floating shapes, and exact Word pagination are not preserved."
+    )
     return [{"id": _uid("pg"), "name": Path(filename).stem, "nodes": frames}]
 
 
@@ -613,8 +643,18 @@ def _import_docx(filename: str, data: bytes, report: list[str]) -> list[dict[str
 # =====================================================================
 
 
-def _import_xlsx(filename: str, data: bytes, report: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _import_xlsx(
+    filename: str,
+    data: bytes,
+    report: list[str],
+    stats: dict[str, int] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     import openpyxl
+
+    _stats = stats if stats is not None else {}
+
+    def _bump_approx(count: int = 1) -> None:
+        _stats["approximated"] = _stats.get("approximated", 0) + count
 
     raw = data
     if filename.lower().endswith(".xltx"):
@@ -645,6 +685,8 @@ def _import_xlsx(filename: str, data: bytes, report: list[str]) -> tuple[list[di
         )
 
         # Read non-empty rows (bounded to 40 rows x 16 cols for responsive canvas editing)
+        if (ws.max_row or 0) > 31 or (ws.max_column or 0) > 16:
+            _bump_approx()
         raw_rows: list[list[Any]] = []
         for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row or 1, 50), max_col=min(ws.max_column or 1, 16), values_only=True):
             if any(v is not None and str(v).strip() != "" for v in row):
@@ -726,9 +768,17 @@ def _import_xlsx(filename: str, data: bytes, report: list[str]) -> tuple[list[di
     }
 
 
-def _import_csv(filename: str, data: bytes, report: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _import_csv(
+    filename: str,
+    data: bytes,
+    report: list[str],
+    stats: dict[str, int] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    _stats = stats if stats is not None else {}
     text = data.decode("utf-8", errors="replace")
     reader = list(csv.reader(io.StringIO(text)))
+    if len(reader) > 31 or (reader and len(reader[0]) > 16):
+        _stats["approximated"] = _stats.get("approximated", 0) + 1
     cols = reader[0][:16] if reader else ["Col 1"]
     body = [r[: len(cols)] for r in reader[1:31]]
     stem = Path(filename).stem
@@ -771,8 +821,18 @@ def _import_csv(filename: str, data: bytes, report: list[str]) -> tuple[list[dic
 # =====================================================================
 
 
-def _import_html(filename: str, data: bytes, report: list[str]) -> list[dict[str, Any]]:
+def _import_html(
+    filename: str,
+    data: bytes,
+    report: list[str],
+    stats: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     from bs4 import BeautifulSoup
+
+    _stats = stats if stats is not None else {}
+
+    def _bump_approx(count: int = 1) -> None:
+        _stats["approximated"] = _stats.get("approximated", 0) + count
 
     soup = BeautifulSoup(data.decode("utf-8", errors="replace"), "html.parser")
     for tag in soup(["script", "style", "noscript"]):
@@ -800,6 +860,8 @@ def _import_html(filename: str, data: bytes, report: list[str]) -> list[dict[str
             if src.startswith("data:image/"):
                 children.append(_base_node("image", name=el.get("alt") or "Image", x=pad, y=round(cur_y), w=420, h=220, src=src, fit="contain"))
                 cur_y += 236
+            else:
+                _bump_approx()
         elif tag == "table":
             if id(el) in seen_tables:
                 continue
@@ -812,6 +874,8 @@ def _import_html(filename: str, data: bytes, report: list[str]) -> list[dict[str
             if not rows_raw:
                 continue
             cols = rows_raw[0]
+            if len(rows_raw) > 31:
+                _bump_approx()
             body_rows = rows_raw[1:31]
             th = max(120, min(420, 48 + len(body_rows) * 26))
             children.append(
@@ -946,7 +1010,13 @@ def _parse_pdf_stream_texts(stream: bytes, page_h_pt: float) -> list[dict[str, A
     return items
 
 
-def _import_pdf(filename: str, data: bytes, report: list[str]) -> list[dict[str, Any]]:
+def _import_pdf(
+    filename: str,
+    data: bytes,
+    report: list[str],
+    stats: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    _stats = stats if stats is not None else {}
     # Parse PDF objects to map Pages -> MediaBox & Contents streams
     obj_map: dict[int, bytes] = {}
     for m in re.finditer(rb"(\d+)\s+\d+\s+obj\b(.*?)\bendobj", data, flags=re.S):
@@ -1025,15 +1095,55 @@ def _import_pdf(filename: str, data: bytes, report: list[str]) -> list[dict[str,
 
     if not frames:
         frames.append(_make_frame(name="PDF Page 1", x=0, y=0, w=816, h=1056, role="page", preset="letter"))
+        _stats["approximated"] = _stats.get("approximated", 0) + 1
         report.append("PDF had no extractable page text streams (may be scanned images); created a blank page frame.")
     else:
         report.append(f"Imported PDF: {len(frames)} page(s), {total_nodes} positioned text layer(s).")
+    report.append(
+        "Warning (PDF fidelity): Pure-Python content-stream import extracts positioned text runs from "
+        "uncompressed/FlateDecode BT..ET streams only; vector graphics, embedded images, tables, form fields, "
+        "CID/ToUnicode fonts, and scanned pages are not preserved."
+    )
     return [{"id": _uid("pg"), "name": Path(filename).stem, "nodes": frames}]
 
 
 # =====================================================================
 # Public Entry Point
 # =====================================================================
+
+
+def _count_imported_elements(bp: dict[str, Any]) -> dict[str, int]:
+    counts = {
+        "pages": len(bp.get("pages") or []),
+        "frames": 0,
+        "text": 0,
+        "tables": 0,
+        "charts": 0,
+        "images": 0,
+    }
+
+    def _walk(nodes: list[dict[str, Any]]) -> None:
+        for node in nodes or []:
+            if not isinstance(node, dict):
+                continue
+            ntype = str(node.get("type") or "")
+            if ntype == "frame":
+                counts["frames"] += 1
+            elif ntype == "text":
+                counts["text"] += 1
+            elif ntype == "table":
+                counts["tables"] += 1
+            elif ntype == "chart":
+                counts["charts"] += 1
+            elif ntype == "image":
+                counts["images"] += 1
+            if isinstance(node.get("children"), list):
+                _walk(node["children"])
+
+    for page in bp.get("pages") or []:
+        if isinstance(page, dict):
+            _walk(page.get("nodes") or [])
+    return counts
 
 
 def import_document(
@@ -1046,20 +1156,21 @@ def import_document(
     ext = Path(filename).suffix.lower()
     stem = Path(filename).stem or "Imported Document"
     report: list[str] = []
+    stats: dict[str, int] = {"approximated": 0}
     pipeline: dict[str, Any] = {"engine": "duckdb", "nodes": [], "edges": []}
 
     if ext in (".pptx", ".potx"):
-        pages = _import_pptx(filename, data, report)
+        pages = _import_pptx(filename, data, report, stats)
     elif ext in (".docx", ".dotx"):
-        pages = _import_docx(filename, data, report)
+        pages = _import_docx(filename, data, report, stats)
     elif ext in (".xlsx", ".xltx"):
-        pages, pipeline = _import_xlsx(filename, data, report)
+        pages, pipeline = _import_xlsx(filename, data, report, stats)
     elif ext == ".csv":
-        pages, pipeline = _import_csv(filename, data, report)
+        pages, pipeline = _import_csv(filename, data, report, stats)
     elif ext in (".html", ".htm"):
-        pages = _import_html(filename, data, report)
+        pages = _import_html(filename, data, report, stats)
     elif ext == ".pdf":
-        pages = _import_pdf(filename, data, report)
+        pages = _import_pdf(filename, data, report, stats)
     else:
         raise ValueError(f"Unsupported file type {ext!r}. Supported: .pptx, .potx, .docx, .dotx, .xlsx, .xltx, .csv, .html, .pdf")
 
@@ -1087,5 +1198,12 @@ def import_document(
             "pages": pages,
             "pipeline": pipeline,
         }
+    )
+    c = _count_imported_elements(bp)
+    approx = stats.get("approximated", 0)
+    report.append(
+        f"Summary: {c['pages']} page(s), {c['frames']} frame(s), {c['text']} text node(s), "
+        f"{c['tables']} table(s), {c['charts']} chart(s), {c['images']} image(s), "
+        f"{approx} unsupported/approximated item(s)."
     )
     return bp, report

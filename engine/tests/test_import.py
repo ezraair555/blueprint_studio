@@ -148,7 +148,10 @@ def test_import_api_endpoint(tmp_path: Path) -> None:
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/import",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {srv.auth_token}",
+            },
             method="POST",
         )
         with opener.open(req) as resp:
