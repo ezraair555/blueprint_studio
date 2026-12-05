@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package Blueprint Studio into a clean, Linux-ready archive for Ubuntu (Beelink)."""
+"""Package Blueprint Studio into a clean, Linux-ready archive for Ubuntu/Linux."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def export_ubuntu_zip(out_path: Path, include_workspace: bool = False, skip_bat:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build Ubuntu/Beelink archive (.tar.gz or .zip) of Blueprint Studio.")
+    parser = argparse.ArgumentParser(description="Build Ubuntu/Linux archive (.tar.gz or .zip) of Blueprint Studio.")
     parser.add_argument(
         "--out",
         type=Path,
