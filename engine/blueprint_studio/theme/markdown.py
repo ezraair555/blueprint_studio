@@ -171,7 +171,10 @@ def render_theme_markdown(theme: dict[str, Any]) -> str:
         lines.append("| Source File | Kind |")
         lines.append("| :--- | :--- |")
         for s in sources:
-            lines.append(f"| `{s.get('file', '')}` | `{s.get('kind', '')}` |")
+            if isinstance(s, dict):
+                lines.append(f"| `{s.get('file', '')}` | `{s.get('kind', '')}` |")
+            else:
+                lines.append(f"| `{s}` | `file` |")
     else:
         lines.append("_Manually authored or default theme (no extracted sample files)._")
 

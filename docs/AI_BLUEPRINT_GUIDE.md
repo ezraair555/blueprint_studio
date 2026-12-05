@@ -118,6 +118,12 @@ The layer's current text remains the static fallback. When enabled, the prompt b
 exported into `BLUEPRINT.md` and `spec.md` so a downstream AI agent has explicit
 instructions instead of guessing what belongs in that box.
 
+`BLUEPRINT.md` and `spec.md` include an **AI Text Box Instructions** table that
+lists every text-capable box, its node ID, whether AI generation is required
+(`YES` / `no`), the full prompt/context/target/criteria directions, and the
+fallback text. The layer table also has an `AI text` column so reviewers can see
+at a glance which boxes an agent must fill.
+
 ![AI Text Generation fields in the Data inspector](screenshots/ai-text-brief.png)
 
 For generated reports, keep the prompts in a project-level `ai_prompts.json` and merge

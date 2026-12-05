@@ -33,6 +33,7 @@ from typing import Any, Iterable, Sequence
 from . import SCHEMA_ID, __version__
 from .bind import apply_bindings
 from .bundle import build_bundle_dir, build_bundle_zip
+from .figma import figma_api_import, import_figma_file
 from .governance import GovernanceError, build_checklist, build_tasks, load_constitution
 from .model import (
     ALL_FORMATS,
@@ -44,11 +45,30 @@ from .model import (
     normalize_blueprint,
     save_json,
 )
+from .library import capture_scenario, compare_scenarios, list_scenarios, list_templates, load_template, save_template
+from .metrics import compute_metrics, normalize_metrics, validate_metrics
 from .pipeline.runner import preview_datasets
 from .pipeline.runner import run_pipeline as execute_pipeline
+from .qa import run_document_qa
 from .render import render_format
+from .review import list_versions, restore_version, set_review_status, snapshot_blueprint
 from .theme.extract import extract_theme_from_paths
 from .theme.markdown import render_theme_markdown
+from .workflow import (
+    apply_ai_answers as _apply_ai_answers,
+)
+from .workflow import (
+    collect_ai_prompts as _collect_ai_prompts,
+)
+from .workflow import (
+    prepare_workflow as _prepare_workflow,
+)
+from .workflow import (
+    run_workflow as _run_workflow,
+)
+from .workflow import (
+    verify_workflow as _verify_workflow,
+)
 
 NODE_TYPES = {"rect", "ellipse", "line", "text", "image", "icon", "kpi", "chart", "table", "note", "group", "frame"}
 FRAME_ROLES = set(ROLE_FORMATS)
@@ -64,6 +84,24 @@ ACTION_NAMES = (
     "theme_extract",
     "bundle",
     "save",
+    "workflow_prepare",
+    "workflow_run",
+    "ai_prompts",
+    "ai_apply",
+    "workflow_verify",
+    "figma_import",
+    "figma_url",
+    "metrics_validate",
+    "metrics_compute",
+    "qa",
+    "snapshot",
+    "versions",
+    "review_status",
+    "scenario_capture",
+    "scenario_compare",
+    "template_save",
+    "template_list",
+    "template_load",
 )
 
 
@@ -190,7 +228,12 @@ def _blueprint_summary(bp: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validate_loaded(bp: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+def _validate_loaded(
+    bp: dict[str, Any],
+    path: Path | None = None,
+    *,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
 
@@ -316,14 +359,15 @@ def _validate_loaded(bp: dict[str, Any], path: Path | None = None) -> dict[str, 
         if not publish_names:
             warn("no_published_datasets", "Pipeline has nodes but no publish.dataset nodes.")
         for node in pipe_nodes:
-            if node.get("kind") == "extract" and node.get("op") in {"csv", "parquet", "excel"}:
+            if node.get("kind") == "extract" and node.get("op") in {"csv", "parquet", "excel", "duckdb"}:
                 cfg = node.get("config") or {}
-                raw = cfg.get("path")
+                raw = cfg.get("database") if node.get("op") == "duckdb" else cfg.get("path")
                 if not raw or not isinstance(raw, str) or "${" in raw or "{{" in raw:
                     continue
                 source_path = Path(raw)
                 if not source_path.is_absolute():
-                    source_path = _base_dir(path) / source_path
+                    root_dir = base_dir if base_dir is not None else _base_dir(path)
+                    source_path = root_dir / source_path
                 if not source_path.exists():
                     warn(
                         "missing_source_file",
@@ -377,6 +421,24 @@ def describe() -> dict[str, Any]:
             "theme_extract": "Extract theme.json and THEME.md from sample documents.",
             "bundle": "Generate a self-contained bundle directory or zip.",
             "save": "Normalize and save a blueprint; optionally copy it into Studio projects.",
+            "workflow_prepare": "Prepare a reproducible workflow directory with prompts, runbook, and SHA-256 manifest.",
+            "workflow_run": "Run a workflow (optional AI answers, pipeline, binding, render) and emit run_manifest.json.",
+            "ai_prompts": "Collect all aiText.enabled writing prompts from a blueprint in document order.",
+            "ai_apply": "Apply AI answers to existing aiText.enabled nodes without mutating layout or prompts.",
+            "workflow_verify": "Verify workflow_manifest.json and/or run_manifest.json SHA-256 digests.",
+            "figma_import": "Import a local .fig, .svg, or Figma-exported .json file into a blueprint.",
+            "figma_url": "Import a Figma file by URL/key using a personal access token.",
+            "metrics_validate": "Validate certified metric definitions and dataset columns.",
+            "metrics_compute": "Compute certified metrics with lineage.",
+            "qa": "Run structural, data, narrative, accessibility, and output QA.",
+            "snapshot": "Save a versioned blueprint snapshot.",
+            "versions": "List local blueprint version history.",
+            "review_status": "Set draft/in_review/approved status with history.",
+            "scenario_capture": "Capture parameters, dataset fingerprints, and metric values.",
+            "scenario_compare": "Compare two captured scenarios.",
+            "template_save": "Save a reusable frame template.",
+            "template_list": "List reusable frame templates.",
+            "template_load": "Load a reusable frame template.",
         },
     }
 
@@ -404,6 +466,26 @@ def manifest() -> dict[str, Any]:
                 "studio_projects": {"type": "string", "description": "Optional Studio projects directory for save."},
                 "constitution": {"type": "string", "description": "Optional path to a workspace constitution.md."},
                 "strict": {"type": "boolean", "default": True, "description": "Refuse to export a bundle when the pre-flight checklist is blocked."},
+                "answers": {"type": "object", "description": "AI answers payload or path for ai_apply."},
+                "ai_answers": {"type": "object", "description": "Optional AI answers payload or path for workflow_run."},
+                "path": {"type": "string", "description": "Workflow directory or manifest path for workflow_verify."},
+                "base_dir": {"type": "string", "description": "Optional base directory for relative data/assets in workflow_run."},
+                "file": {"type": "string", "description": "Local .fig/.svg/.json file for figma_import."},
+                "url": {"type": "string", "description": "Figma file URL or key for figma_url."},
+                "token": {"type": "string", "description": "Figma personal access token for figma_url (never logged)."},
+                "workspace_dir": {"type": "string", "description": "Workspace directory for versions/snapshots."},
+                "message": {"type": "string", "description": "Version message."},
+                "author": {"type": "string", "description": "Version author."},
+                "version_id": {"type": "string", "description": "Version id to restore."},
+                "status": {"type": "string", "enum": ["draft", "in_review", "approved"]},
+                "reviewer": {"type": "string", "description": "Reviewer name."},
+                "note": {"type": "string", "description": "Review note."},
+                "name": {"type": "string", "description": "Scenario or template name."},
+                "description": {"type": "string", "description": "Template description."},
+                "frame": {"type": "object", "description": "Frame object for template_save."},
+                "template_id": {"type": "string", "description": "Template id."},
+                "left": {"type": "string", "description": "Left scenario id."},
+                "right": {"type": "string", "description": "Right scenario id."},
             },
         },
         "examples": [
@@ -424,11 +506,15 @@ def inspect(source: str | Path | dict[str, Any]) -> dict[str, Any]:
         return _error("inspect", exc)
 
 
-def validate(source: str | Path | dict[str, Any]) -> dict[str, Any]:
+def validate(
+    source: str | Path | dict[str, Any],
+    *,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
     """Statically validate a blueprint and its pipeline/binding graph."""
     try:
         bp, path = _load_source(source)
-        result = _validate_loaded(bp, path)
+        result = _validate_loaded(bp, path, base_dir=base_dir)
         result.update({"action": "validate", "path": str(path) if path else None})
         return result
     except Exception as exc:
@@ -577,6 +663,8 @@ def build(
                 }
             )
 
+        qa_report = run_document_qa(bp, datasets=datasets, outputs=outputs)
+        metric_values = compute_metrics(bp, datasets)
         return {
             "ok": True,
             "action": "build",
@@ -585,6 +673,8 @@ def build(
             "outputs": outputs,
             "datasets": preview_datasets(datasets, preview_rows=0),
             "warnings": validation["warnings"],
+            "qa": qa_report,
+            "metrics": metric_values,
             "log": log,
         }
     except Exception as exc:
@@ -659,6 +749,7 @@ def bundle(
     zip: bool = False,
     strict: bool = True,
     constitution: str | Path | None = None,
+    base_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Generate a self-contained bundle directory or zip.
 
@@ -667,7 +758,7 @@ def bundle(
     checklist raises a pre-flight error unless ``strict=False`` is explicit.
     """
     try:
-        bp, _ = _load_source(source)
+        bp, src_path = _load_source(source)
         info = load_constitution(constitution)
         preflight = build_checklist(bp, constitution=info)
         if strict and preflight["status"] == "blocked":
@@ -685,13 +776,14 @@ def bundle(
                 },
                 "checklist": preflight,
             }
+        effective_base = base_dir if base_dir is not None else (src_path.parent if src_path is not None else None)
         out_dir = Path(out).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         if zip:
             target = out_dir / f"{bp['meta']['slug']}.zip"
-            target.write_bytes(build_bundle_zip(bp, constitution=info, strict=False))
+            target.write_bytes(build_bundle_zip(bp, constitution=info, strict=False, base_dir=effective_base))
         else:
-            target = build_bundle_dir(bp, out_dir, constitution=info, strict=False)
+            target = build_bundle_dir(bp, out_dir, constitution=info, strict=False, base_dir=effective_base)
         tasks_result = build_tasks(bp, constitution=info)
         return {
             "ok": True,
@@ -745,6 +837,315 @@ def save(
         return _error("save", exc)
 
 
+def workflow_prepare(
+    source: str | Path | dict[str, Any],
+    *,
+    out: str | Path,
+    constitution: str | Path | None = None,
+    base_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Prepare a portable workflow directory with prompts, runbook, and manifest."""
+    try:
+        res = _prepare_workflow(source, out, constitution=constitution, base_dir=base_dir)
+        return {
+            "ok": True,
+            "action": "workflow_prepare",
+            "path": res["path"],
+            "files": res["files"],
+            "prompts": res["prompts"],
+            "sources": res["sources"],
+            "sourceWarnings": res["sourceWarnings"],
+            "manifest": res["manifest"],
+        }
+    except Exception as exc:
+        return _error("workflow_prepare", exc)
+
+
+def workflow_run(
+    source: str | Path | dict[str, Any],
+    *,
+    out: str | Path | None = None,
+    params: dict[str, Any] | None = None,
+    formats: Sequence[str] | str | None = None,
+    ai_answers: dict[str, Any] | str | Path | None = None,
+    base_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Run a blueprint workflow end-to-end and return outputs and run manifest."""
+    try:
+        res = _run_workflow(
+            source,
+            out_dir=out,
+            params=params,
+            formats=formats,
+            ai_answers=ai_answers,
+            base_dir=base_dir,
+        )
+        res["action"] = "workflow_run"
+        if not res.get("ok") and "error" not in res:
+            first_err = (res.get("errors") or [{}])[0]
+            res["error"] = {
+                "type": str(first_err.get("type") or "WorkflowError"),
+                "message": str(first_err.get("message") or "Workflow run failed."),
+            }
+        return res
+    except Exception as exc:
+        return _error("workflow_run", exc)
+
+
+def ai_prompts(source: str | Path | dict[str, Any]) -> dict[str, Any]:
+    """Collect all ``aiText.enabled`` prompts from a blueprint in document order."""
+    try:
+        bp, path = _load_source(source)
+        prompts = _collect_ai_prompts(bp)
+        return {
+            "ok": True,
+            "action": "ai_prompts",
+            "path": str(path) if path else None,
+            "count": len(prompts),
+            "prompts": prompts,
+        }
+    except Exception as exc:
+        return _error("ai_prompts", exc)
+
+
+def ai_apply(
+    source: str | Path | dict[str, Any],
+    *,
+    answers: dict[str, Any] | str | Path,
+    out: str | Path | None = None,
+) -> dict[str, Any]:
+    """Apply AI answers to existing ``aiText.enabled`` nodes."""
+    try:
+        updated, report = _apply_ai_answers(source, answers)
+        saved_path = None
+        if out is not None:
+            saved_path = str(save_json(Path(out).expanduser().resolve(), updated))
+        return {
+            "ok": True,
+            "action": "ai_apply",
+            "path": saved_path,
+            "report": report,
+            "blueprint": updated,
+        }
+    except Exception as exc:
+        return _error("ai_apply", exc)
+
+
+def workflow_verify(path: str | Path) -> dict[str, Any]:
+    """Verify ``workflow_manifest.json`` and/or ``run_manifest.json`` SHA-256 digests."""
+    try:
+        res = _verify_workflow(path)
+        res["action"] = "workflow_verify"
+        return res
+    except Exception as exc:
+        return _error("workflow_verify", exc)
+
+
+def figma_import(file: str | Path, *, token: str | None = None) -> dict[str, Any]:
+    """Import a local Figma ``.fig``, ``.svg``, or exported ``.json`` file."""
+    try:
+        path = Path(file).expanduser().resolve()
+        data = path.read_bytes()
+        bp, report = import_figma_file(path.name, data, token=token)
+        return {
+            "ok": True,
+            "action": "figma_import",
+            "blueprint": bp,
+            "report": report,
+            "source": str(path),
+        }
+    except Exception as exc:
+        return _error("figma_import", exc)
+
+
+def figma_url(url: str, token: str) -> dict[str, Any]:
+    """Import a Figma file by URL/key using a personal access token."""
+    try:
+        bp, report = figma_api_import(url, token)
+        return {"ok": True, "action": "figma_url", "blueprint": bp, "report": report}
+    except Exception as exc:
+        return _error("figma_url", exc)
+
+
+def figma_url(url: str, token: str) -> dict[str, Any]:
+    """Import a Figma file by URL/key using a personal access token."""
+    try:
+        bp, report = figma_api_import(url, token)
+        return {"ok": True, "action": "figma_url", "blueprint": bp, "report": report}
+    except Exception as exc:
+        return _error("figma_url", exc)
+
+
+def _datasets_for(source: str | Path | dict[str, Any], params: dict[str, Any] | None = None):
+    bp, path = _load_source(source)
+    datasets: dict[str, Any] = {}
+    log: list[str] = []
+    if (bp.get("pipeline") or {}).get("nodes"):
+        res = execute_pipeline(bp, params=params or {}, base_dir=_base_dir(path))
+        datasets = res.datasets
+        log = res.log
+    return bp, path, datasets, log
+
+
+def metrics_validate(
+    source: str | Path | dict[str, Any],
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate metric definitions, optionally against produced datasets."""
+    try:
+        bp, _, datasets, log = _datasets_for(source, params)
+        result = validate_metrics(bp, datasets)
+        result.update({"ok": result["ok"], "action": "metrics_validate", "log": log})
+        return result
+    except Exception as exc:
+        return _error("metrics_validate", exc)
+
+
+def metrics_compute(
+    source: str | Path | dict[str, Any],
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute certified metrics and their lineage."""
+    try:
+        bp, _, datasets, log = _datasets_for(source, params)
+        return {
+            "ok": True,
+            "action": "metrics_compute",
+            "metrics": compute_metrics(bp, datasets),
+            "validation": validate_metrics(bp, datasets),
+            "log": log,
+        }
+    except Exception as exc:
+        return _error("metrics_compute", exc)
+
+
+def qa(
+    source: str | Path | dict[str, Any],
+    params: dict[str, Any] | None = None,
+    out: str | Path | None = None,
+) -> dict[str, Any]:
+    """Run document QA against a blueprint and optional output directory."""
+    try:
+        bp, _, datasets, log = _datasets_for(source, params)
+        outputs = []
+        if out is not None:
+            out_dir = Path(out).expanduser().resolve()
+            if out_dir.is_dir():
+                outputs = [{"path": str(p)} for p in sorted(out_dir.iterdir()) if p.is_file()]
+        report = run_document_qa(bp, datasets=datasets, outputs=outputs)
+        report.update({"action": "qa", "log": log})
+        return report
+    except Exception as exc:
+        return _error("qa", exc)
+
+
+def snapshot(
+    source: str | Path | dict[str, Any],
+    *,
+    workspace_dir: str | Path,
+    message: str = "",
+    author: str = "",
+) -> dict[str, Any]:
+    """Save a versioned snapshot of a blueprint."""
+    try:
+        bp, _ = _load_source(source)
+        record = snapshot_blueprint(bp, workspace_dir, message=message, author=author)
+        return {"ok": True, "action": "snapshot", "version": record}
+    except Exception as exc:
+        return _error("snapshot", exc)
+
+
+def versions(workspace_dir: str | Path, slug: str) -> dict[str, Any]:
+    """List local version history for a blueprint slug."""
+    try:
+        return {
+            "ok": True,
+            "action": "versions",
+            "slug": slug,
+            "versions": list_versions(workspace_dir, slug),
+        }
+    except Exception as exc:
+        return _error("versions", exc)
+
+
+def review_status(
+    source: str | Path | dict[str, Any],
+    status: str,
+    *,
+    reviewer: str = "",
+    note: str = "",
+) -> dict[str, Any]:
+    """Set draft/in_review/approved status and preserve history."""
+    try:
+        bp, _ = _load_source(source)
+        updated = set_review_status(bp, status, reviewer=reviewer, note=note)
+        return {"ok": True, "action": "review_status", "blueprint": updated}
+    except Exception as exc:
+        return _error("review_status", exc)
+
+
+def scenario_capture(
+    source: str | Path | dict[str, Any],
+    *,
+    workspace_dir: str | Path,
+    name: str,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Capture a reproducible scenario snapshot."""
+    try:
+        bp, _, datasets, log = _datasets_for(source, params)
+        record = capture_scenario(bp, datasets, workspace_dir=workspace_dir, name=name, params=params)
+        return {"ok": True, "action": "scenario_capture", "scenario": record, "log": log}
+    except Exception as exc:
+        return _error("scenario_capture", exc)
+
+
+def scenario_compare(
+    workspace_dir: str | Path,
+    slug: str,
+    left: str,
+    right: str,
+) -> dict[str, Any]:
+    """Compare two captured scenarios."""
+    try:
+        result = compare_scenarios(workspace_dir, slug, left, right)
+        result["action"] = "scenario_compare"
+        return result
+    except Exception as exc:
+        return _error("scenario_compare", exc)
+
+
+def template_save(
+    workspace_dir: str | Path,
+    name: str,
+    frame: dict[str, Any],
+    *,
+    description: str = "",
+) -> dict[str, Any]:
+    """Save a reusable frame template."""
+    try:
+        record = save_template(workspace_dir, name, frame, description=description)
+        return {"ok": True, "action": "template_save", "template": {k: v for k, v in record.items() if k != "frame"}}
+    except Exception as exc:
+        return _error("template_save", exc)
+
+
+def template_list(workspace_dir: str | Path) -> dict[str, Any]:
+    """List reusable frame templates."""
+    try:
+        return {"ok": True, "action": "template_list", "templates": list_templates(workspace_dir)}
+    except Exception as exc:
+        return _error("template_list", exc)
+
+
+def template_load(workspace_dir: str | Path, template_id: str) -> dict[str, Any]:
+    """Load a reusable frame template."""
+    try:
+        return {"ok": True, "action": "template_load", "template": load_template(workspace_dir, template_id)}
+    except Exception as exc:
+        return _error("template_load", exc)
+
+
 def run(action: str, **kwargs: Any) -> dict[str, Any]:
     """Dispatch a single agent action and return a structured result."""
     try:
@@ -784,6 +1185,7 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 zip=bool(kwargs.get("zip", False)),
                 strict=bool(kwargs.get("strict", True)),
                 constitution=kwargs.get("constitution"),
+                base_dir=kwargs.get("base_dir"),
             )
         if action == "save":
             return save(
@@ -791,6 +1193,83 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 out=kwargs["out"],
                 studio_projects=kwargs.get("studio_projects"),
             )
+        if action == "workflow_prepare":
+            return workflow_prepare(
+                kwargs["blueprint"],
+                out=kwargs["out"],
+                constitution=kwargs.get("constitution"),
+                base_dir=kwargs.get("base_dir"),
+            )
+        if action == "workflow_run":
+            return workflow_run(
+                kwargs["blueprint"],
+                out=kwargs.get("out"),
+                params=kwargs.get("params"),
+                formats=kwargs.get("formats"),
+                ai_answers=kwargs.get("ai_answers"),
+                base_dir=kwargs.get("base_dir"),
+            )
+        if action == "ai_prompts":
+            return ai_prompts(kwargs["blueprint"])
+        if action == "ai_apply":
+            return ai_apply(
+                kwargs["blueprint"],
+                answers=kwargs["answers"],
+                out=kwargs.get("out"),
+            )
+        if action == "workflow_verify":
+            return workflow_verify(kwargs["path"])
+        if action == "figma_import":
+            return figma_import(kwargs["file"], token=kwargs.get("token"))
+        if action == "figma_url":
+            return figma_url(kwargs["url"], kwargs["token"])
+        if action == "metrics_validate":
+            return metrics_validate(kwargs["blueprint"], params=kwargs.get("params"))
+        if action == "metrics_compute":
+            return metrics_compute(kwargs["blueprint"], params=kwargs.get("params"))
+        if action == "qa":
+            return qa(kwargs["blueprint"], params=kwargs.get("params"), out=kwargs.get("out"))
+        if action == "snapshot":
+            return snapshot(
+                kwargs["blueprint"],
+                workspace_dir=kwargs["workspace_dir"],
+                message=str(kwargs.get("message") or ""),
+                author=str(kwargs.get("author") or ""),
+            )
+        if action == "versions":
+            return versions(kwargs["workspace_dir"], kwargs["slug"])
+        if action == "review_status":
+            return review_status(
+                kwargs["blueprint"],
+                kwargs["status"],
+                reviewer=str(kwargs.get("reviewer") or ""),
+                note=str(kwargs.get("note") or ""),
+            )
+        if action == "scenario_capture":
+            return scenario_capture(
+                kwargs["blueprint"],
+                workspace_dir=kwargs["workspace_dir"],
+                name=str(kwargs.get("name") or ""),
+                params=kwargs.get("params"),
+            )
+        if action == "scenario_compare":
+            return scenario_compare(
+                kwargs["workspace_dir"],
+                kwargs["slug"],
+                kwargs["left"],
+                kwargs["right"],
+            )
+        if action == "template_save":
+            return template_save(
+                kwargs["workspace_dir"],
+                str(kwargs.get("name") or ""),
+                kwargs["frame"],
+                description=str(kwargs.get("description") or ""),
+            )
+        if action == "template_list":
+            return template_list(kwargs["workspace_dir"])
+        if action == "template_load":
+            return template_load(kwargs["workspace_dir"], kwargs["template_id"])
         raise ValueError(f"Unknown action {action!r}; expected one of {', '.join(ACTION_NAMES)}")
     except KeyError as exc:
         return _error(action, ValueError(f"Missing required argument: {exc.args[0]}"))
@@ -864,11 +1343,134 @@ def build_parser() -> argparse.ArgumentParser:
     p_bundle.add_argument("--zip", action="store_true", help="Write a zip instead of a directory")
     p_bundle.add_argument("--constitution", default=None, help="Optional constitution.md path")
     p_bundle.add_argument("--allow-blocked", action="store_true", help="Export even when the checklist is blocked")
+    p_bundle.add_argument("--base-dir", default=None, help="Optional source base directory for relative data/assets")
 
     p_save = sub.add_parser("save", parents=[common], help="Normalize and save a blueprint.")
     p_save.add_argument("blueprint", help="Path to *.blueprint.json")
     p_save.add_argument("--out", required=True, help="Destination *.blueprint.json")
     p_save.add_argument("--studio-projects", default=None, help="Optional Studio projects directory")
+
+    p_wp = sub.add_parser(
+        "workflow-prepare",
+        aliases=["workflow_prepare"],
+        parents=[common],
+        help="Prepare a reproducible workflow directory.",
+    )
+    p_wp.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_wp.add_argument("--out", required=True, help="Workflow directory")
+    p_wp.add_argument("--constitution", default=None, help="Optional constitution.md path")
+    p_wp.add_argument("--base-dir", default=None, help="Optional source base directory for relative data/assets")
+
+    p_wr = sub.add_parser(
+        "workflow-run",
+        aliases=["workflow_run"],
+        parents=[common],
+        help="Run a blueprint workflow and emit run_manifest.json.",
+    )
+    p_wr.add_argument("blueprint", help="Path to *.blueprint.json or workflow directory")
+    p_wr.add_argument("--out", default=None, help="Output directory")
+    p_wr.add_argument("--formats", default=None, help="Comma-separated formats")
+    p_wr.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
+    p_wr.add_argument("--ai-answers", default=None, help="Optional path to ai_answers.json")
+    p_wr.add_argument("--base-dir", default=None, help="Optional base directory for relative data/assets")
+
+    p_ap = sub.add_parser(
+        "ai-prompts",
+        aliases=["ai_prompts"],
+        parents=[common],
+        help="Collect aiText.enabled prompts in document order.",
+    )
+    p_ap.add_argument("blueprint", help="Path to *.blueprint.json")
+
+    p_aa = sub.add_parser(
+        "ai-apply",
+        aliases=["ai_apply"],
+        parents=[common],
+        help="Apply AI answers to existing aiText.enabled nodes.",
+    )
+    p_aa.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_aa.add_argument("--answers", required=True, help="Path to ai_answers.json")
+    p_aa.add_argument("--out", default=None, help="Optional destination *.blueprint.json")
+
+    p_wv = sub.add_parser(
+        "workflow-verify",
+        aliases=["workflow_verify"],
+        parents=[common],
+        help="Verify workflow_manifest.json and/or run_manifest.json.",
+    )
+    p_wv.add_argument("path", help="Workflow directory or manifest JSON path")
+
+    p_fi = sub.add_parser(
+        "figma-import",
+        aliases=["figma_import"],
+        parents=[common],
+        help="Import a local .fig/.svg/.json Figma design.",
+    )
+    p_fi.add_argument("file", help="Path to .fig, .svg, or Figma-exported .json")
+    p_fi.add_argument("--token", default=None, help="Optional Figma token (not stored)")
+
+    p_fu = sub.add_parser(
+        "figma-url",
+        aliases=["figma_url"],
+        parents=[common],
+        help="Import a Figma file by URL/key with a personal access token.",
+    )
+    p_fu.add_argument("url", help="Figma file URL or key")
+    p_fu.add_argument("--token", required=True, help="Figma personal access token")
+
+    p_mv = sub.add_parser("metrics-validate", aliases=["metrics_validate"], parents=[common], help="Validate metric definitions.")
+    p_mv.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_mv.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
+
+    p_mc = sub.add_parser("metrics-compute", aliases=["metrics_compute"], parents=[common], help="Compute certified metrics.")
+    p_mc.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_mc.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
+
+    p_qa = sub.add_parser("qa", parents=[common], help="Run document QA.")
+    p_qa.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_qa.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
+    p_qa.add_argument("--out", default=None, help="Optional output directory to check")
+
+    p_snap = sub.add_parser("snapshot", parents=[common], help="Save a versioned blueprint snapshot.")
+    p_snap.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_snap.add_argument("--workspace", required=True, help="Workspace directory")
+    p_snap.add_argument("--message", default="", help="Version message")
+    p_snap.add_argument("--author", default="", help="Version author")
+
+    p_vers = sub.add_parser("versions", parents=[common], help="List blueprint version history.")
+    p_vers.add_argument("slug", help="Blueprint slug")
+    p_vers.add_argument("--workspace", required=True, help="Workspace directory")
+
+    p_rev = sub.add_parser("review-status", aliases=["review_status"], parents=[common], help="Set review status.")
+    p_rev.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_rev.add_argument("status", choices=["draft", "in_review", "approved"], help="Review status")
+    p_rev.add_argument("--reviewer", default="", help="Reviewer name")
+    p_rev.add_argument("--note", default="", help="Review note")
+
+    p_sc = sub.add_parser("scenario-capture", aliases=["scenario_capture"], parents=[common], help="Capture a scenario.")
+    p_sc.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_sc.add_argument("--workspace", required=True, help="Workspace directory")
+    p_sc.add_argument("--name", required=True, help="Scenario name")
+    p_sc.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
+
+    p_scmp = sub.add_parser("scenario-compare", aliases=["scenario_compare"], parents=[common], help="Compare scenarios.")
+    p_scmp.add_argument("slug", help="Blueprint slug")
+    p_scmp.add_argument("left", help="Left scenario id")
+    p_scmp.add_argument("right", help="Right scenario id")
+    p_scmp.add_argument("--workspace", required=True, help="Workspace directory")
+
+    p_ts = sub.add_parser("template-save", aliases=["template_save"], parents=[common], help="Save a frame template.")
+    p_ts.add_argument("frame", help="Path to frame JSON")
+    p_ts.add_argument("--workspace", required=True, help="Workspace directory")
+    p_ts.add_argument("--name", required=True, help="Template name")
+    p_ts.add_argument("--description", default="", help="Template description")
+
+    p_tl = sub.add_parser("template-list", aliases=["template_list"], parents=[common], help="List frame templates.")
+    p_tl.add_argument("--workspace", required=True, help="Workspace directory")
+
+    p_tload = sub.add_parser("template-load", aliases=["template_load"], parents=[common], help="Load a frame template.")
+    p_tload.add_argument("template_id", help="Template id")
+    p_tload.add_argument("--workspace", required=True, help="Workspace directory")
     return parser
 
 
@@ -908,9 +1510,90 @@ def main(argv: Sequence[str] | None = None) -> int:
                 zip=args.zip,
                 strict=not args.allow_blocked,
                 constitution=args.constitution,
+                base_dir=args.base_dir,
             )
         elif action == "save":
             result = run(action, blueprint=args.blueprint, out=args.out, studio_projects=args.studio_projects)
+        elif action in {"workflow-prepare", "workflow_prepare"}:
+            result = run(
+                "workflow_prepare",
+                blueprint=args.blueprint,
+                out=args.out,
+                constitution=args.constitution,
+                base_dir=args.base_dir,
+            )
+        elif action in {"workflow-run", "workflow_run"}:
+            result = run(
+                "workflow_run",
+                blueprint=args.blueprint,
+                out=args.out,
+                formats=[f.strip() for f in args.formats.split(",") if f.strip()] if args.formats else None,
+                params=_params_from_items(args.param),
+                ai_answers=args.ai_answers,
+                base_dir=args.base_dir,
+            )
+        elif action in {"ai-prompts", "ai_prompts"}:
+            result = run("ai_prompts", blueprint=args.blueprint)
+        elif action in {"ai-apply", "ai_apply"}:
+            result = run("ai_apply", blueprint=args.blueprint, answers=args.answers, out=args.out)
+        elif action in {"workflow-verify", "workflow_verify"}:
+            result = run("workflow_verify", path=args.path)
+        elif action in {"figma-import", "figma_import"}:
+            result = run("figma_import", file=args.file, token=args.token)
+        elif action in {"figma-url", "figma_url"}:
+            result = run("figma_url", url=args.url, token=args.token)
+        elif action in {"metrics-validate", "metrics_validate"}:
+            result = run("metrics_validate", blueprint=args.blueprint, params=_params_from_items(args.param))
+        elif action in {"metrics-compute", "metrics_compute"}:
+            result = run("metrics_compute", blueprint=args.blueprint, params=_params_from_items(args.param))
+        elif action == "qa":
+            result = run("qa", blueprint=args.blueprint, params=_params_from_items(args.param), out=args.out)
+        elif action == "snapshot":
+            result = run(
+                "snapshot",
+                blueprint=args.blueprint,
+                workspace_dir=args.workspace,
+                message=args.message,
+                author=args.author,
+            )
+        elif action == "versions":
+            result = run("versions", workspace_dir=args.workspace, slug=args.slug)
+        elif action in {"review-status", "review_status"}:
+            result = run(
+                "review_status",
+                blueprint=args.blueprint,
+                status=args.status,
+                reviewer=args.reviewer,
+                note=args.note,
+            )
+        elif action in {"scenario-capture", "scenario_capture"}:
+            result = run(
+                "scenario_capture",
+                blueprint=args.blueprint,
+                workspace_dir=args.workspace,
+                name=args.name,
+                params=_params_from_items(args.param),
+            )
+        elif action in {"scenario-compare", "scenario_compare"}:
+            result = run(
+                "scenario_compare",
+                workspace_dir=args.workspace,
+                slug=args.slug,
+                left=args.left,
+                right=args.right,
+            )
+        elif action in {"template-save", "template_save"}:
+            result = run(
+                "template_save",
+                workspace_dir=args.workspace,
+                name=args.name,
+                frame=json.loads(Path(args.frame).read_text(encoding="utf-8")),
+                description=args.description,
+            )
+        elif action in {"template-list", "template_list"}:
+            result = run("template_list", workspace_dir=args.workspace)
+        elif action in {"template-load", "template_load"}:
+            result = run("template_load", workspace_dir=args.workspace, template_id=args.template_id)
         else:  # pragma: no cover - argparse enforces choices
             raise ValueError(f"Unknown action {action!r}")
     except Exception as exc:

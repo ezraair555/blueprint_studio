@@ -113,6 +113,101 @@
     });
   }
 
+  function isTabularImportFile(name) {
+    return /\.(csv|xlsx|xltx|xls)$/i.test(String(name || ''));
+  }
+
+  function appendImportedSourceNodes(pipeline, source, fileName) {
+    pipeline.nodes = pipeline.nodes || [];
+    pipeline.edges = pipeline.edges || [];
+    const existingIds = new Set(pipeline.nodes.map(n => n.id));
+    const existingNames = new Set(pipeline.nodes.map(n => n.name));
+    const nextUid = (prefix) => {
+      let id = U.uid(prefix);
+      while (existingIds.has(id)) id = U.uid(prefix);
+      existingIds.add(id);
+      return id;
+    };
+    const nextName = (base) => {
+      const clean = U.ident(base) || 'imported_data';
+      if (!existingNames.has(clean)) { existingNames.add(clean); return clean; }
+      let i = 2;
+      while (existingNames.has(`${clean}_${i}`)) i += 1;
+      const picked = `${clean}_${i}`;
+      existingNames.add(picked);
+      return picked;
+    };
+
+    const stem = String(fileName || 'imported').replace(/\.[^.]+$/, '');
+    const extId = nextUid('p');
+    const pubId = nextUid('p');
+    const edgeId = U.uid('e');
+    const extName = nextName(stem + '_source');
+    const dsName = nextName(stem + '_file_data');
+    const maxY = pipeline.nodes.reduce((m, n) => Math.max(m, Number(n.y || 0)), 0);
+    const yPos = pipeline.nodes.length ? maxY + 140 : 80;
+    const isExcel = source.kind === 'excel';
+
+    pipeline.nodes.push({
+      id: extId,
+      kind: 'extract',
+      op: isExcel ? 'excel' : 'csv',
+      name: extName,
+      x: 40,
+      y: yPos,
+      note: `Saved import source (${source.rows || 0} row(s))`,
+      config: isExcel
+        ? { path: source.path, sheet: 0 }
+        : { path: source.path, delimiter: ',', header: true }
+    });
+    pipeline.nodes.push({
+      id: pubId,
+      kind: 'publish',
+      op: 'dataset',
+      name: dsName,
+      x: 340,
+      y: yPos,
+      note: `Published from ${source.path}`,
+      config: {}
+    });
+    pipeline.edges.push({ id: edgeId, from: extId, to: pubId });
+    return { extractName: extName, datasetName: dsName };
+  }
+
+  function openImportReportModal(fileName, report, sourceInfo, dsInfo) {
+    const lines = Array.isArray(report) ? report : [];
+    const itemsHtml = lines.map(line => {
+      const s = String(line || '');
+      const isWarn = /warning|approximat|not preserved|skipped|truncated|no extractable/i.test(s);
+      return `<li style="margin-bottom:6px;${isWarn ? 'color:var(--warn, #f79f1f)' : ''}">${U.esc(s)}</li>`;
+    }).join('') || '<li class="muted">No report details returned.</li>';
+    const srcHtml = sourceInfo ? `
+      <div style="margin-bottom:12px;padding:10px;border-radius:8px;background:var(--panel-2);border:1px solid var(--border)">
+        <div style="font-weight:600;margin-bottom:4px">Saved Data Flow Source</div>
+        <div class="mono" style="font-size:11.5px">${U.esc(sourceInfo.path)}</div>
+        <div class="hint" style="margin-top:4px">
+          Kind: <b>${U.esc(sourceInfo.kind)}</b> · Rows: <b>${U.esc(String(sourceInfo.rows ?? 0))}</b>${dsInfo ? ` · Dataset: <code>${U.esc(dsInfo.datasetName)}</code>` : ''}
+        </div>
+      </div>` : '';
+    const buttons = [];
+    if (sourceInfo) {
+      buttons.push({
+        label: 'Open Data Flow',
+        onClick: () => { A.switchWorkspace('flow'); }
+      });
+    }
+    buttons.push({ label: 'Done', primary: true });
+    BP.modal({
+      title: `Import Report — ${fileName}`,
+      body: `
+        ${srcHtml}
+        <div class="lbl" style="margin-bottom:6px">What was imported &amp; approximated</div>
+        <ul style="margin:0;padding-left:18px;font-size:12.5px;line-height:1.5">${itemsHtml}</ul>
+      `,
+      buttons
+    });
+  }
+
   function openImportDocModal(preloadedFile) {
     if (!BP.requireEngine('Importing PDF, PPTX, DOCX, XLSX, CSV or HTML documents into the editable canvas')) return;
     let pickedFile = preloadedFile || null;
@@ -122,21 +217,32 @@
         <div class="dropzone" id="imp-drop">
           <div style="margin:0 auto 6px;width:22px">${BP.icon('upload')}</div>
           <div id="imp-drop-lbl"><b>${pickedFile ? U.esc(pickedFile.name) : 'Drop a document here or click to browse'}</b></div>
-          <div class="hint">.pptx · .potx · .docx · .dotx · .xlsx · .xltx · .csv · .html · .pdf</div>
+          <div class="hint">.pptx · .potx · .docx · .dotx · .xlsx · .xltx · .xls · .csv · .html · .pdf · .fig · .svg</div>
         </div>
-        <input type="file" id="imp-file-inp" accept=".pptx,.potx,.docx,.dotx,.xlsx,.xltx,.csv,.html,.htm,.pdf" class="hidden" />
+        <input type="file" id="imp-file-inp" accept=".pptx,.potx,.docx,.dotx,.xlsx,.xltx,.xls,.csv,.html,.htm,.pdf,.fig,.svg" class="hidden" />
         <div style="margin-top:12px">
           <div class="lbl" style="margin-bottom:4px">Import mode</div>
           <label class="check"><input type="radio" name="imp-mode" value="new" checked /> Start a new blueprint from this file</label>
           <label class="check"><input type="radio" name="imp-mode" value="append" /> Add imported page(s) to my current blueprint</label>
           <label class="check" style="margin-top:6px"><input type="checkbox" id="imp-theme" checked /> Also extract &amp; apply corporate theme (colors, fonts, THEME.md)</label>
+          <label class="check${pickedFile && !isTabularImportFile(pickedFile.name) ? ' hidden' : ''}" id="imp-save-source-row" style="margin-top:6px"><input type="checkbox" id="imp-save-source" checked /> Also save as a Data Flow source (extract + publish dataset)</label>
         </div>
         <div id="imp-status" class="hint" style="margin-top:10px"></div>`,
       onMount: (root) => {
         const dz = root.querySelector('#imp-drop');
         const fi = root.querySelector('#imp-file-inp');
         const lbl = root.querySelector('#imp-drop-lbl');
-        const setFile = (f) => { if (!f) return; pickedFile = f; lbl.innerHTML = `<b>${U.esc(f.name)}</b> <span class="muted">(${Math.max(1, Math.round(f.size / 1024))} KB)</span>`; };
+        const srcRow = root.querySelector('#imp-save-source-row');
+        const syncTabular = (f) => {
+          if (srcRow) srcRow.classList.toggle('hidden', !(f && isTabularImportFile(f.name)));
+        };
+        const setFile = (f) => {
+          if (!f) return;
+          pickedFile = f;
+          lbl.innerHTML = `<b>${U.esc(f.name)}</b> <span class="muted">(${Math.max(1, Math.round(f.size / 1024))} KB)</span>`;
+          syncTabular(f);
+        };
+        syncTabular(pickedFile);
         dz.onclick = () => fi.click();
         fi.onchange = () => { if (fi.files && fi.files[0]) setFile(fi.files[0]); };
         dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('over'); };
@@ -151,17 +257,26 @@
             if (!pickedFile) { BP.toast('Choose a file first', true); return false; }
             const mode = root.querySelector('input[name="imp-mode"]:checked').value;
             const extractTheme = root.querySelector('#imp-theme').checked;
+            const saveSourceEl = root.querySelector('#imp-save-source');
+            const saveSource = isTabularImportFile(pickedFile.name) && !!(saveSourceEl && saveSourceEl.checked);
             const st = root.querySelector('#imp-status');
             st.textContent = `Importing ${pickedFile.name}…`;
             (async () => {
               try {
                 const data = await U.fileToBase64(pickedFile);
-                const res = await BP.api('/api/import', { name: pickedFile.name, data, extractTheme });
+                const res = await BP.api('/api/import', { name: pickedFile.name, data, extractTheme, saveSource });
                 const imp = res.blueprint;
+                let dsInfo = null;
+                if (res.source) {
+                  imp.pipeline = imp.pipeline || { engine: 'duckdb', nodes: [], edges: [] };
+                  dsInfo = appendImportedSourceNodes(imp.pipeline, res.source, pickedFile.name);
+                }
                 if (mode === 'append' && BP.state.doc) {
                   (imp.pages || []).forEach(pg => BP.state.doc.pages.push(pg));
                   if (imp.pipeline && imp.pipeline.nodes && imp.pipeline.nodes.length) {
-                    const baseY = (BP.state.doc.pipeline.nodes || []).length ? 340 : 0;
+                    const existingNodes = BP.state.doc.pipeline.nodes || [];
+                    const maxY = existingNodes.reduce((m, n) => Math.max(m, Number(n.y || 0)), 0);
+                    const baseY = existingNodes.length ? maxY + 140 : 0;
                     imp.pipeline.nodes.forEach(n => { n.y = (n.y || 0) + baseY; BP.state.doc.pipeline.nodes.push(n); });
                     (imp.pipeline.edges || []).forEach(e => BP.state.doc.pipeline.edges.push(e));
                   }
@@ -175,9 +290,49 @@
                 setTimeout(() => BP.canvas.fit(), 30);
                 BP.closeModal();
                 BP.toast((res.report && res.report[0]) || `Imported ${pickedFile.name}`);
+                openImportReportModal(pickedFile.name, res.report || [], res.source || null, dsInfo);
               } catch (err) {
                 st.textContent = 'Error: ' + err.message;
                 BP.toast('Import failed: ' + err.message, true);
+              }
+            })();
+            return false;
+          }
+        }
+      ]
+    });
+  }
+
+  function openFigmaUrlModal() {
+    if (!BP.requireEngine('Importing a Figma design by URL')) return;
+    BP.modal({
+      title: 'Import from Figma URL',
+      body: `
+        <div class="field"><label>Figma file URL or key</label><input class="inp" id="figma-url" placeholder="https://www.figma.com/design/ABC123/My-File" /></div>
+        <div class="field"><label>Personal access token</label><input class="inp" id="figma-token" type="password" placeholder="figd_…" autocomplete="off" /></div>
+        <div class="hint">The token is sent only to your local Blueprint Studio engine to fetch this file. It is not saved in the blueprint or logged.</div>
+        <div id="figma-status" class="hint" style="margin-top:10px"></div>`,
+      buttons: [
+        { label: 'Cancel' },
+        {
+          label: 'Import from Figma', primary: true,
+          onClick: (root) => {
+            const url = root.querySelector('#figma-url').value.trim();
+            const token = root.querySelector('#figma-token').value.trim();
+            const st = root.querySelector('#figma-status');
+            if (!url || !token) { st.textContent = 'Enter both a Figma URL/key and a token.'; return false; }
+            st.textContent = 'Fetching Figma file…';
+            (async () => {
+              try {
+                const res = await BP.api('/api/import/figma-url', { url, token });
+                BP.setDoc(res.blueprint);
+                A.switchWorkspace('design');
+                setTimeout(() => BP.canvas.fit(), 30);
+                BP.closeModal();
+                openImportReportModal('Figma URL', res.report || [], null, null);
+              } catch (err) {
+                st.textContent = 'Error: ' + err.message;
+                BP.toast('Figma import failed: ' + err.message, true);
               }
             })();
             return false;
@@ -231,7 +386,8 @@
         { label: 'New blank blueprint', icon: 'file', action: () => { BP.setDoc(BP.newDoc('Untitled Blueprint')); BP.canvas.fit(); } },
         { label: 'Load starter demo (Workforce)', icon: 'sparkles', action: () => { BP.setDoc(BP.starterDoc()); BP.canvas.fit(); } },
         'sep',
-        { label: 'Import PDF / PPTX / DOCX / XLSX / HTML…', icon: 'upload', action: () => openImportDocModal() },
+        { label: 'Import PDF / PPTX / DOCX / XLSX / HTML / Figma…', icon: 'upload', action: () => openImportDocModal() },
+        { label: 'Import from Figma URL…', icon: 'figma', action: () => openFigmaUrlModal() },
         { label: 'Open .blueprint.json…', icon: 'folder', action: () => openInp.click() },
         { label: 'Open from Engine Workspace…', icon: 'database', action: openServerProjectsModal },
         { label: 'Save to Engine Workspace', icon: 'save', action: async () => {
@@ -305,7 +461,7 @@
       stage.addEventListener('drop', e => {
         const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
         if (!f) return;
-        if (/\.(pptx|potx|docx|dotx|xlsx|xltx|csv|html|htm|pdf)$/i.test(f.name)) {
+        if (/\.(pptx|potx|docx|dotx|xlsx|xltx|xls|csv|html|htm|pdf|fig|svg)$/i.test(f.name)) {
           e.preventDefault();
           openImportDocModal(f);
         }

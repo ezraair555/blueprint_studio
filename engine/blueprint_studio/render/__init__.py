@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -28,11 +29,17 @@ def load_image_bytes(src: str | None, base_dir: Path | None = None) -> tuple[byt
             return raw, mime
         except Exception:
             return None, ""
-    p = Path(s)
-    if not p.is_absolute() and base_dir is not None:
-        cand = base_dir / p
-        if cand.exists():
-            p = cand
+    if base_dir is None or "\x00" in s:
+        return None, ""
+    base_str = os.path.abspath(str(base_dir))
+    cand_str = os.path.abspath(s if os.path.isabs(s) else os.path.join(base_str, s))
+    try:
+        inside = os.path.commonpath([base_str, cand_str]) == base_str
+    except ValueError:
+        return None, ""
+    if not inside:
+        return None, ""
+    p = Path(cand_str)
     if p.exists() and p.is_file():
         ext = p.suffix.lower().lstrip(".")
         mime = {

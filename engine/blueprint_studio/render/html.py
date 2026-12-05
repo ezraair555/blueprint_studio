@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import html as _html
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,25 @@ from ..model import (
 )
 from . import load_image_bytes, logo_rect
 
+_CSS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_CSS_ESCAPE_CHARS = frozenset("\\'\"<>/;{}()")
+
 
 def _esc(s: Any) -> str:
     return _html.escape("" if s is None else str(s), quote=True)
+
+
+def _css_str_escape(value: Any) -> str:
+    """Escape a string for safe interpolation inside a CSS string literal in <style>."""
+    s = "" if value is None else str(value)
+    out: list[str] = []
+    for ch in s:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F or ch in _CSS_ESCAPE_CHARS:
+            out.append(f"\\{code:x} ")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _fmt_num(v: float) -> str:
@@ -300,7 +317,7 @@ def _render_node_html(node: dict[str, Any], theme: dict[str, Any], base_dir: Pat
         uri = _img_data_uri(node.get("src"), base_dir=base_dir)
         fit = str(node.get("fit") or "contain")
         if uri:
-            return f'<img src="{uri}" alt="{_esc(node.get("name", ""))}" style="{base_pos}object-fit:{_esc(fit)};" />'
+            return f'<img src="{_esc(uri)}" alt="{_esc(node.get("name", ""))}" style="{base_pos}object-fit:{_esc(fit)};" />'
         return f'<div style="{base_pos}background:var(--color-surface);border:1px dashed var(--color-border);display:flex;align-items:center;justify-content:center;color:var(--color-textMuted);font-size:12px;">{_esc(node.get("name", "Icon" if ntype == "icon" else "Image"))}</div>'
 
     # rect, ellipse, text
@@ -312,14 +329,15 @@ def _render_node_html(node: dict[str, Any], theme: dict[str, Any], base_dir: Pat
     bd_css = f"border:{sw}px solid {stroke};" if (stroke and sw > 0) else ""
     sh_css = "box-shadow:0 4px 14px rgba(0,0,0,0.08);" if node.get("shadow") else ""
     ts = resolve_text_style(node, theme)
+    text_align = ts["align"] if ts["align"] in ("left", "center", "right", "justify") else "left"
     align_items = {"top": "flex-start", "middle": "center", "bottom": "flex-end"}.get(ts["valign"], "flex-start")
-    justify = {"left": "flex-start", "center": "center", "right": "flex-end"}.get(ts["align"], "flex-start")
+    justify = {"left": "flex-start", "center": "center", "right": "flex-end"}.get(text_align, "flex-start")
     pad = "8px 12px" if ntype in ("rect", "ellipse") else "2px"
     text_html = _esc(node.get("text") or "").replace("\n", "<br/>")
     return (
         f'<div class="bp-node" style="{base_pos}{bg_css}{bd_css}border-radius:{rad};{sh_css}'
-        f'padding:{pad};display:flex;align-items:{align_items};justify-content:{justify};text-align:{ts["align"]};'
-        f'font-family:\'{_esc(ts["fontFamily"])}\',sans-serif;font-size:{ts["fontSize"]:.1f}px;'
+        f'padding:{pad};display:flex;align-items:{align_items};justify-content:{justify};text-align:{text_align};'
+        f'font-family:\'{_esc(_css_str_escape(ts["fontFamily"]))}\',sans-serif;font-size:{ts["fontSize"]:.1f}px;'
         f'font-weight:{ts["fontWeight"]};font-style:{"italic" if ts["italic"] else "normal"};'
         f'text-decoration:{("underline" if ts.get("underline", False) else "none")};'
         f'color:{ts["color"]};line-height:{ts["lineHeight"]};">{text_html}</div>'
@@ -339,10 +357,14 @@ def render_html(
     frames = iter_exportable_frames(blueprint, "html")
 
     colors = theme.get("colors") or {}
-    css_vars = [f"--color-{k}: {resolve_color(v, theme) or '#000000'};" for k, v in colors.items() if isinstance(v, str)]
-    css_vars.append(f"--font-heading: '{resolve_font('token:heading', theme)}', system-ui, sans-serif;")
-    css_vars.append(f"--font-body: '{resolve_font('token:body', theme)}', system-ui, sans-serif;")
-    css_vars.append(f"--font-mono: '{resolve_font('token:mono', theme)}', monospace;")
+    css_vars = [
+        f"--color-{k}: {resolve_color(v, theme) or '#000000'};"
+        for k, v in colors.items()
+        if isinstance(k, str) and _CSS_KEY_RE.match(k) and isinstance(v, str)
+    ]
+    css_vars.append(f"--font-heading: '{_css_str_escape(resolve_font('token:heading', theme))}', system-ui, sans-serif;")
+    css_vars.append(f"--font-body: '{_css_str_escape(resolve_font('token:body', theme))}', system-ui, sans-serif;")
+    css_vars.append(f"--font-mono: '{_css_str_escape(resolve_font('token:mono', theme))}', monospace;")
 
     logo_cfg = theme.get("logo")
     logo_uri = _img_data_uri(logo_cfg.get("src") if isinstance(logo_cfg, dict) else None, base_dir=base_dir)
@@ -359,7 +381,7 @@ def render_html(
             if lr:
                 lx, ly, lw, lh = lr
                 children_html.append(
-                    f'<img src="{logo_uri}" alt="Logo" style="position:absolute;left:{lx}px;top:{ly}px;width:{lw}px;height:{lh}px;object-fit:contain;" />'
+                    f'<img src="{_esc(logo_uri)}" alt="Logo" style="position:absolute;left:{lx}px;top:{ly}px;width:{lw}px;height:{lh}px;object-fit:contain;" />'
                 )
         sections.append(
             f'<section class="bp-frame-shell" data-w="{fw:.0f}" data-h="{fh:.0f}" aria-label="{_esc(frame.get("name", "Frame"))}">'
@@ -367,11 +389,23 @@ def render_html(
             f'{"".join(children_html)}</div></section>'
         )
 
+    csp = (
+        "default-src 'none'; "
+        "img-src data:; "
+        "style-src 'unsafe-inline'; "
+        "script-src 'unsafe-inline'; "
+        "connect-src 'none'; "
+        "form-action 'none'; "
+        "object-src 'none'; "
+        "base-uri 'none';"
+    )
+
     doc_html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="{csp}" />
 <title>{_esc(meta.get("name", "Blueprint Studio Output"))}</title>
 <style>
 :root {{

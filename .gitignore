@@ -8,3 +8,15 @@ workspace/output/
 examples/output/
 .DS_Store
 Thumbs.db
+
+# Local runtime state and secrets
+workspace/.studio-token
+workspace/workflows/
+workspace/versions/
+workspace/scenarios/
+workspace/templates/
+workspace/imports/
+*.duckdb
+*.duckdb.wal
+node_modules/
+.env

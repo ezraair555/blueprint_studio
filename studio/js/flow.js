@@ -19,6 +19,7 @@
     { kind: 'extract', op: 'parquet',   label: 'Parquet',      icon: 'database', def: () => ({ path: 'data/*.parquet' }) },
     { kind: 'extract', op: 'excel',     label: 'Excel sheet',  icon: 'sheet',    def: () => ({ path: 'data/input.xlsx', sheet: '' }) },
     { kind: 'extract', op: 'json',      label: 'JSON file',    icon: 'file-code',def: () => ({ path: 'data/input.json' }) },
+    { kind: 'extract', op: 'duckdb',    label: 'DuckDB query', icon: 'database', def: () => ({ database: 'data/warehouse.duckdb', table: 'my_table', query: '' }) },
     { kind: 'extract', op: 'sql_db',    label: 'SQL database', icon: 'database', def: () => ({ connection: 'env:DATABASE_URL', query: 'SELECT * FROM table_name' }) },
     { kind: 'extract', op: 'http_json', label: 'HTTP JSON',    icon: 'globe',    def: () => ({ url: 'https://api.example.com/items', recordPath: '' }) },
     { kind: 'extract', op: 'inline',    label: 'Inline sample',icon: 'table',    def: () => ({ columns: ['id', 'category', 'value'], rows: [[1, 'A', 100], [2, 'B', 200]] }) },
@@ -53,6 +54,7 @@
   function summaryText(n) {
     const c = n.config || {};
     if (c.path) return c.path;
+    if (c.database) return c.database + (c.table ? ' · ' + c.table : '');
     if (c.table) return c.table;
     if (c.url) return c.url;
     if (c.where) return 'WHERE ' + c.where;
@@ -108,6 +110,9 @@
       const c = n.config || {};
       if (n.op === 'csv') body.push(`    df = con.execute("SELECT * FROM read_csv_auto(?)", [_sub(${JSON.stringify(c.path || '')}, params)]).df()`);
       else if (n.op === 'parquet') body.push(`    df = con.execute("SELECT * FROM read_parquet(?)", [_sub(${JSON.stringify(c.path || '')}, params)]).df()`);
+      else if (n.op === 'duckdb') body.push(`    src = duckdb.connect(_sub(${JSON.stringify(c.database || '')}, params), read_only=True)
+    df = src.execute(_sub(${JSON.stringify(c.query || ('SELECT * FROM ' + (c.table || '')))}, params)).df()
+    src.close()`);
       else if (n.op === 'inline') body.push(`    df = pd.DataFrame(${JSON.stringify(c.rows || [])}, columns=${JSON.stringify(c.columns || [])})`);
       else if (n.op === 'sql') body.push(`    sql = _sub(${JSON.stringify(c.sql || 'SELECT * FROM {{input}}')}, params).replace("{{input}}", ${JSON.stringify(ins[0] || '')})\n    df = con.execute(sql).df()`);
       else if (n.op === 'filter') body.push(`    df = con.execute(f"SELECT * FROM ${ins[0] || 'src'} WHERE {_sub(${JSON.stringify(c.where || '1=1')}, params)}").df()`);
@@ -523,6 +528,12 @@
       return `<div class="field"><label>Workbook path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.xlsx" /></div>
         <div class="field"><label>Sheet name (blank = first sheet)</label><input class="inp" data-ck="sheet" value="${U.esc(c.sheet || '')}" placeholder="Sheet1" /></div>`;
     }
+    if (n.op === 'duckdb') {
+      return `<div class="field"><label>DuckDB database path</label><input class="inp mono" data-ck="database" value="${U.esc(c.database || '')}" placeholder="data/warehouse.duckdb" /></div>
+        <div class="field"><label>Table (used when query is blank)</label><input class="inp mono" data-ck="table" value="${U.esc(c.table || '')}" placeholder="my_table" /></div>
+        <div class="field"><label>SQL query (optional)</label><textarea class="inp mono" rows="5" data-ck="query" placeholder="SELECT * FROM my_table WHERE ...">${U.esc(c.query || '')}</textarea></div>
+        <div class="hint">The file is opened read-only. Paths are relative to the blueprint workspace.</div>`;
+    }
     if (n.op === 'sql_db') {
       return `<div class="field"><label>Connection URL / env:VAR</label><input class="inp mono" data-ck="connection" value="${U.esc(c.connection || '')}" /></div>
         <div class="field"><label>SQL Query</label><textarea class="inp mono" rows="5" data-ck="query">${U.esc(c.query || '')}</textarea></div>`;
@@ -841,6 +852,107 @@
     }
   };
 
+  F.validatePipeline = async function () {
+    if (!BP.requireEngine('Validating the blueprint and Data Flow pipeline')) return;
+    try {
+      const res = await BP.api('/api/validate', { blueprint: BP.state.doc });
+      const errs = res.errors || [];
+      const warns = res.warnings || [];
+      const chk = res.checked || {};
+      const renderItems = (items, tone) => items.map(it => `
+        <div style="padding:7px 10px;border-radius:6px;background:var(--panel-2);border-left:3px solid ${tone};margin-bottom:6px">
+          <div class="mono" style="font-size:11px;font-weight:600">${U.esc(it.code || 'issue')}${it.node ? ` · node ${U.esc(it.node)}` : ''}</div>
+          <div style="font-size:12px;margin-top:2px">${U.esc(it.message || '')}</div>
+        </div>
+      `).join('');
+      BP.modal({
+        title: res.ok ? 'Validation Passed' : 'Validation Found Issues',
+        body: `
+          <div class="hint" style="margin-bottom:10px">
+            Checked <b>${chk.pages ?? 0}</b> page(s), <b>${chk.frames ?? 0}</b> frame(s),
+            <b>${chk.pipelineNodes ?? 0}</b> pipeline node(s), <b>${chk.bindings ?? 0}</b> binding(s),
+            <b>${chk.aiTextPrompts ?? 0}</b> AI prompt(s).
+          </div>
+          <div class="lbl" style="margin-bottom:6px">Errors (${errs.length})</div>
+          ${errs.length ? renderItems(errs, 'var(--danger, #ee5253)') : '<div class="hint" style="margin-bottom:10px">No errors.</div>'}
+          <div class="lbl" style="margin:10px 0 6px">Warnings (${warns.length})</div>
+          ${warns.length ? renderItems(warns, 'var(--warn, #f79f1f)') : '<div class="hint">No warnings.</div>'}
+        `,
+        buttons: [{ label: 'Close', primary: true }]
+      });
+    } catch (e) {
+      BP.toast('Validation failed: ' + e.message, true);
+    }
+  };
+
+  F.profilePipeline = async function () {
+    if (!BP.requireEngine('Profiling published pipeline datasets')) return;
+    try {
+      BP.toast('Profiling datasets…');
+      const res = await BP.api('/api/pipeline/profile', { blueprint: BP.state.doc, params: {}, sampleRows: 5 });
+      const datasets = res.datasets || {};
+      const names = Object.keys(datasets);
+      const bodyHtml = names.map(name => {
+        const ds = datasets[name] || {};
+        const cols = ds.columns || [];
+        const samples = (ds.sampleRows || []).slice(0, 5);
+        const colNames = cols.map(c => c.name);
+        const schemaTable = cols.length ? `
+          <div style="overflow:auto;margin-bottom:8px">
+            <table class="data-table">
+              <thead><tr><th>Column</th><th>Dtype</th><th>Nulls</th><th>Distinct</th></tr></thead>
+              <tbody>
+                ${cols.map(c => `<tr>
+                  <td>${U.esc(c.name)}</td>
+                  <td>${U.esc(c.dtype)}</td>
+                  <td>${U.esc(c.nullCount)}</td>
+                  <td>${U.esc(c.distinctCount)}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>` : '<div class="hint">No columns.</div>';
+        const sampleTable = samples.length ? `
+          <div class="lbl" style="margin:6px 0 4px">Sample rows (up to 5)</div>
+          <div style="overflow:auto">
+            <table class="data-table">
+              <thead><tr>${colNames.map(c => `<th>${U.esc(c)}</th>`).join('')}</tr></thead>
+              <tbody>
+                ${samples.map(row => `<tr>${colNames.map(c => `<td>${U.esc(row[c] == null ? '' : row[c])}</td>`).join('')}</tr>`).join('')}
+              </tbody>
+            </table>
+          </div>` : '<div class="hint">No sample rows.</div>';
+        return `<div style="margin-bottom:16px;padding:10px 12px;border-radius:8px;background:var(--panel-2);border:1px solid var(--border)">
+          <div style="font-weight:600;margin-bottom:6px">
+            ${U.esc(name)}
+            <span class="muted mono">(${U.esc(ds.rowCount ?? 0)} rows · ${U.esc(ds.columnCount ?? cols.length)} cols${ds.truncated ? ' · truncated' : ''})</span>
+          </div>
+          ${schemaTable}
+          ${sampleTable}
+        </div>`;
+      }).join('') || '<div class="hint">Pipeline returned no published datasets. Add a Publish → Dataset node and re-run.</div>';
+      BP.modal({
+        title: 'Dataset Profile',
+        wide: true,
+        body: bodyHtml,
+        buttons: [{ label: 'Close', primary: true }]
+      });
+    } catch (e) {
+      BP.toast('Profile failed: ' + e.message, true);
+    }
+  };
+
+  F.exportPipeline = async function () {
+    if (!BP.requireEngine('Exporting generated pipeline.py')) return;
+    try {
+      const res = await BP.api('/api/generate', { blueprint: BP.state.doc });
+      const code = (res.files && res.files['pipeline.py']) || generatedCode || F.fallbackCode();
+      U.download(code, 'pipeline.py', 'text/x-python');
+      BP.toast('Downloaded pipeline.py');
+    } catch (e) {
+      BP.toast('Export pipeline.py failed: ' + e.message, true);
+    }
+  };
+
   F.autoArrange = function () {
     const p = pipe();
     const order = topoOrder(p);
@@ -968,11 +1080,14 @@
       drawerTab = b.dataset.dtab; updateDrawerTabs(); F.renderDrawer();
     });
     document.getElementById('btn-flow-arrange').onclick = F.autoArrange;
+    document.getElementById('btn-flow-validate').onclick = F.validatePipeline;
+    document.getElementById('btn-flow-profile').onclick = F.profilePipeline;
     document.getElementById('btn-flow-refresh').onclick = F.refreshCode;
     document.getElementById('btn-flow-run').onclick = F.runPipeline;
     document.getElementById('btn-flow-copy').onclick = () => {
       U.copy(drawerTab === 'mermaid' ? F.mermaid() : (generatedCode || F.fallbackCode()), drawerTab === 'mermaid' ? 'Mermaid' : 'pipeline.py');
     };
+    document.getElementById('btn-flow-export').onclick = F.exportPipeline;
     document.getElementById('btn-flow-drawer-toggle').onclick = () => {
       document.getElementById('flow-drawer').classList.toggle('collapsed');
     };

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import csv
+import io
 import json
 import mimetypes
 import re
+import secrets
+import sys
 import urllib.parse
 import webbrowser
 from http import HTTPStatus
@@ -14,9 +19,13 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .agent import validate as agent_validate
 from .bind import apply_bindings
 from .bundle import build_bundle_zip, generate_artifacts
+from .figma import FigmaImportError, figma_api_import, import_figma_file
 from .importer import import_document
+from .library import capture_scenario, compare_scenarios, list_scenarios, list_templates, load_template, save_template
+from .metrics import compute_metrics, validate_metrics
 from .model import (
     ALL_FORMATS,
     capabilities,
@@ -25,12 +34,88 @@ from .model import (
     save_json,
     slugify,
 )
-from .pipeline.runner import preview_datasets, preview_node, run_pipeline
+from .pipeline.runner import (
+    preview_datasets,
+    preview_node,
+    profile_datasets,
+    run_pipeline,
+)
+from .qa import run_document_qa
 from .render import render_format
+from .review import list_versions, restore_version, set_review_status, snapshot_blueprint
 from .theme.extract import extract_theme
 from .theme.markdown import parse_theme_markdown, render_theme_markdown
+from .workflow import (
+    apply_ai_answers,
+    collect_ai_prompts,
+    map_colors_to_tokens,
+    prepare_workflow,
+    run_workflow,
+)
 
-_DATA_URL_PREFIX_RE = re.compile(r"^data:[^;]+;base64,", re.I)
+_DATA_URL_PREFIX_RE = re.compile(r"^data:[^;]+;base64,", re.IGNORECASE)
+_TOKEN_QUERY_REDACT_RE = re.compile(r"([?&]token=)[^&\s\"']+")
+_DISALLOWED_WORKFLOW_PATH_KEYS = frozenset(
+    {"out", "outDir", "out_dir", "output", "outputDir", "output_dir", "path", "dir", "baseDir", "base_dir"}
+)
+_DISALLOWED_IMPORT_PATH_KEYS = frozenset(
+    {
+        "out",
+        "outDir",
+        "out_dir",
+        "output",
+        "outputDir",
+        "output_dir",
+        "path",
+        "dir",
+        "savePath",
+        "save_path",
+        "sourcePath",
+        "source_path",
+        "baseDir",
+        "base_dir",
+    }
+)
+_SAVE_SOURCE_EXTS = frozenset({".csv", ".xlsx", ".xltx", ".xls"})
+
+AUTH_COOKIE_NAME = "bp_studio_token"
+MAX_BODY_BYTES = 25 * 1024 * 1024
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_PREVIEW_ROWS = 200
+
+
+class _PayloadTooLargeError(Exception):
+    """Raised when a request body or decoded upload exceeds size limits."""
+
+
+def _decode_upload_b64(data_str: str, *, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
+    """Decode a base64 upload string with strict validation and size cap."""
+    cleaned = _DATA_URL_PREFIX_RE.sub("", data_str.strip())
+    cleaned = "".join(cleaned.split())
+    if not cleaned:
+        raise ValueError("Empty base64 upload payload.")
+    if ((len(cleaned) * 3) // 4) > max_bytes + 3:
+        raise _PayloadTooLargeError(f"Decoded upload exceeds limit of {max_bytes} bytes.")
+    try:
+        raw = base64.b64decode(cleaned, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"Invalid base64 payload: {exc}") from exc
+    if len(raw) > max_bytes:
+        raise _PayloadTooLargeError(f"Decoded upload exceeds limit of {max_bytes} bytes.")
+    return raw
+
+
+def _clamp_preview_rows(value: Any, default: int = 50) -> int:
+    """Parse and clamp ``previewRows`` to ``0..MAX_PREVIEW_ROWS``."""
+    if value is None or value == "":
+        return default
+    if type(value) is bool:
+        raise ValueError("Invalid previewRows value.")
+    try:
+        n = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid previewRows: {value!r}") from exc
+    return max(0, min(MAX_PREVIEW_ROWS, n))
 
 
 def default_repo_root() -> Path:
@@ -50,6 +135,59 @@ def _safe_child(base: Path, *parts: str) -> Path | None:
     return None
 
 
+def _save_import_source(imports_dir: Path, slug: str, filename: str, raw: bytes) -> dict[str, Any]:
+    """Save an uploaded CSV/Excel file safely under ``workspace/imports/<slug>/<safe-file>``."""
+    ext = Path(filename).suffix.lower()
+    if ext not in _SAVE_SOURCE_EXTS:
+        raise ValueError(f"Unsupported data source extension: {ext!r}")
+    imp_slug = slugify(slug, default="import")
+    safe_stem = slugify(Path(filename).stem, default="data")
+    imp_dir = _safe_child(imports_dir, imp_slug)
+    if imp_dir is None or imp_dir == imports_dir.resolve():
+        raise ValueError("Invalid import slug.")
+    imp_dir.mkdir(parents=True, exist_ok=True)
+
+    candidate_name = f"{safe_stem}{ext}"
+    target = _safe_child(imp_dir, candidate_name)
+    suffix = 2
+    while target is not None and target.exists():
+        candidate_name = f"{safe_stem}_{suffix}{ext}"
+        target = _safe_child(imp_dir, candidate_name)
+        suffix += 1
+    if target is None or imports_dir.resolve() not in target.resolve().parents:
+        raise ValueError("Invalid import source path.")
+    target.write_bytes(raw)
+
+    kind = "csv" if ext == ".csv" else "excel"
+    row_count = 0
+    if kind == "csv":
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8", errors="replace"))))
+        non_empty = [r for r in rows if any(str(c).strip() for c in r)]
+        row_count = max(0, len(non_empty) - 1)
+    else:
+        try:
+            import zipfile
+
+            import openpyxl
+
+            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            ws = wb.active
+            if ws is not None:
+                non_empty_rows = sum(
+                    1 for row in ws.iter_rows(values_only=True) if any(v is not None and str(v).strip() != "" for v in row)
+                )
+                row_count = max(0, non_empty_rows - 1)
+            wb.close()
+        except (ImportError, OSError, ValueError, KeyError, zipfile.BadZipFile):
+            row_count = 0
+
+    return {
+        "path": f"imports/{imp_slug}/{candidate_name}",
+        "kind": kind,
+        "rows": row_count,
+    }
+
+
 class BlueprintStudioServer(ThreadingHTTPServer):
     """Multi-threaded HTTP server carrying Studio & Workspace root paths."""
 
@@ -61,6 +199,7 @@ class BlueprintStudioServer(ThreadingHTTPServer):
         *,
         studio_dir: Path | None = None,
         workspace_dir: Path | None = None,
+        auth_token: str | None = None,
     ) -> None:
         repo = default_repo_root()
         self.studio_dir = (studio_dir or (repo / "studio")).resolve()
@@ -68,7 +207,10 @@ class BlueprintStudioServer(ThreadingHTTPServer):
         self.output_dir = self.workspace_dir / "output"
         self.themes_dir = self.workspace_dir / "themes"
         self.projects_dir = self.workspace_dir / "projects"
-        for d in (self.output_dir, self.themes_dir, self.projects_dir):
+        self.workflows_dir = self.workspace_dir / "workflows"
+        self.imports_dir = self.workspace_dir / "imports"
+        self.auth_token = auth_token or secrets.token_urlsafe(32)
+        for d in (self.output_dir, self.themes_dir, self.projects_dir, self.workflows_dir, self.imports_dir):
             d.mkdir(parents=True, exist_ok=True)
         super().__init__(server_address, BlueprintStudioHandler)
 
@@ -78,18 +220,82 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
 
     server: BlueprintStudioServer  # type: ignore[assignment]
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        # Keep logs clean and concise
-        return
+    def log_message(self, format: str, *args: Any) -> None:
+        msg = format % args if args else format
+        msg = _TOKEN_QUERY_REDACT_RE.sub(r"\1***", msg)
+        sys.stderr.write(f"[blueprint-studio] {self.address_string()} - {msg}\n")
 
     # ------------------------------------------------------------------
-    # Response helpers
+    # Security & response helpers
     # ------------------------------------------------------------------
+
+    def _origin_matches_host(self, origin: str) -> bool:
+        if "\r" in origin or "\n" in origin:
+            return False
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        if not host_hdr:
+            return False
+        try:
+            parsed = urllib.parse.urlsplit(origin.strip())
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.netloc
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+            ):
+                return False
+            origin_host = (parsed.hostname or "").lower()
+            origin_port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+            host_parsed = urllib.parse.urlsplit(f"//{host_hdr}")
+            req_host = (host_parsed.hostname or "").lower()
+            req_port = host_parsed.port if host_parsed.port is not None else 80
+        except ValueError:
+            return False
+        return bool(origin_host) and origin_host == req_host and origin_port == req_port
+
+    def _check_origin(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if not self._origin_matches_host(origin):
+            self._send_error_json("Cross-origin request rejected", HTTPStatus.FORBIDDEN)
+            return False
+        return True
+
+    def _is_authenticated(self) -> bool:
+        expected = self.server.auth_token
+        auth = (self.headers.get("Authorization") or "").strip()
+        if auth:
+            parts = auth.split(None, 1)
+            if (
+                len(parts) == 2
+                and parts[0].lower() == "bearer"
+                and secrets.compare_digest(parts[1].strip(), expected)
+            ):
+                return True
+        cookie_hdr = self.headers.get("Cookie") or ""
+        if cookie_hdr:
+            for chunk in cookie_hdr.split(";"):
+                if "=" not in chunk:
+                    continue
+                k, v = chunk.split("=", 1)
+                if k.strip() == AUTH_COOKIE_NAME:
+                    val = v.strip()
+                    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                        val = val[1:-1]
+                    if secrets.compare_digest(val, expected):
+                        return True
+        return False
 
     def _add_cors(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        origin = (self.headers.get("Origin") or "").strip()
+        self.send_header("Vary", "Origin")
+        if origin and self._origin_matches_host(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
     def _send_bytes(
         self,
@@ -115,7 +321,18 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
         self._send_json({"error": str(message)}, status=status)
 
     def _read_json_body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0") or 0)
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None or not raw_len.strip():
+            length = 0
+        else:
+            try:
+                length = int(raw_len.strip())
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header.") from exc
+        if length < 0:
+            raise ValueError("Invalid Content-Length header.")
+        if length > MAX_BODY_BYTES:
+            raise _PayloadTooLargeError(f"Request body exceeds limit of {MAX_BODY_BYTES} bytes.")
         raw = self.rfile.read(length) if length > 0 else b"{}"
         if not raw.strip():
             return {}
@@ -141,7 +358,10 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
             self._send_error_json("Forbidden path", HTTPStatus.FORBIDDEN)
             return
         if target.is_dir():
-            target = target / "index.html"
+            target = _safe_child(base_dir, *parts, "index.html")
+            if target is None:
+                self._send_error_json("Forbidden path", HTTPStatus.FORBIDDEN)
+                return
         if not target.exists() or not target.is_file():
             self._send_error_json(f"Not found: {rel_path}", HTTPStatus.NOT_FOUND)
             return
@@ -158,17 +378,42 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
     # HTTP Methods
     # ------------------------------------------------------------------
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
+    def do_OPTIONS(self) -> None:
+        if not self._check_origin():
+            return
         self.send_response(HTTPStatus.NO_CONTENT)
         self._add_cors()
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
+        if not self._check_origin():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
 
         try:
+            if path == "/" and parsed.query:
+                qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+                tokens = qs.get("token")
+                if tokens and secrets.compare_digest(tokens[0], self.server.auth_token):
+                    self.send_response(HTTPStatus.FOUND)
+                    self._add_cors()
+                    self.send_header(
+                        "Set-Cookie",
+                        f"{AUTH_COOKIE_NAME}={self.server.auth_token}; HttpOnly; SameSite=Strict; Path=/",
+                    )
+                    self.send_header("Location", "/")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+            if (
+                path == "/api" or path.startswith(("/api/", "/files/", "/workflow-files/"))
+            ) and not self._is_authenticated():
+                self._send_error_json("Authentication required", HTTPStatus.UNAUTHORIZED)
+                return
             if path == "/api/health":
                 self._send_json(
                     {
@@ -177,6 +422,34 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                         "capabilities": capabilities(),
                     }
                 )
+                return
+
+            if path == "/api/versions":
+                slug = str(urllib.parse.parse_qs(parsed.query).get("slug", [""])[0] or "").strip()
+                if not slug:
+                    self._send_error_json("Provide 'slug' query parameter", HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({"ok": True, "slug": slug, "versions": list_versions(self.server.workspace_dir, slug)})
+                return
+
+            if path == "/api/scenarios":
+                slug = str(urllib.parse.parse_qs(parsed.query).get("slug", [""])[0] or "").strip()
+                if not slug:
+                    self._send_error_json("Provide 'slug' query parameter", HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({"ok": True, "slug": slug, "scenarios": list_scenarios(self.server.workspace_dir, slug)})
+                return
+
+            if path == "/api/templates":
+                self._send_json({"ok": True, "templates": list_templates(self.server.workspace_dir)})
+                return
+
+            if path.startswith("/api/templates/"):
+                template_id = urllib.parse.unquote(path[len("/api/templates/"):]).strip("/")
+                if not template_id or "/" in template_id or "\\" in template_id or ".." in template_id:
+                    self._send_error_json("Invalid template id", HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({"ok": True, "template": load_template(self.server.workspace_dir, template_id)})
                 return
 
             if path == "/api/themes":
@@ -241,12 +514,39 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 self._serve_file(self.server.output_dir, path[len("/files/") :])
                 return
 
+            if path.startswith("/workflow-files/"):
+                rel = urllib.parse.unquote(path[len("/workflow-files/") :]).lstrip("/")
+                if "/" not in rel:
+                    self._send_error_json("Invalid workflow file path", HTTPStatus.BAD_REQUEST)
+                    return
+                raw_slug, subpath = rel.split("/", 1)
+                if (
+                    not raw_slug
+                    or raw_slug in (".", "..")
+                    or "\\" in raw_slug
+                    or "\\" in subpath
+                    or not subpath.strip("/")
+                ):
+                    self._send_error_json("Forbidden path", HTTPStatus.FORBIDDEN)
+                    return
+                wf_dir = _safe_child(self.server.workflows_dir, raw_slug)
+                if wf_dir is None or wf_dir == self.server.workflows_dir.resolve():
+                    self._send_error_json("Forbidden path", HTTPStatus.FORBIDDEN)
+                    return
+                self._serve_file(wf_dir, subpath)
+                return
+
             # Static UI from studio/
             self._serve_file(self.server.studio_dir, path)
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
+        if not self._check_origin():
+            return
+        if not self._is_authenticated():
+            self._send_error_json("Authentication required", HTTPStatus.UNAUTHORIZED)
+            return
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
 
@@ -264,9 +564,24 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
                     return
                 bp = normalize_blueprint(bp_raw)
-                req_formats = body.get("formats") or [
-                    f for f in ALL_FORMATS if (bp["outputs"].get(f) or {}).get("enabled", True)
-                ]
+                raw_formats = body.get("formats")
+                if raw_formats is None or (isinstance(raw_formats, list) and not raw_formats):
+                    raw_formats = [
+                        f for f in ALL_FORMATS if (bp["outputs"].get(f) or {}).get("enabled", True)
+                    ]
+                elif not isinstance(raw_formats, list):
+                    raise ValueError("'formats' must be a list of format names.")
+                req_formats: list[str] = []
+                seen_formats: set[str] = set()
+                for fmt in raw_formats:
+                    fmt_l = str(fmt).strip().lower()
+                    if fmt_l not in ALL_FORMATS:
+                        raise ValueError(f"Unsupported format: {fmt!r}")
+                    if fmt_l not in seen_formats:
+                        seen_formats.add(fmt_l)
+                        req_formats.append(fmt_l)
+                        if len(req_formats) >= len(ALL_FORMATS):
+                            break
                 run_pipe = bool(body.get("runPipeline", True))
                 params = body.get("params") if isinstance(body.get("params"), dict) else {}
 
@@ -286,10 +601,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 out_dir.mkdir(parents=True, exist_ok=True)
 
                 outputs = []
-                for fmt in req_formats:
-                    fmt_l = str(fmt).lower()
-                    if fmt_l not in ALL_FORMATS:
-                        raise ValueError(f"Unsupported format: {fmt!r}")
+                for fmt_l in req_formats:
                     file_path = render_format(
                         fmt_l,
                         bound_bp,
@@ -303,10 +615,21 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                             "format": fmt_l,
                             "file": file_path.name,
                             "url": f"/files/{urllib.parse.quote(slug)}/{urllib.parse.quote(file_path.name)}",
+                            "path": str(file_path),
                             "bytes": file_path.stat().st_size,
                         }
                     )
-                self._send_json({"outputs": outputs, "log": log})
+                qa_report = run_document_qa(bp, datasets=datasets, outputs=outputs)
+                metric_values = compute_metrics(bp, datasets)
+                self._send_json(
+                    {
+                        "outputs": outputs,
+                        "log": log,
+                        "qa": qa_report,
+                        "metrics": metric_values,
+                        "metricValidation": validate_metrics(bp, datasets),
+                    }
+                )
                 return
 
             if path == "/api/pipeline/run":
@@ -316,7 +639,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     return
                 bp = normalize_blueprint(bp_raw)
                 params = body.get("params") if isinstance(body.get("params"), dict) else {}
-                preview_rows = int(body.get("previewRows", 50))
+                preview_rows = _clamp_preview_rows(body.get("previewRows", 50))
                 res = run_pipeline(bp, params=params, base_dir=self.server.workspace_dir)
                 self._send_json(
                     {
@@ -324,6 +647,312 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                         "log": res.log,
                     }
                 )
+                return
+
+            if path == "/api/pipeline/profile":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                res = run_pipeline(bp, params=params, base_dir=self.server.workspace_dir)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "datasets": profile_datasets(res.datasets),
+                        "log": res.log,
+                    }
+                )
+                return
+
+            if path == "/api/scenarios":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                datasets = {}
+                if (bp.get("pipeline") or {}).get("nodes"):
+                    datasets = run_pipeline(bp, params=params, base_dir=self.server.workspace_dir).datasets
+                record = capture_scenario(
+                    bp,
+                    datasets,
+                    workspace_dir=self.server.workspace_dir,
+                    name=str(body.get("name") or ""),
+                    params=params,
+                )
+                self._send_json({"ok": True, "scenario": record})
+                return
+
+            if path == "/api/scenarios/compare":
+                slug = str(body.get("slug") or "").strip()
+                left = str(body.get("left") or "").strip()
+                right = str(body.get("right") or "").strip()
+                if not slug or not left or not right:
+                    self._send_error_json("Provide 'slug', 'left', and 'right'", HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(compare_scenarios(self.server.workspace_dir, slug, left, right))
+                return
+
+            if path == "/api/templates":
+                frame = body.get("frame")
+                if not isinstance(frame, dict):
+                    self._send_error_json("Missing 'frame' object", HTTPStatus.BAD_REQUEST)
+                    return
+                record = save_template(
+                    self.server.workspace_dir,
+                    str(body.get("name") or ""),
+                    frame,
+                    description=str(body.get("description") or ""),
+                )
+                self._send_json({"ok": True, "template": {k: v for k, v in record.items() if k != "frame"}})
+                return
+
+            if path == "/api/metrics/validate":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                datasets = {}
+                if (bp.get("pipeline") or {}).get("nodes"):
+                    datasets = run_pipeline(bp, params=params, base_dir=self.server.workspace_dir).datasets
+                self._send_json(validate_metrics(bp, datasets))
+                return
+
+            if path == "/api/metrics/compute":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                datasets = {}
+                if (bp.get("pipeline") or {}).get("nodes"):
+                    datasets = run_pipeline(bp, params=params, base_dir=self.server.workspace_dir).datasets
+                self._send_json(
+                    {
+                        "ok": True,
+                        "metrics": compute_metrics(bp, datasets),
+                        "validation": validate_metrics(bp, datasets),
+                    }
+                )
+                return
+
+            if path == "/api/qa":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                datasets = {}
+                if (bp.get("pipeline") or {}).get("nodes"):
+                    datasets = run_pipeline(bp, params=params, base_dir=self.server.workspace_dir).datasets
+                self._send_json(run_document_qa(bp, datasets=datasets))
+                return
+
+            if path == "/api/versions":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                record = snapshot_blueprint(
+                    bp_raw,
+                    self.server.workspace_dir,
+                    message=str(body.get("message") or ""),
+                    author=str(body.get("author") or ""),
+                )
+                self._send_json({"ok": True, "version": record})
+                return
+
+            if path == "/api/versions/restore":
+                slug = str(body.get("slug") or "").strip()
+                version_id = str(body.get("versionId") or body.get("version_id") or "").strip()
+                if not slug or not version_id:
+                    self._send_error_json("Provide 'slug' and 'versionId'", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = restore_version(self.server.workspace_dir, slug, version_id)
+                self._send_json({"ok": True, "blueprint": bp})
+                return
+
+            if path == "/api/review/status":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                updated = set_review_status(
+                    bp_raw,
+                    str(body.get("status") or ""),
+                    reviewer=str(body.get("reviewer") or ""),
+                    note=str(body.get("note") or ""),
+                )
+                self._send_json({"ok": True, "blueprint": updated})
+                return
+
+            if path == "/api/ai/prompts":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                datasets = {}
+                if (bp.get("pipeline") or {}).get("nodes"):
+                    datasets = run_pipeline(bp, params={}, base_dir=self.server.workspace_dir).datasets
+                prompts = collect_ai_prompts(bp, datasets)
+                self._send_json({"ok": True, "prompts": prompts, "count": len(prompts)})
+                return
+
+            if path == "/api/ai/apply":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                answers_raw = body.get("answers")
+                if not isinstance(answers_raw, dict):
+                    self._send_error_json("Missing 'answers' object", HTTPStatus.BAD_REQUEST)
+                    return
+                updated_bp, report = apply_ai_answers(bp_raw, answers_raw)
+                self._send_json({"ok": True, "blueprint": updated_bp, "report": report})
+                return
+
+            if path == "/api/workflow/prepare":
+                if any(k in body for k in _DISALLOWED_WORKFLOW_PATH_KEYS):
+                    self._send_error_json("Custom output paths are not allowed", HTTPStatus.BAD_REQUEST)
+                    return
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                slug = slugify(bp["meta"]["slug"])
+                bp["meta"]["slug"] = slug
+                wf_dir = _safe_child(self.server.workflows_dir, slug)
+                if wf_dir is None:
+                    self._send_error_json("Invalid blueprint slug", HTTPStatus.BAD_REQUEST)
+                    return
+                res = prepare_workflow(bp, wf_dir, base_dir=self.server.workspace_dir)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "slug": slug,
+                        "workflow": f"workflows/{slug}",
+                        "files": res["files"],
+                        "prompts": res["prompts"],
+                        "sources": res["sources"],
+                        "sourceWarnings": res["sourceWarnings"],
+                        "manifest": res["manifest"],
+                    }
+                )
+                return
+
+            if path == "/api/workflow/run":
+                if any(k in body for k in _DISALLOWED_WORKFLOW_PATH_KEYS):
+                    self._send_error_json("Custom output paths are not allowed", HTTPStatus.BAD_REQUEST)
+                    return
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                slug = slugify(bp["meta"]["slug"])
+                bp["meta"]["slug"] = slug
+                wf_dir = _safe_child(self.server.workflows_dir, slug)
+                if wf_dir is None:
+                    self._send_error_json("Invalid blueprint slug", HTTPStatus.BAD_REQUEST)
+                    return
+                out_dir = _safe_child(wf_dir, "output")
+                if out_dir is None:
+                    self._send_error_json("Invalid workflow output directory", HTTPStatus.BAD_REQUEST)
+                    return
+
+                raw_formats = body.get("formats")
+                req_formats: list[str] | None = None
+                if raw_formats is not None:
+                    if not isinstance(raw_formats, list):
+                        raise ValueError("'formats' must be a list of format names.")
+                    req_formats = []
+                    seen_formats: set[str] = set()
+                    for fmt in raw_formats:
+                        fmt_l = str(fmt).strip().lower()
+                        if fmt_l not in ALL_FORMATS:
+                            raise ValueError(f"Unsupported format: {fmt!r}")
+                        if fmt_l not in seen_formats:
+                            seen_formats.add(fmt_l)
+                            req_formats.append(fmt_l)
+                            if len(req_formats) >= len(ALL_FORMATS):
+                                break
+
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                ai_answers_raw = body.get("aiAnswers")
+                if ai_answers_raw is None and "ai_answers" in body:
+                    ai_answers_raw = body.get("ai_answers")
+                if ai_answers_raw is not None and not isinstance(ai_answers_raw, dict):
+                    self._send_error_json("'aiAnswers' must be a JSON object", HTTPStatus.BAD_REQUEST)
+                    return
+
+                res = run_workflow(
+                    bp,
+                    out_dir=out_dir,
+                    params=params,
+                    formats=req_formats,
+                    ai_answers=ai_answers_raw,
+                    base_dir=self.server.workspace_dir,
+                )
+                wf_res = wf_dir.resolve()
+                outputs_with_urls: list[dict[str, Any]] = []
+                for item in res.get("outputs") or []:
+                    out_item = dict(item)
+                    raw_p = out_item.get("path")
+                    if raw_p:
+                        try:
+                            cand = Path(raw_p).resolve()
+                            if cand.is_file() and wf_res in cand.parents:
+                                rel_wf = cand.relative_to(wf_res).as_posix()
+                                out_item["url"] = (
+                                    f"/workflow-files/{urllib.parse.quote(slug)}/{urllib.parse.quote(rel_wf, safe='/')}"
+                                )
+                        except OSError:
+                            pass
+                    outputs_with_urls.append(out_item)
+                status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(
+                    {
+                        "ok": res["ok"],
+                        "slug": slug,
+                        "workflow": f"workflows/{slug}",
+                        "outputs": outputs_with_urls,
+                        "datasets": res["datasets"],
+                        "aiReport": res["aiReport"],
+                        "metrics": res.get("metrics"),
+                        "qa": res.get("qa"),
+                        "manifest": res["manifest"],
+                        "log": res["log"],
+                        "errors": res["errors"],
+                    },
+                    status=status,
+                )
+                return
+
+            if path == "/api/validate":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                result = agent_validate(bp_raw, base_dir=self.server.workspace_dir)
+                self._send_json(result)
+                return
+
+            if path == "/api/theme/tokenize":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                updated_bp, report = map_colors_to_tokens(bp_raw)
+                self._send_json({"ok": True, "blueprint": updated_bp, "report": report})
                 return
 
             if path == "/api/pipeline/preview":
@@ -337,7 +966,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     return
                 bp = normalize_blueprint(bp_raw)
                 params = body.get("params") if isinstance(body.get("params"), dict) else {}
-                preview_rows = int(body.get("previewRows", 50))
+                preview_rows = _clamp_preview_rows(body.get("previewRows", 50))
                 try:
                     result = preview_node(
                         bp,
@@ -359,11 +988,14 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     self._send_error_json("Provide at least one file in 'files'", HTTPStatus.BAD_REQUEST)
                     return
                 decoded: list[tuple[str, bytes]] = []
+                total_bytes = 0
                 for item in raw_files:
                     if not isinstance(item, dict) or not item.get("name") or not item.get("data"):
                         continue
-                    b64_str = _DATA_URL_PREFIX_RE.sub("", str(item["data"]).strip())
-                    decoded.append((str(item["name"]), base64.b64decode(b64_str)))
+                    remaining = MAX_UPLOAD_BYTES - total_bytes
+                    raw_bytes = _decode_upload_b64(str(item["data"]), max_bytes=max(0, remaining))
+                    total_bytes += len(raw_bytes)
+                    decoded.append((str(item["name"]), raw_bytes))
                 if not decoded:
                     self._send_error_json("No valid files decoded from request", HTTPStatus.BAD_REQUEST)
                     return
@@ -402,6 +1034,13 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 if tdir is None:
                     self._send_error_json("Invalid theme id", HTTPStatus.BAD_REQUEST)
                     return
+                overwrite = body.get("overwrite") is True
+                if (tdir / "theme.json").exists() and not overwrite:
+                    self._send_error_json(
+                        f"Theme {tid!r} already exists; set 'overwrite': true to replace it.",
+                        HTTPStatus.CONFLICT,
+                    )
+                    return
                 tdir.mkdir(parents=True, exist_ok=True)
                 save_json(tdir / "theme.json", theme)
                 (tdir / "THEME.md").write_text(render_theme_markdown(theme), encoding="utf-8")
@@ -420,6 +1059,13 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 if pf is None:
                     self._send_error_json("Invalid project slug", HTTPStatus.BAD_REQUEST)
                     return
+                overwrite = body.get("overwrite") is True
+                if pf.exists() and not overwrite:
+                    self._send_error_json(
+                        f"Project {slug!r} already exists; set 'overwrite': true to replace it.",
+                        HTTPStatus.CONFLICT,
+                    )
+                    return
                 save_json(pf, bp)
                 self._send_json(
                     {
@@ -432,14 +1078,39 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/import":
+                if any(k in body for k in _DISALLOWED_IMPORT_PATH_KEYS):
+                    self._send_error_json("Custom output paths are not allowed", HTTPStatus.BAD_REQUEST)
+                    return
                 name = str(body.get("name") or "").strip()
                 data_b64 = str(body.get("data") or "").strip()
                 if not name or not data_b64:
                     self._send_error_json("Provide 'name' and base64 'data'", HTTPStatus.BAD_REQUEST)
                     return
-                raw = base64.b64decode(_DATA_URL_PREFIX_RE.sub("", data_b64))
+                raw = _decode_upload_b64(data_b64, max_bytes=MAX_UPLOAD_BYTES)
                 extract_flag = bool(body.get("extractTheme", True))
-                bp, report = import_document(name, raw, extract_corporate_theme=extract_flag)
+                save_source = bool(body.get("saveSource", False))
+                ext = Path(name).suffix.lower()
+                if ext in {".fig", ".svg"} or (ext == ".json" and body.get("figmaJson") is True):
+                    bp, report = import_figma_file(name, raw)
+                else:
+                    bp, report = import_document(name, raw, extract_corporate_theme=extract_flag)
+                payload: dict[str, Any] = {"blueprint": bp, "report": report}
+                if save_source and ext in _SAVE_SOURCE_EXTS:
+                    source_info = _save_import_source(self.server.imports_dir, bp["meta"]["slug"], name, raw)
+                    payload["source"] = source_info
+                    report.append(
+                        f"Saved Data Flow source: {source_info['path']} ({source_info['kind']}, {source_info['rows']} row(s))."
+                    )
+                self._send_json(payload)
+                return
+
+            if path == "/api/import/figma-url":
+                figma_url = str(body.get("url") or "").strip()
+                figma_token = str(body.get("token") or "").strip()
+                if not figma_url or not figma_token:
+                    self._send_error_json("Provide Figma 'url' and 'token'", HTTPStatus.BAD_REQUEST)
+                    return
+                bp, report = figma_api_import(figma_url, figma_token)
                 self._send_json({"blueprint": bp, "report": report})
                 return
 
@@ -450,7 +1121,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     return
                 bp = normalize_blueprint(bp_raw)
                 slug = slugify(bp["meta"]["slug"])
-                zbytes = build_bundle_zip(bp)
+                zbytes = build_bundle_zip(bp, base_dir=self.server.workspace_dir)
                 self._send_bytes(
                     zbytes,
                     "application/zip",
@@ -459,7 +1130,12 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_error_json(f"Unknown endpoint: {path}", HTTPStatus.NOT_FOUND)
-        except ValueError as exc:
+        except FigmaImportError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+        except _PayloadTooLargeError as exc:
+            self.close_connection = True
+            self._send_error_json(str(exc), HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        except (ValueError, TypeError) as exc:
             self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -471,9 +1147,15 @@ def create_server(
     *,
     studio_dir: Path | None = None,
     workspace_dir: Path | None = None,
+    auth_token: str | None = None,
 ) -> BlueprintStudioServer:
     """Instantiate a configured ``BlueprintStudioServer`` without blocking."""
-    return BlueprintStudioServer((host, port), studio_dir=studio_dir, workspace_dir=workspace_dir)
+    return BlueprintStudioServer(
+        (host, port),
+        studio_dir=studio_dir,
+        workspace_dir=workspace_dir,
+        auth_token=auth_token,
+    )
 
 
 def run_server(
@@ -487,10 +1169,18 @@ def run_server(
     """Start the HTTP server and block until interrupted."""
     srv = create_server(host=host, port=port, studio_dir=studio_dir, workspace_dir=workspace_dir)
     actual_port = srv.server_address[1]
-    url = f"http://{host}:{actual_port}/"
+    url = f"http://{host}:{actual_port}/?token={srv.auth_token}"
+    token_path = srv.workspace_dir / ".studio-token"
+    try:
+        token_path.write_text(srv.auth_token + "\n", encoding="utf-8")
+        token_path.chmod(0o600)
+    except OSError:
+        token_path = None
     print(f"Blueprint Studio Engine v{__version__} listening on {url}")
     print(f"  Studio UI : {srv.studio_dir}")
     print(f"  Workspace : {srv.workspace_dir}")
+    if token_path is not None:
+        print(f"  Auth token: {token_path}")
     if open_browser:
         webbrowser.open(url)
     try:

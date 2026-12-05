@@ -183,6 +183,7 @@ ${JSON.stringify(th, null, 2)}
           <h2>${U.esc(th.name)}</h2>
           <div class="hint">Active theme applied live to your canvas, generated code and every document output.</div>
         </div>
+        <button class="btn" id="th-apply-tokens" title="Replace exact matching hex colors on canvas with token:<key>">${BP.icon('palette', true)}Apply theme tokens to canvas</button>
         <button class="btn primary" id="th-save-lib">${BP.icon('save', true)}Save to Library</button>
         <button class="btn" id="th-dl-json">${BP.icon('download', true)}theme.json</button>
       </div>
@@ -285,6 +286,26 @@ ${JSON.stringify(th, null, 2)}
     const delLogo = box.querySelector('#th-del-logo');
     if (delLogo) delLogo.onclick = () => { th.logo = null; changed(); TH.renderEditor(); };
 
+    box.querySelector('#th-apply-tokens').onclick = async () => {
+      if (!BP.requireEngine('Applying theme tokens to canvas layers')) return;
+      try {
+        const res = await BP.api('/api/theme/tokenize', { blueprint: BP.state.doc });
+        BP.state.doc = BP.normalizeDoc(res.blueprint);
+        BP.reindex();
+        BP.commit('Apply theme tokens to canvas');
+        BP.emit('doc');
+        BP.render.world();
+        const rep = res.report || {};
+        const count = rep.replaced || 0;
+        const byToken = rep.byToken || {};
+        const breakdown = Object.entries(byToken).map(([k, v]) => `${k}: ${v}`).join(', ');
+        BP.toast(
+          count > 0
+            ? `Mapped ${count} color(s) to theme tokens (${breakdown})`
+            : 'No exact palette hex matches found on canvas'
+        );
+      } catch (e) { BP.toast('Apply theme tokens failed: ' + e.message, true); }
+    };
     box.querySelector('#th-dl-json').onclick = () => U.download(JSON.stringify(th, null, 2), `${U.slug(th.id || th.name)}_theme.json`, 'application/json');
     box.querySelector('#th-save-lib').onclick = async () => {
       if (!BP.requireEngine('Saving themes to the workspace library')) return;

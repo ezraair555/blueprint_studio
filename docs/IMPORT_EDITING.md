@@ -1,0 +1,40 @@
+# Blueprint Studio — Document Import & Editing Fidelity
+
+Blueprint Studio lets you upload an existing document and convert it into an editable Blueprint Canvas (`blueprint.json`) so you can refine layouts, bind live Data Flow datasets, apply corporate theme tokens, and re-export across PDF, PPTX, DOCX, XLSX, HTML, and Markdown.
+
+Because every source format has different internal primitives, the importer is intentionally explicit about what becomes natively editable, what is approximated, and what is not preserved. Every import also opens an **Import Report** modal listing exact counts (`pages`, `frames`, `text`, `tables`, `charts`, `images`, and `unsupported/approximated items`) plus format-specific warnings.
+
+---
+
+## Format-by-Format Fidelity Matrix
+
+| Source Format | Becomes Editable | Approximated | Not Preserved |
+| :--- | :--- | :--- | :--- |
+| **PowerPoint** (`.pptx`, `.potx`) | Slide frames (`slide` role) with exact slide pixel size and speaker notes; positioned text boxes and solid-fill/stroked rectangles & ellipses; native tables (cells + first header cell fill); native charts (type, title, legend flag, categories, series values); lines/connectors; embedded raster images (<= 2.5 MiB); grouped shapes flattened into slide children. | Complex auto-shapes (arrows, callouts, stars, chevrons) become `rect` (or `ellipse` for ovals); text formatting takes the first non-empty run's font/size/bold/italic/color and paragraph alignment; `.potx` templates are opened by patching the OOXML content-type in memory. | Slide master placeholders without text/fill/stroke, SmartArt, animations/transitions, gradients/pattern fills, shadows, embedded audio/video/OLE objects, rotated/mixed-run rich text styling, images > 2.5 MiB. |
+| **Word** (`.docx`, `.dotx`) | Letter/A4 page frames (`page` role) using section page size and margins; paragraphs mapped to `title`, `h1`, `h2`, `h3`, or `body` text layers with first-run font family and color; tables (header + up to 30 body rows); inline DrawingML images (<= 2.5 MiB). | Flow paragraphs and tables are estimated in height and laid out sequentially into fixed page frames; large tables are capped at 30 body rows on canvas; `.dotx` content-types are patched in memory. | Headers and footers, footnotes/endnotes, multi-column sections, exact Word pagination/line wrapping, floating shapes/text boxes, tracked changes/comments, rich inline mixed styles, charts, SmartArt, images > 2.5 MiB. |
+| **Excel** (`.xlsx`, `.xltx`) | One `sheet` frame per worksheet with title and editable table node; first-cell solid fill imported as `headerFill`; starter inline ELT Extract + Publish dataset pairs created for the first 3 non-empty sheets. With **"Also save as a Data Flow source"** checked, the full raw workbook is saved under `workspace/imports/<slug>/` and wired to an `excel` Extract + Publish dataset pair. | Canvas table preview is bounded to 30 body rows × 16 columns (read up to 50 rows for non-empty scanning); workbook is opened with `data_only=True`, so cached formula values are read rather than live Excel formulas. | Excel formulas, cell-level conditional formatting, merged-cell spans, embedded charts, pivot tables, macros (`.xlsm`), images, and column widths/row heights. |
+| **CSV** (`.csv`) | One `sheet` frame with title, editable table node, and an inline starter Extract + Publish dataset pair. With **"Also save as a Data Flow source"** checked, the full raw CSV is saved under `workspace/imports/<slug>/` and wired to a `csv` Extract + Publish dataset pair so the pipeline reads all rows. | Canvas table preview is capped at 30 body rows × 16 columns; UTF-8 decoding with replacement characters for invalid bytes; standard comma delimiter parsing. | Non-comma delimiters (tab/semicolon) in the initial canvas preview (you can change the delimiter on the saved CSV Extract node in Data Flow), formatting/types (all canvas cells are strings until parsed by DuckDB/pandas). |
+| **HTML** (`.html`, `.htm`) | One `web` frame (1280 px wide, auto-height) containing editable `h1`/`h2`/`h3`/`p` text layers, `ul`/`ol` bulleted text layers, `hr` dividers, `table` nodes (up to 30 body rows), and embedded `data:image/` `<img>` layers. | Semantic document flow is stacked vertically inside a single fixed-width `web` frame with estimated line heights; tables capped at 30 body rows; `<script>`, `<style>`, and `<noscript>` tags are stripped. | CSS Grid/Flexbox layouts, absolute positioning, external `http(s)` or relative-path images (non-`data:image/`), `<svg>`, `<canvas>`, forms/inputs, interactive scripts, and inline rich text spans. |
+| **PDF** (`.pdf`) | One frame per PDF page matching `/MediaBox` dimensions (`page` or `slide` role based on aspect ratio) with positioned `text` layers parsed from uncompressed or `FlateDecode` `BT ... ET` content streams (position, font size, basic bold detection). | Text box widths/heights are estimated from font size and character count; PDF literal strings are decoded via `latin-1`. If no extractable text streams exist (e.g., scanned PDFs), a blank Letter frame is created with a warning. | Vector drawings/shapes, embedded images, tables (cells appear as separate text runs), charts, annotations/form fields, CID/ToUnicode/custom-encoded fonts, encrypted PDFs, and scanned/OCR-only pages. |
+
+---
+
+## Saving Tabular Imports as Data Flow Sources
+
+When importing `.csv`, `.xlsx`, or `.xltx` files in the Studio UI:
+
+1. Check **"Also save as a Data Flow source (extract + publish dataset)"** in the Import modal (enabled by default for tabular files).
+2. The server validates the 25 MiB upload cap, sanitizes the filename, and writes the full raw file strictly inside `workspace/imports/<slug>/<safe-filename>` (appending `_2`, `_3`, etc. on collision; custom caller-supplied output paths are rejected).
+3. The UI appends a real `csv` or `excel` **Extract** node connected to a **Publish -> Dataset** node below any existing pipeline nodes.
+4. Unlike the 30-row canvas table preview, the Data Flow extract node reads the **entire** saved file through DuckDB/pandas so KPIs, aggregations, charts, and full Excel exports use every row.
+
+---
+
+## Connecting Imported Colors to Your Theme
+
+Imported `.pptx`, `.docx`, and `.xlsx` files often carry hardcoded hex colors (for example `#1F3A93` or `#1E272E`). By default, editing your corporate theme later will only update layers that reference `token:<key>`.
+
+To connect an imported document to your theme:
+1. Leave **"Also extract & apply corporate theme"** checked during import (or select an existing corporate theme in **Themes**).
+2. Open the **Themes** workspace and click **Apply theme tokens to canvas** (`POST /api/theme/tokenize`).
+3. Every exact hex match in `fill`, `stroke`, `color`, `headerFill`, `headerColor`, and chart series `color` is replaced with `token:<key>`, while non-matching colors are left untouched.

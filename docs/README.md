@@ -63,8 +63,16 @@ A useful way to remember it:
 | `workspace/projects/` | Saved `*.blueprint.json` projects. |
 | `workspace/themes/` | Saved themes (`theme.json` + `THEME.md`). |
 | `workspace/output/` | Generated artifacts from the Studio. |
+| `workspace/workflows/` | Portable workflow directories with prompts, runbooks, and manifests. |
+| `workspace/versions/` | Immutable blueprint snapshots and review history. |
+| `workspace/scenarios/` | Captured parameter/metric scenarios for comparison. |
+| `workspace/templates/` | Reusable frame templates. |
+| `workspace/imports/` | CSV/Excel sources saved from document imports. |
 | `docs/SCHEMA.md` | Canonical v2 data contract. |
 | `docs/AGENT_INTERFACE.md` | JSON-only agent API and CLI contract. |
+| `docs/DOCUMENT_WORKFLOW.md` | Design + Data Flow + Theme → agent-ready workflow. |
+| `docs/FIGMA_IMPORT.md` | `.fig`, `.svg`, and Figma URL import. |
+| `docs/TRUST_AND_QA.md` | Certified metrics, lineage, QA, review, scenarios, and templates. |
 | `docs/GOVERNANCE.md` | Constitution, tasks, checklist, and bundle manifest rules. |
 | `constitution.md` | Workspace engineering rules applied to every bundle. |
 | `docs/REPO_REVIEW.md` | Repository review and agent-readiness notes. |
