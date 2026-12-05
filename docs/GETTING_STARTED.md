@@ -23,7 +23,7 @@ python -m pip install -r requirements.txt
 python run_studio.py --open
 ```
 
-On Ubuntu/Beelink, the included setup script does the same thing:
+On Ubuntu/Linux, the included setup script does the same thing:
 
 ```bash
 bash setup_ubuntu.sh
@@ -42,7 +42,7 @@ If port `8765` is already in use, choose another port:
 python run_studio.py --port 8790 --open
 ```
 
-> On the Beelink installation, Blueprint Studio uses port `8790` because Graphify already owns `8765`. Use the URL shown by your launcher or service.
+> If port `8765` is already in use, Blueprint Studio may run on another port (for example `8790`). Use the URL shown by your launcher or service.
 
 The top-right **Engine** pill should say **Engine online**. If it says **Engine offline**, the browser UI can still be used for design, but rendering, pipeline execution, and `.zip` bundles need the Python engine running.
 

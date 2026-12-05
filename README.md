@@ -83,7 +83,7 @@ New to Blueprint Studio? Start with the guided path:
 
 The one-slide starter project is at [`examples/templates/executive-kpi-brief.blueprint.json`](examples/templates/executive-kpi-brief.blueprint.json).
 
-## Quick Start (Windows & Ubuntu / Beelink)
+## Quick Start (Windows & Ubuntu / Linux)
 
 Blueprint Studio uses **one shared cross-platform codebase** (`studio/` + `engine/`) with native launchers for both operating systems so both stay in sync automatically.
 
@@ -96,24 +96,24 @@ It creates `.venv` if needed, installs `requirements.txt`, starts the local engi
 
 You can also launch directly with `python run_studio.py --port 8050 --open` (or `start_studio.bat` on port `8765`).
 
-### Ubuntu / Linux (Beelink)
+### Ubuntu / Linux
 1. **Export from Windows** (or sync the repo via Git):
    ```powershell
    & "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" export_ubuntu.py --include-workspace
    ```
    This creates `dist/BluePrintStudio-ubuntu.tar.gz` with Unix line endings and executable permissions pre-set.
-2. **Copy to your Beelink & install once**:
+2. **Copy to your Linux host & install once**:
    ```bash
    tar -xzf BluePrintStudio-ubuntu.tar.gz
    cd BluePrintStudio
    ./setup_ubuntu.sh
    ```
-3. **Run on Beelink**:
+3. **Run on Linux**:
    ```bash
    ./start_studio.sh          # localhost only (http://127.0.0.1:8765)
-   ./start_studio.sh --lan    # accessible from your Windows browser (http://<beelink-ip>:8765)
+   ./start_studio.sh --lan    # accessible from another machine (http://<linux-host-ip>:8765)
    ```
-   To auto-start on Beelink boot as a background service:
+   To auto-start on Linux boot as a background service:
    ```bash
    ./setup_ubuntu.sh --service
    ```
