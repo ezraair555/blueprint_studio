@@ -51,6 +51,36 @@
   let generatedCode = '';
   let lastRun = null;
 
+  // Data Flow selection: flowSel is the primary/edited card, flowSelSet is the
+  // full multi-selection (Ctrl/Cmd-click toggles). Keep them in sync here.
+  function flowSelectedIds() {
+    const ui = BP.state.ui;
+    if (!Array.isArray(ui.flowSelSet)) ui.flowSelSet = [];
+    const nodes = pipe().nodes || [];
+    const valid = ui.flowSelSet.filter(id => nodes.some(n => n.id === id));
+    if (valid.length !== ui.flowSelSet.length) ui.flowSelSet = valid;
+    if (ui.flowSel && !valid.includes(ui.flowSel)) ui.flowSel = valid[valid.length - 1] || null;
+    return valid;
+  }
+
+  function setFlowSelection(ids, primary) {
+    const nodes = pipe().nodes || [];
+    const valid = Array.from(new Set(ids || [])).filter(id => nodes.some(n => n.id === id));
+    BP.state.ui.flowSelSet = valid;
+    BP.state.ui.flowSel = primary != null && valid.includes(primary) ? primary : (valid[valid.length - 1] || null);
+  }
+
+  function clearFlowSelection() {
+    BP.state.ui.flowSel = null;
+    BP.state.ui.flowSelSet = [];
+  }
+
+  function toggleFlowSelection(id) {
+    const cur = flowSelectedIds();
+    if (cur.includes(id)) setFlowSelection(cur.filter(x => x !== id), BP.state.ui.flowSel === id ? null : BP.state.ui.flowSel);
+    else setFlowSelection([...cur, id], id);
+  }
+
   function summaryText(n) {
     const c = n.config || {};
     if (c.path) return c.path;
@@ -190,7 +220,7 @@
         config: meta.def(), x: 60 + (idx % 4) * 260, y: 60 + Math.floor(idx / 4) * 140, note: ''
       };
       p.nodes.push(node);
-      BP.state.ui.flowSel = node.id;
+      setFlowSelection([node.id], node.id);
       selEdgeId = null;
       BP.commit('Add flow node');
       F.render();
@@ -217,7 +247,7 @@
     const list = items.map(b => `<button class="pal-item" draggable="true" data-block="${U.esc(b.slug)}" title="${U.esc((b.outputs || []).join(', '))}">`
       + `<span class="fic fic-block" style="background:#2563eb;color:#fff">&#9660;</span><span>${U.esc(b.name)}</span></button>`).join('');
     host.innerHTML = list
-      + '<button class="pal-item" data-block-save="1" title="Save the selected node and everything upstream of it">'
+      + '<button class="pal-item" data-block-save="1" title="Save the selected nodes and everything upstream of them">'
       + '<span class="fic" style="background:#8a8f98">＋</span><span>Save upstream as block…</span></button>'
       + (items.length ? '' : '<span class="palette-empty">No saved blocks yet.</span>');
     host.querySelectorAll('[data-block]').forEach(b => {
@@ -253,7 +283,7 @@
         }
       }
       BP.state.doc = res.blueprint;
-      if (res.inserted.nodes.length) BP.state.ui.flowSel = res.inserted.nodes[0].id;
+      if (res.inserted.nodes.length) setFlowSelection(res.inserted.nodes.map(n => n.id), res.inserted.nodes[0].id);
       BP.commit('Insert block');
       F.render();
       BP.toast(`Inserted ${res.inserted.nodes.length} nodes`);
@@ -263,10 +293,10 @@
   };
 
   F.saveBlockFromSelection = async function () {
-    const selected = BP.state.ui.flowSel;
-    if (!selected) { BP.toast('Select a node first'); return; }
+    const selected = flowSelectedIds();
+    if (!selected.length) { BP.toast('Select at least one node first'); return; }
     const p = pipe();
-    const keep = new Set([selected]);
+    const keep = new Set(selected);
     let grew = true;
     while (grew) {
       grew = false;
@@ -293,9 +323,25 @@
     p.nodes = p.nodes.filter(x => x.id !== id);
     p.edges = p.edges.filter(e => e.from !== id && e.to !== id);
     if (BP.state.ui.flowSel === id) BP.state.ui.flowSel = null;
+    const remaining = flowSelectedIds().filter(x => x !== id);
+    setFlowSelection(remaining);
     BP.commit('Delete flow node');
     F.render();
     BP.toast(`Deleted "${n.name}"`);
+  }
+
+  function deleteSelectedNodes() {
+    const ids = flowSelectedIds();
+    if (!ids.length) return;
+    if (ids.length === 1) { deleteNode(ids[0]); return; }
+    const p = pipe();
+    const drop = new Set(ids);
+    p.nodes = p.nodes.filter(n => !drop.has(n.id));
+    p.edges = p.edges.filter(e => !drop.has(e.from) && !drop.has(e.to));
+    clearFlowSelection();
+    BP.commit(`Delete ${ids.length} flow nodes`);
+    F.render();
+    BP.toast(`Deleted ${ids.length} nodes`);
   }
 
   function deleteEdge(id) {
@@ -319,11 +365,48 @@
     copy.x = src.x + 30;
     copy.y = src.y + 30;
     p.nodes.push(copy);
-    BP.state.ui.flowSel = copy.id;
+    setFlowSelection([copy.id], copy.id);
     selEdgeId = null;
     BP.commit('Duplicate flow node');
     F.render();
     BP.toast(`Duplicated "${src.name}"`);
+  }
+
+  function duplicateSelectedNodes() {
+    const ids = flowSelectedIds();
+    if (!ids.length) return;
+    if (ids.length === 1) { duplicateNode(ids[0]); return; }
+    const p = pipe();
+    const selected = new Set(ids);
+    const source = p.nodes.filter(n => selected.has(n.id));
+    if (!source.length) return;
+    const idMap = new Map();
+    const used = new Set(p.nodes.map(n => n.name));
+    const copies = source.map(src => {
+      const copy = U.clone(src);
+      copy.id = U.uid('p');
+      idMap.set(src.id, copy.id);
+      const base = U.ident(src.name + '_copy');
+      let name = base;
+      let suffix = 2;
+      while (used.has(name)) name = U.ident(base + '_' + suffix++);
+      used.add(name);
+      copy.name = name;
+      copy.x = src.x + 30;
+      copy.y = src.y + 30;
+      return copy;
+    });
+    const newEdges = [];
+    p.edges.forEach(e => {
+      if (idMap.has(e.from) && idMap.has(e.to)) newEdges.push({ id: U.uid('e'), from: idMap.get(e.from), to: idMap.get(e.to) });
+    });
+    p.nodes.push(...copies);
+    p.edges.push(...newEdges);
+    setFlowSelection(copies.map(n => n.id), idMap.get(BP.state.ui.flowSel));
+    selEdgeId = null;
+    BP.commit(`Duplicate ${copies.length} flow nodes`);
+    F.render();
+    BP.toast(`Duplicated ${copies.length} nodes`);
   }
 
   function disconnectNode(id, dir) {
@@ -352,7 +435,7 @@
       note: ''
     };
     p.nodes.push(node);
-    BP.state.ui.flowSel = node.id;
+    setFlowSelection([node.id], node.id);
     selEdgeId = null;
     BP.commit('Add flow node');
     F.render();
@@ -375,7 +458,7 @@
     p.nodes.push(node);
     const idx = p.edges.indexOf(ed);
     p.edges.splice(idx, 1, { id: U.uid('e'), from: ed.from, to: node.id }, { id: U.uid('e'), from: node.id, to: ed.to });
-    BP.state.ui.flowSel = node.id;
+    setFlowSelection([node.id], node.id);
     selEdgeId = null;
     BP.commit('Insert flow node');
     F.render();
@@ -451,7 +534,7 @@
         ev.stopPropagation();
         if (ev.target.closest('[data-edel]')) { deleteEdge(id); return; }
         selEdgeId = id;
-        BP.state.ui.flowSel = null;
+        clearFlowSelection();
         F.renderNodes();
         F.renderEdges();
         F.renderInspector();
@@ -464,7 +547,7 @@
         ev.preventDefault();
         ev.stopPropagation();
         selEdgeId = id;
-        BP.state.ui.flowSel = null;
+        clearFlowSelection();
         F.renderNodes();
         F.renderEdges();
         F.renderInspector();
@@ -478,11 +561,11 @@
     const box = document.getElementById('flow-nodes');
     if (!box) return;
     const p = pipe();
-    const sel = BP.state.ui.flowSel;
+    const sel = new Set(flowSelectedIds());
     box.innerHTML = (p.nodes || []).map(n => {
       const km = KIND_META[n.kind] || KIND_META.transform;
       const om = opMeta(n.op);
-      return `<div class="fnode${sel === n.id ? ' sel' : ''}" data-fn="${U.esc(n.id)}" style="left:${n.x}px;top:${n.y}px">
+      return `<div class="fnode${sel.has(n.id) ? ' sel' : ''}" data-fn="${U.esc(n.id)}" style="left:${n.x}px;top:${n.y}px">
         ${n.kind !== 'extract' ? `<div class="port in" data-in="${U.esc(n.id)}" title="Input port"></div>` : ''}
         <div class="fh">
           <div class="fic" style="background:${km.color}">${BP.icon(om.icon, true)}</div>
@@ -509,7 +592,7 @@
       const menuBtn = el.querySelector('[data-fmenu]');
       if (menuBtn) menuBtn.addEventListener('click', e => {
         e.stopPropagation();
-        BP.state.ui.flowSel = id; selEdgeId = null;
+        setFlowSelection([id], id); selEdgeId = null;
         F.renderNodes(); F.renderEdges(); F.renderInspector();
         const r = menuBtn.getBoundingClientRect();
         openNodeMenu(r.left, r.bottom + 4, node);
@@ -518,12 +601,19 @@
       const bodyBtn = el.querySelector('[data-fbody]');
       if (bodyBtn) bodyBtn.addEventListener('click', e => {
         e.stopPropagation();
-        BP.state.ui.flowSel = id; selEdgeId = null;
+        if (e.ctrlKey || e.metaKey) {
+          toggleFlowSelection(id);
+          selEdgeId = null;
+          F.renderNodes(); F.renderEdges(); F.renderInspector();
+          return;
+        }
+        setFlowSelection([id], id); selEdgeId = null;
         F.renderNodes(); F.renderEdges(); F.renderInspector();
         openNodeConfigModal(node);
       });
 
       el.addEventListener('dblclick', e => {
+        if (e.ctrlKey || e.metaKey) return;
         if (e.target.closest('.fact') || e.target.closest('.port')) return;
         e.stopPropagation();
         openNodeConfigModal(node);
@@ -532,7 +622,7 @@
       el.addEventListener('contextmenu', e => {
         e.preventDefault();
         e.stopPropagation();
-        BP.state.ui.flowSel = id; selEdgeId = null;
+        setFlowSelection([id], id); selEdgeId = null;
         F.renderNodes(); F.renderEdges(); F.renderInspector();
         openNodeMenu(e.clientX, e.clientY, node);
       });
@@ -540,24 +630,54 @@
       el.addEventListener('pointerdown', e => {
         if (e.button !== 0) return;
         if (e.target.closest('[data-out]') || e.target.closest('[data-in]') || e.target.closest('.fact') || e.target.closest('[data-fbody]')) return;
-        BP.state.ui.flowSel = id; selEdgeId = null;
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) {
+          toggleFlowSelection(id);
+          selEdgeId = null;
+          F.renderNodes(); F.renderEdges(); F.renderInspector();
+          return;
+        }
+        const wasSelected = flowSelectedIds().includes(id);
+        if (!wasSelected) setFlowSelection([id], id);
+        else BP.state.ui.flowSel = id;
+        selEdgeId = null;
+        const ids = flowSelectedIds();
+        const orig = new Map(ids.map(sid => {
+          const sn = p.nodes.find(x => x.id === sid);
+          return [sid, { x: sn.x, y: sn.y }];
+        }));
         F.renderInspector();
         F.renderEdges();
-        box.querySelectorAll('.fnode').forEach(x => x.classList.toggle('sel', x.dataset.fn === id));
-        const sx = e.clientX, sy = e.clientY, ox = node.x, oy = node.y;
+        box.querySelectorAll('.fnode').forEach(x => x.classList.toggle('sel', ids.includes(x.dataset.fn)));
+        const sx = e.clientX, sy = e.clientY, base = orig.get(id);
         let moved = false;
         const move = (ev) => {
           const dx = ev.clientX - sx, dy = ev.clientY - sy;
           if (!moved && Math.hypot(dx, dy) < 3) return;
           moved = true;
-          node.x = Math.max(10, Math.round((ox + dx) / 10) * 10);
-          node.y = Math.max(10, Math.round((oy + dy) / 10) * 10);
-          el.style.left = node.x + 'px'; el.style.top = node.y + 'px';
+          let mx = Math.max(10, Math.round((base.x + dx) / 10) * 10) - base.x;
+          let my = Math.max(10, Math.round((base.y + dy) / 10) * 10) - base.y;
+          orig.forEach(o => {
+            mx = Math.max(mx, 10 - o.x);
+            my = Math.max(my, 10 - o.y);
+          });
+          orig.forEach((o, sid) => {
+            const sn = p.nodes.find(x => x.id === sid);
+            if (!sn) return;
+            sn.x = o.x + mx;
+            sn.y = o.y + my;
+            const moving = box.querySelector(`[data-fn="${CSS.escape(sid)}"]`);
+            if (moving) { moving.style.left = sn.x + 'px'; moving.style.top = sn.y + 'px'; }
+          });
           F.renderEdges();
         };
         const up = () => {
           window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
-          if (moved) BP.commit('Move flow node');
+          if (moved) BP.commit(ids.length > 1 ? `Move ${ids.length} flow nodes` : 'Move flow node');
+          else if (wasSelected && ids.length > 1) {
+            setFlowSelection([id], id);
+            F.renderNodes(); F.renderEdges(); F.renderInspector();
+          }
         };
         window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
       });
@@ -864,6 +984,7 @@
       </div>`;
       return;
     }
+    const multiCount = flowSelectedIds().length;
     const ins = p.edges.filter(e => e.to === n.id);
     const outs = p.edges.filter(e => e.from === n.id);
 
@@ -877,6 +998,7 @@
             <button class="icon-btn" id="f-del-node" title="Delete node">${BP.icon('trash', true)}</button>
           </div>
         </div>
+        ${multiCount > 1 ? `<div class="hint" style="margin-bottom:10px">${multiCount} nodes selected — editing <b>${U.esc(n.name)}</b>. Drag any selected card to move the group.</div>` : ''}
         <div class="field"><label>Relation / Dataset name</label><input class="inp mono" id="f-name" value="${U.esc(n.name)}" /></div>
         <div class="field"><label>Notes</label><input class="inp" id="f-note" value="${U.esc(n.note || '')}" placeholder="Optional comment" /></div>
       </div>
@@ -1094,7 +1216,7 @@
   F.focusNode = function (id) {
     const n = (pipe().nodes || []).find(x => x.id === id);
     if (!n) return false;
-    BP.state.ui.flowSel = id;
+    setFlowSelection([id], id);
     selEdgeId = null;
     F.renderNodes();
     F.renderEdges();
@@ -1128,7 +1250,7 @@
     const vp = document.getElementById('flow-viewport');
     vp.addEventListener('pointerdown', e => {
       if (e.target.id === 'flow-viewport' || e.target.id === 'flow-world' || e.target.id === 'flow-edges') {
-        BP.state.ui.flowSel = null; selEdgeId = null; F.renderNodes(); F.renderEdges(); F.renderInspector();
+        clearFlowSelection(); selEdgeId = null; F.renderNodes(); F.renderEdges(); F.renderInspector();
       }
     });
     vp.addEventListener('dragover', e => {
@@ -1181,12 +1303,13 @@
       const k = e.key.toLowerCase();
       if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) BP.redo(); else BP.undo(); return; }
       if (mod && k === 'y') { e.preventDefault(); BP.redo(); return; }
-      if (mod && k === 'd' && BP.state.ui.flowSel) { e.preventDefault(); duplicateNode(BP.state.ui.flowSel); return; }
+      if (mod && k === 'a') { e.preventDefault(); setFlowSelection((pipe().nodes || []).map(n => n.id)); selEdgeId = null; F.renderNodes(); F.renderEdges(); F.renderInspector(); return; }
+      if (mod && k === 'd' && flowSelectedIds().length) { e.preventDefault(); duplicateSelectedNodes(); return; }
       if (k === 'delete' || k === 'backspace') {
         if (selEdgeId) { e.preventDefault(); deleteEdge(selEdgeId); }
-        else if (BP.state.ui.flowSel) { e.preventDefault(); deleteNode(BP.state.ui.flowSel); }
+        else if (flowSelectedIds().length) { e.preventDefault(); deleteSelectedNodes(); }
       }
-      if (k === 'escape') { BP.state.ui.flowSel = null; selEdgeId = null; F.renderNodes(); F.renderEdges(); F.renderInspector(); }
+      if (k === 'escape') { clearFlowSelection(); selEdgeId = null; F.renderNodes(); F.renderEdges(); F.renderInspector(); }
     });
     document.querySelectorAll('#flow-drawer-tabs button').forEach(b => b.onclick = () => {
       drawerTab = b.dataset.dtab; updateDrawerTabs(); F.renderDrawer();

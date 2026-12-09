@@ -596,7 +596,7 @@
     ui: {
       ws: 'design', pageId: null, selection: [], tool: 'select', framePreset: 'slide-16x9',
       zoom: 0.5, panX: 80, panY: 80, enteredGroup: null, leftTab: 'layers', rightTab: 'design',
-      showGrid: false, snap: true, expanded: {}, flowSel: null, uiTheme: 'dark'
+      showGrid: false, snap: true, expanded: {}, flowSel: null, flowSelSet: [], uiTheme: 'dark'
     },
     engine: { online: false, caps: {}, base: '' }
   };

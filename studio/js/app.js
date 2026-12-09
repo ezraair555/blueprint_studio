@@ -24,6 +24,7 @@
     const pipeline = BP.state.doc.pipeline || {};
     const target = (pipeline.nodes || []).find(n => n.op === 'dataset' && n.name === dataset);
     BP.state.ui.flowSel = target ? target.id : null;
+    BP.state.ui.flowSelSet = target ? [target.id] : [];
     A.switchWorkspace('flow');
     if (!target) {
       BP.toast(`No Publish → Dataset card named “${dataset}”. Add one in Data Flow.`, true);
