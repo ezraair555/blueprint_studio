@@ -25,7 +25,7 @@ from typing import Any
 from .model import slugify
 
 BLOCK_SCHEMA = "blueprint-studio/block/1"
-PARAM_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+PARAM_RE = re.compile(r"\$\{([A-Za-z0-9_.-]+)\}")
 ID_RE = re.compile(r"^p(\d+)$")
 
 
@@ -85,16 +85,6 @@ def list_blocks(workspace_dir: str | Path) -> dict[str, Any]:
     return {"ok": True, "action": "blocks", "count": len(items), "blocks": items}
 
 
-def _collect_config_paths(nodes: list[dict[str, Any]]) -> list[str]:
-    paths = []
-    for node in nodes:
-        config = node.get("config") or {}
-        value = config.get("path")
-        if isinstance(value, str) and value.startswith("data/"):
-            paths.append(value)
-    return paths
-
-
 def save_block(
     blueprint: dict[str, Any],
     node_ids: list[str],
@@ -109,7 +99,7 @@ def save_block(
     pipe = blueprint.get("pipeline") or {}
     nodes = [n for n in pipe.get("nodes") or [] if isinstance(n, dict)]
     edges = [e for e in pipe.get("edges") or [] if isinstance(e, dict)]
-    wanted = [str(i) for i in node_ids]
+    wanted = list(dict.fromkeys(str(i) for i in node_ids))
     chosen = [n for n in nodes if str(n.get("id")) in wanted]
     if not chosen:
         return _err("block_save", "no_nodes", "No matching pipeline nodes were selected.")
@@ -152,8 +142,8 @@ def save_block(
     ]
 
     target = _block_dir(workspace_dir, slug)
+    target.mkdir(parents=True, exist_ok=True)
     data_dir = target / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
     base = Path(base_dir).expanduser().resolve() if base_dir else None
     copied: list[str] = []
     for node in local_nodes:
@@ -165,8 +155,10 @@ def save_block(
         if not src or not src.is_file():
             warnings.append({"code": "missing_asset", "path": value, "node": node.get("id")})
             continue
+        data_dir.mkdir(parents=True, exist_ok=True)
         dest = data_dir / src.name
-        shutil.copy2(src, dest)
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
         config["path"] = f"data/{src.name}"
         copied.append(src.name)
 
@@ -301,6 +293,8 @@ def insert_block(
             added_edges += 1
         else:
             warnings.append({"code": "ambiguous_root", "roots": [str(r.get("id")) for r in roots]})
+    elif after:
+        warnings.append({"code": "unknown_after_node", "after": str(after)})
 
     declared = {str(p.get("name")): p for p in bp.get("params") or [] if isinstance(p, dict)}
     params_added: list[str] = []
@@ -310,6 +304,7 @@ def insert_block(
         pname = str(param.get("name"))
         if pname not in declared:
             bp.setdefault("params", []).append(dict(param))
+            declared[pname] = param
             params_added.append(pname)
         elif str(declared[pname].get("type")) != str(param.get("type")):
             warnings.append({"code": "param_type_mismatch", "param": pname})

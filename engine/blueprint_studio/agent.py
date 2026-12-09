@@ -48,7 +48,7 @@ from .model import (
 )
 from .library import capture_scenario, compare_scenarios, list_scenarios, list_templates, load_template, save_template
 from .metrics import compute_metrics, normalize_metrics, validate_metrics
-from .pipeline.runner import preview_datasets
+from .pipeline.runner import dryrun_pipeline, preview_datasets
 from .pipeline.runner import run_pipeline as execute_pipeline
 from .qa import run_document_qa
 from .render import render_format
@@ -82,6 +82,7 @@ ACTION_NAMES = (
     "checklist",
     "build",
     "pipeline",
+    "dryrun",
     "theme_extract",
     "bundle",
     "save",
@@ -718,6 +719,21 @@ def pipeline(
         return _error("pipeline", exc)
 
 
+def dryrun(
+    source: str | Path | dict[str, Any],
+    *,
+    params: dict[str, Any] | None = None,
+    base_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Validate pipeline SQL and schemas in dependency order without scanning data."""
+    try:
+        bp, path = _load_source(source)
+        root = Path(base_dir).expanduser().resolve() if base_dir is not None else _base_dir(path)
+        return dryrun_pipeline(bp, params=dict(params or {}), base_dir=root)
+    except Exception as exc:
+        return _error("dryrun", exc)
+
+
 def theme_extract(
     files: Sequence[str | Path] | str | Path,
     *,
@@ -1183,6 +1199,12 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 params=kwargs.get("params"),
                 preview_rows=int(kwargs.get("preview_rows", 10)),
             )
+        if action == "dryrun":
+            return dryrun(
+                kwargs["blueprint"],
+                params=kwargs.get("params"),
+                base_dir=kwargs.get("base_dir"),
+            )
         if action == "theme_extract":
             return theme_extract(kwargs["files"], name=kwargs["name"], out=kwargs["out"])
         if action == "bundle":
@@ -1360,6 +1382,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_pipe.add_argument("blueprint", help="Path to *.blueprint.json")
     p_pipe.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
     p_pipe.add_argument("--rows", type=int, default=10, help="Preview rows per dataset")
+
+    p_dry = sub.add_parser("dryrun", parents=[common], help="Validate pipeline SQL and schemas without scanning data.")
+    p_dry.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_dry.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
+    p_dry.add_argument("--base-dir", default=None, help="Optional base directory for relative data/assets")
 
     p_theme = sub.add_parser("theme-extract", parents=[common], help="Extract theme.json + THEME.md.")
     p_theme.add_argument("files", nargs="+", help="Sample files")
@@ -1548,6 +1575,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 blueprint=args.blueprint,
                 params=_params_from_items(args.param),
                 preview_rows=args.rows,
+            )
+        elif action == "dryrun":
+            result = run(
+                action,
+                blueprint=args.blueprint,
+                params=_params_from_items(args.param),
+                base_dir=args.base_dir,
             )
         elif action == "theme-extract":
             result = run("theme_extract", files=args.files, name=args.name, out=args.out)

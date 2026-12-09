@@ -126,3 +126,23 @@ def test_list_blocks_reports_outputs(tmp_path: Path):
     assert item["name"] == "Headcount"
     assert item["outputs"] == ["headcount"]
     assert item["nodeCount"] == 3
+
+
+def test_save_block_dedupes_node_ids_and_skips_empty_data_dir(tmp_path: Path):
+    res = save_block(_blueprint(), ["p1", "p1", "p2", "p3"], "headcount", tmp_path)
+    assert res["ok"] is True
+    assert res["nodes"] == 3
+    assert not (tmp_path / "blocks" / "headcount" / "data").exists()
+
+
+def test_insert_block_warns_on_unknown_after_node(tmp_path: Path):
+    save_block(_blueprint(), ["p1", "p2", "p3"], "headcount", tmp_path)
+    target = {
+        "schema": "blueprint-studio/2",
+        "meta": {"name": "T", "slug": "t"},
+        "pages": [],
+        "pipeline": {"engine": "duckdb", "nodes": [], "edges": []},
+    }
+    res = insert_block(target, "headcount", tmp_path, after="missing_node")
+    assert res["ok"] is True
+    assert {"code": "unknown_after_node", "after": "missing_node"} in res["warnings"]
