@@ -146,3 +146,48 @@ def test_insert_block_warns_on_unknown_after_node(tmp_path: Path):
     res = insert_block(target, "headcount", tmp_path, after="missing_node")
     assert res["ok"] is True
     assert {"code": "unknown_after_node", "after": "missing_node"} in res["warnings"]
+
+
+def test_save_block_rejects_asset_path_traversal(tmp_path: Path):
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    secret = tmp_path / "secret.csv"
+    secret.write_text("a\n1\n", encoding="utf-8")
+    bp = _blueprint()
+    bp["pipeline"]["nodes"][0]["op"] = "csv"
+    bp["pipeline"]["nodes"][0]["config"] = {"path": "data/../../secret.csv"}
+
+    res = save_block(bp, ["p1", "p2", "p3"], "traversal", tmp_path, base_dir=projects)
+    assert res["ok"] is True
+    assert res["assets"] == []
+    assert {"code": "invalid_asset_path", "path": "data/../../secret.csv", "node": "b1"} in res["warnings"]
+
+
+def test_insert_block_handles_null_pipeline_and_params(tmp_path: Path):
+    save_block(_blueprint(), ["p1", "p2", "p3"], "headcount", tmp_path)
+    target = {
+        "schema": "blueprint-studio/2",
+        "meta": {"name": "Nulls", "slug": "nulls"},
+        "pages": [],
+        "params": None,
+        "pipeline": None,
+    }
+    res = insert_block(target, "headcount", tmp_path)
+    assert res["ok"] is True
+    assert len(res["blueprint"]["pipeline"]["nodes"]) == 3
+    assert res["paramsAdded"] == ["period"]
+
+
+def test_list_and_load_block_ignore_non_object_json(tmp_path: Path):
+    bad_dir = tmp_path / "blocks" / "bad"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "block.json").write_text("[]", encoding="utf-8")
+
+    listed = list_blocks(tmp_path)
+    assert listed["count"] == 0
+
+    try:
+        load_block(tmp_path, "bad")
+        assert False, "Expected ValueError for non-object block.json"
+    except ValueError as exc:
+        assert "expected JSON object" in str(exc)

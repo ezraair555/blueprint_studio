@@ -52,6 +52,8 @@ def load_block(workspace_dir: str | Path, slug: str) -> dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(f"block not found: {slug} ({path})")
     doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        raise ValueError(f"invalid block document in {path}: expected JSON object")
     if doc.get("schema") != BLOCK_SCHEMA:
         raise ValueError(f"unsupported block schema: {doc.get('schema')!r}")
     if not isinstance(doc.get("nodes"), list) or not doc["nodes"]:
@@ -68,7 +70,7 @@ def list_blocks(workspace_dir: str | Path) -> dict[str, Any]:
                 doc = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            if doc.get("schema") != BLOCK_SCHEMA:
+            if not isinstance(doc, dict) or doc.get("schema") != BLOCK_SCHEMA:
                 continue
             items.append(
                 {
@@ -136,10 +138,15 @@ def save_block(
             if param not in declared:
                 warnings.append({"code": "undeclared_param", "param": param, "node": node.get("id")})
 
-    block_params = [
-        dict(p) for p in blueprint.get("params") or []
-        if isinstance(p, dict) and str(p.get("name")) in used
-    ]
+    block_params: list[dict[str, Any]] = []
+    seen_params: set[str] = set()
+    for p in blueprint.get("params") or []:
+        if not isinstance(p, dict):
+            continue
+        pname = str(p.get("name") or "")
+        if pname in used and pname not in seen_params:
+            seen_params.add(pname)
+            block_params.append(dict(p))
 
     target = _block_dir(workspace_dir, slug)
     target.mkdir(parents=True, exist_ok=True)
@@ -151,13 +158,19 @@ def save_block(
         value = config.get("path")
         if not (isinstance(value, str) and value.startswith("data/")):
             continue
-        src = (base / value) if base else None
-        if not src or not src.is_file():
+        if base is None:
+            warnings.append({"code": "missing_asset", "path": value, "node": node.get("id")})
+            continue
+        src = (base / value).resolve()
+        if not src.is_relative_to(base):
+            warnings.append({"code": "invalid_asset_path", "path": value, "node": node.get("id")})
+            continue
+        if not src.is_file():
             warnings.append({"code": "missing_asset", "path": value, "node": node.get("id")})
             continue
         data_dir.mkdir(parents=True, exist_ok=True)
         dest = data_dir / src.name
-        if src.resolve() != dest.resolve():
+        if src != dest.resolve():
             shutil.copy2(src, dest)
         config["path"] = f"data/{src.name}"
         copied.append(src.name)
@@ -219,9 +232,18 @@ def insert_block(
         return _err("block_insert", "load_failed", str(exc))
 
     bp = copy.deepcopy(blueprint)
-    pipe = bp.setdefault("pipeline", {"engine": "duckdb", "nodes": [], "edges": []})
-    nodes = pipe.setdefault("nodes", [])
-    edges = pipe.setdefault("edges", [])
+    pipe = bp.get("pipeline")
+    if not isinstance(pipe, dict):
+        pipe = {"engine": "duckdb", "nodes": [], "edges": []}
+        bp["pipeline"] = pipe
+    nodes = pipe.get("nodes")
+    if not isinstance(nodes, list):
+        nodes = []
+        pipe["nodes"] = nodes
+    edges = pipe.get("edges")
+    if not isinstance(edges, list):
+        edges = []
+        pipe["edges"] = edges
 
     existing_names = {str(n.get("name")) for n in nodes if isinstance(n, dict)}
     published = {str(n.get("name")) for n in nodes if isinstance(n, dict) and n.get("kind") == "publish"}
@@ -253,10 +275,14 @@ def insert_block(
         id_map[str(node.get("id"))] = make_id()
 
     after_node = next((n for n in nodes if str(n.get("id")) == str(after)), None) if after else None
-    base_x = int(after_node.get("x") or 60) + 260 if after_node else (
-        max([int(n.get("x") or 0) for n in nodes], default=0) + 260
-    )
-    base_y = int(after_node.get("y") or 60) if after_node else 60
+    if after_node:
+        after_x = after_node.get("x")
+        after_y = after_node.get("y")
+        base_x = int(after_x if after_x is not None else 60) + 260
+        base_y = int(after_y if after_y is not None else 60)
+    else:
+        base_x = max([int(n.get("x") or 0) for n in nodes], default=0) + 260
+        base_y = 60
 
     added_nodes: list[dict[str, Any]] = []
     for index, node in enumerate(block["nodes"]):
@@ -296,14 +322,16 @@ def insert_block(
     elif after:
         warnings.append({"code": "unknown_after_node", "after": str(after)})
 
-    declared = {str(p.get("name")): p for p in bp.get("params") or [] if isinstance(p, dict)}
+    if not isinstance(bp.get("params"), list):
+        bp["params"] = []
+    declared = {str(p.get("name")): p for p in bp["params"] if isinstance(p, dict)}
     params_added: list[str] = []
     for param in block.get("params") or []:
         if not isinstance(param, dict):
             continue
         pname = str(param.get("name"))
         if pname not in declared:
-            bp.setdefault("params", []).append(dict(param))
+            bp["params"].append(dict(param))
             declared[pname] = param
             params_added.append(pname)
         elif str(declared[pname].get("type")) != str(param.get("type")):
@@ -323,7 +351,9 @@ def insert_block(
             continue
         dest_dir = base / "data" / block["slug"]
         dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest_dir / src.name)
+        dest = dest_dir / src.name
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
         config["path"] = f"data/{block['slug']}/{src.name}"
         copied.append(src.name)
 

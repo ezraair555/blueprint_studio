@@ -303,8 +303,11 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .palette-blocks-list .pal-item { margin-bottom: 2px; }
 .palette-group h4 { margin: 0 0 6px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
 .pal-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-2); text-align: left; }
+.pal-item[draggable="true"] { cursor: grab; }
 .pal-item:hover { background: var(--panel-2); color: var(--text); border-color: var(--border-2); }
 .pal-item .fic { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #fff; }
+.pal-item .fic.fic-block { background: #2563eb; color: #fff; font-size: 11px; line-height: 1; }
+#flow-viewport.drag-over { outline: 2px dashed var(--accent); outline-offset: -4px; }
 .flow-center { display: grid; grid-template-rows: 1fr auto; min-height: 0; }
 .drawer { height: 260px; background: var(--panel); border-top: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
 .drawer.collapsed { height: 36px; }

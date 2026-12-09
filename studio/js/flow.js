@@ -169,7 +169,7 @@
     const box = document.getElementById('flow-palette');
     if (!box) return;
     const kinds = ['extract', 'transform', 'quality', 'load', 'publish'];
-    const blocks = '<div class="palette-group" id="palette-blocks"><h4>My Blocks</h4>'
+    const blocks = '<div class="palette-group" id="palette-blocks"><h4>Saved Blocks</h4>'
       + '<div class="palette-blocks-list"><span class="palette-empty">Loading…</span></div></div>';
     box.innerHTML = blocks + kinds.map(k => {
       const km = KIND_META[k];
@@ -214,23 +214,44 @@
       host.innerHTML = '<span class="palette-empty">Blocks unavailable</span>';
       return;
     }
-    const list = items.map(b => `<button class="pal-item" data-block="${U.esc(b.slug)}" title="${U.esc((b.outputs || []).join(', '))}">`
-      + `<span class="fic" style="background:#4f5bd5">◈</span><span>${U.esc(b.name)}</span></button>`).join('');
+    const list = items.map(b => `<button class="pal-item" draggable="true" data-block="${U.esc(b.slug)}" title="${U.esc((b.outputs || []).join(', '))}">`
+      + `<span class="fic fic-block" style="background:#2563eb;color:#fff">&#9660;</span><span>${U.esc(b.name)}</span></button>`).join('');
     host.innerHTML = list
       + '<button class="pal-item" data-block-save="1" title="Save the selected node and everything upstream of it">'
       + '<span class="fic" style="background:#8a8f98">＋</span><span>Save upstream as block…</span></button>'
       + (items.length ? '' : '<span class="palette-empty">No saved blocks yet.</span>');
-    host.querySelectorAll('[data-block]').forEach(b => b.onclick = () => F.insertBlock(b.dataset.block));
+    host.querySelectorAll('[data-block]').forEach(b => {
+      b.onclick = () => F.insertBlock(b.dataset.block);
+      b.addEventListener('dragstart', e => {
+        if (!e.dataTransfer) return;
+        e.dataTransfer.setData('application/x-blueprint-block', b.dataset.block);
+        e.dataTransfer.setData('text/plain', b.dataset.block);
+        e.dataTransfer.effectAllowed = 'copy';
+      });
+    });
     const saveBtn = host.querySelector('[data-block-save]');
     if (saveBtn) saveBtn.onclick = () => F.saveBlockFromSelection();
   };
 
-  F.insertBlock = async function (slug) {
-    const after = BP.state.ui.flowSel || null;
+  F.insertBlock = async function (slug, opts) {
+    const at = opts && opts.at ? opts.at : null;
+    const after = at ? null : (BP.state.ui.flowSel || null);
     try {
       const res = await BP.api('/api/blocks/insert', { blueprint: BP.state.doc, slug, after });
       if (!res.ok) { BP.toast((res.error && res.error.message) || 'Insert failed'); return; }
       if (!res.inserted) { BP.toast(`"${res.slug}" is already in this flow`); return; }
+      if (at && res.inserted.nodes.length) {
+        const addedIds = new Set(res.inserted.nodes.map(n => n.id));
+        const added = (res.blueprint.pipeline.nodes || []).filter(n => addedIds.has(n.id));
+        if (added.length) {
+          const dx = at.x - (added[0].x || 0);
+          const dy = at.y - (added[0].y || 0);
+          added.forEach(n => {
+            n.x = Math.max(10, (n.x || 0) + dx);
+            n.y = Math.max(10, (n.y || 0) + dy);
+          });
+        }
+      }
       BP.state.doc = res.blueprint;
       if (res.inserted.nodes.length) BP.state.ui.flowSel = res.inserted.nodes[0].id;
       BP.commit('Insert block');
@@ -1109,6 +1130,27 @@
       if (e.target.id === 'flow-viewport' || e.target.id === 'flow-world' || e.target.id === 'flow-edges') {
         BP.state.ui.flowSel = null; selEdgeId = null; F.renderNodes(); F.renderEdges(); F.renderInspector();
       }
+    });
+    vp.addEventListener('dragover', e => {
+      if (e.dataTransfer && (e.dataTransfer.types.includes('application/x-blueprint-block') || e.dataTransfer.types.includes('text/plain'))) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        vp.classList.add('drag-over');
+      }
+    });
+    vp.addEventListener('dragleave', e => {
+      if (e.target === vp) vp.classList.remove('drag-over');
+    });
+    vp.addEventListener('drop', e => {
+      vp.classList.remove('drag-over');
+      if (!e.dataTransfer) return;
+      const slug = e.dataTransfer.getData('application/x-blueprint-block') || e.dataTransfer.getData('text/plain');
+      if (!slug) return;
+      e.preventDefault();
+      const wr = document.getElementById('flow-world').getBoundingClientRect();
+      const wx = Math.max(10, Math.round((e.clientX - wr.left) / 10) * 10);
+      const wy = Math.max(10, Math.round((e.clientY - wr.top) / 10) * 10);
+      F.insertBlock(slug, { at: { x: wx, y: wy } });
     });
     vp.addEventListener('contextmenu', e => {
       if (e.target.closest('[data-fn]') || e.target.closest('[data-eid]')) return;
