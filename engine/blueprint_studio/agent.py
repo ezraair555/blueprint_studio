@@ -32,6 +32,7 @@ from typing import Any, Iterable, Sequence
 
 from . import SCHEMA_ID, __version__
 from .bind import apply_bindings
+from .blocks import insert_block, list_blocks, save_block
 from .bundle import build_bundle_dir, build_bundle_zip
 from .figma import figma_api_import, import_figma_file
 from .governance import GovernanceError, build_checklist, build_tasks, load_constitution
@@ -102,6 +103,9 @@ ACTION_NAMES = (
     "template_save",
     "template_list",
     "template_load",
+    "blocks",
+    "block_save",
+    "block_insert",
 )
 
 
@@ -439,6 +443,9 @@ def describe() -> dict[str, Any]:
             "template_save": "Save a reusable frame template.",
             "template_list": "List reusable frame templates.",
             "template_load": "Load a reusable frame template.",
+            "blocks": "List saved pipeline blocks (reusable source subgraphs).",
+            "block_save": "Freeze selected pipeline nodes into a reusable block.",
+            "block_insert": "Expand a saved block into a blueprint's pipeline.",
         },
     }
 
@@ -1270,6 +1277,28 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
             return template_list(kwargs["workspace_dir"])
         if action == "template_load":
             return template_load(kwargs["workspace_dir"], kwargs["template_id"])
+        if action == "blocks":
+            return list_blocks(kwargs["workspace_dir"])
+        if action == "block_save":
+            bp, path = _load_source(kwargs["blueprint"])
+            return save_block(
+                bp,
+                kwargs["node_ids"],
+                kwargs["slug"],
+                kwargs["workspace_dir"],
+                name=kwargs.get("name"),
+                description=kwargs.get("description", ""),
+                base_dir=kwargs.get("base_dir") or (path.parent if path else None),
+            )
+        if action == "block_insert":
+            bp, path = _load_source(kwargs["blueprint"])
+            return insert_block(
+                bp,
+                kwargs["slug"],
+                kwargs["workspace_dir"],
+                after=kwargs.get("after"),
+                base_dir=kwargs.get("base_dir") or (path.parent if path else None),
+            )
         raise ValueError(f"Unknown action {action!r}; expected one of {', '.join(ACTION_NAMES)}")
     except KeyError as exc:
         return _error(action, ValueError(f"Missing required argument: {exc.args[0]}"))
@@ -1471,6 +1500,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_tload = sub.add_parser("template-load", aliases=["template_load"], parents=[common], help="Load a frame template.")
     p_tload.add_argument("template_id", help="Template id")
     p_tload.add_argument("--workspace", required=True, help="Workspace directory")
+
+    p_blocks = sub.add_parser("blocks", parents=[common], help="List saved pipeline blocks.")
+    p_blocks.add_argument("--workspace", required=True, help="Workspace directory")
+
+    p_bsave = sub.add_parser("block-save", aliases=["block_save"], parents=[common], help="Save selected pipeline nodes as a block.")
+    p_bsave.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_bsave.add_argument("--nodes", required=True, help="Comma-separated pipeline node ids")
+    p_bsave.add_argument("--slug", required=True, help="Block slug")
+    p_bsave.add_argument("--workspace", required=True, help="Workspace directory")
+    p_bsave.add_argument("--name", default=None, help="Display name")
+    p_bsave.add_argument("--description", default="", help="Block description")
+    p_bsave.add_argument("--base-dir", default=None, help="Base directory for relative data paths")
+
+    p_bins = sub.add_parser("block-insert", aliases=["block_insert"], parents=[common], help="Insert a saved block into a blueprint.")
+    p_bins.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_bins.add_argument("slug", help="Block slug")
+    p_bins.add_argument("--workspace", required=True, help="Workspace directory")
+    p_bins.add_argument("--after", default=None, help="Existing node id to wire the block's input from")
+    p_bins.add_argument("--base-dir", default=None, help="Base directory for relative data paths")
+    p_bins.add_argument("--out", default=None, help="Write the updated blueprint here")
     return parser
 
 
@@ -1594,6 +1643,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = run("template_list", workspace_dir=args.workspace)
         elif action in {"template-load", "template_load"}:
             result = run("template_load", workspace_dir=args.workspace, template_id=args.template_id)
+        elif action == "blocks":
+            result = run("blocks", workspace_dir=args.workspace)
+        elif action in {"block-save", "block_save"}:
+            result = run(
+                "block_save",
+                blueprint=args.blueprint,
+                node_ids=[n.strip() for n in str(args.nodes).split(",") if n.strip()],
+                slug=args.slug,
+                workspace_dir=args.workspace,
+                name=args.name,
+                description=args.description,
+                base_dir=args.base_dir,
+            )
+        elif action in {"block-insert", "block_insert"}:
+            result = run(
+                "block_insert",
+                blueprint=args.blueprint,
+                slug=args.slug,
+                workspace_dir=args.workspace,
+                after=args.after,
+                base_dir=args.base_dir,
+            )
+            if result.get("ok") and args.out and result.get("blueprint"):
+                Path(args.out).write_text(
+                    json.dumps(result.pop("blueprint"), indent=2) + "\n", encoding="utf-8"
+                )
         else:  # pragma: no cover - argparse enforces choices
             raise ValueError(f"Unknown action {action!r}")
     except Exception as exc:

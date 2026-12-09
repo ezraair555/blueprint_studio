@@ -47,6 +47,7 @@ formatting, AI text briefs, and the icon library.
 - **`docs/DOCUMENT_WORKFLOW.md`** — End-to-end designer/data/agent document workflow, artifacts, manifests, and verification.
 - **`docs/IMPORT_EDITING.md`** — Truthful format-by-format import fidelity matrix and Data Flow source capture.
 - **`docs/AGENT_INTERFACE.md`** — JSON-only agent API and CLI contract.
+- **`docs/BLOCKS.md`** — Reusable pipeline blocks ("saved sources"): contract, insert semantics, CLI and HTTP surface.
 - **`docs/REPO_REVIEW.md`** — Repository review and agent-readiness notes.
 - **`examples/`** — Ready-to-run Workforce Intelligence Brief blueprint, demo corporate theme, and copyable starter templates.
 

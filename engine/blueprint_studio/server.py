@@ -21,6 +21,7 @@ from typing import Any
 from . import __version__
 from .agent import validate as agent_validate
 from .bind import apply_bindings
+from .blocks import insert_block, list_blocks, save_block
 from .bundle import build_bundle_zip, generate_artifacts
 from .figma import FigmaImportError, figma_api_import, import_figma_file
 from .importer import import_document
@@ -209,8 +210,9 @@ class BlueprintStudioServer(ThreadingHTTPServer):
         self.projects_dir = self.workspace_dir / "projects"
         self.workflows_dir = self.workspace_dir / "workflows"
         self.imports_dir = self.workspace_dir / "imports"
+        self.blocks_dir = self.workspace_dir / "blocks"
         self.auth_token = auth_token or secrets.token_urlsafe(32)
-        for d in (self.output_dir, self.themes_dir, self.projects_dir, self.workflows_dir, self.imports_dir):
+        for d in (self.output_dir, self.themes_dir, self.projects_dir, self.workflows_dir, self.imports_dir, self.blocks_dir):
             d.mkdir(parents=True, exist_ok=True)
         super().__init__(server_address, BlueprintStudioHandler)
 
@@ -442,6 +444,10 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
 
             if path == "/api/templates":
                 self._send_json({"ok": True, "templates": list_templates(self.server.workspace_dir)})
+                return
+
+            if path == "/api/blocks":
+                self._send_json(list_blocks(self.server.workspace_dir))
                 return
 
             if path.startswith("/api/templates/"):
@@ -1045,6 +1051,43 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 save_json(tdir / "theme.json", theme)
                 (tdir / "THEME.md").write_text(render_theme_markdown(theme), encoding="utf-8")
                 self._send_json({"id": tid, "name": theme["name"], "theme": theme})
+                return
+
+            if path == "/api/blocks/insert":
+                bp_raw = body.get("blueprint")
+                slug = str(body.get("slug") or "").strip()
+                if not isinstance(bp_raw, dict) or not slug:
+                    self._send_error_json("Provide 'blueprint' and 'slug'", HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(
+                    insert_block(
+                        bp_raw,
+                        slug,
+                        self.server.workspace_dir,
+                        after=(str(body.get("after") or "") or None),
+                        base_dir=self.server.projects_dir,
+                    )
+                )
+                return
+
+            if path == "/api/blocks/save":
+                bp_raw = body.get("blueprint")
+                node_ids = body.get("nodeIds")
+                slug = str(body.get("slug") or "").strip()
+                if not isinstance(bp_raw, dict) or not isinstance(node_ids, list) or not slug:
+                    self._send_error_json("Provide 'blueprint', 'nodeIds' and 'slug'", HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(
+                    save_block(
+                        bp_raw,
+                        [str(i) for i in node_ids],
+                        slug,
+                        self.server.workspace_dir,
+                        name=str(body.get("name") or "") or None,
+                        description=str(body.get("description") or ""),
+                        base_dir=self.server.projects_dir,
+                    )
+                )
                 return
 
             if path == "/api/projects":

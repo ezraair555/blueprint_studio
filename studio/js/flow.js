@@ -169,7 +169,9 @@
     const box = document.getElementById('flow-palette');
     if (!box) return;
     const kinds = ['extract', 'transform', 'quality', 'load', 'publish'];
-    box.innerHTML = kinds.map(k => {
+    const blocks = '<div class="palette-group" id="palette-blocks"><h4>My Blocks</h4>'
+      + '<div class="palette-blocks-list"><span class="palette-empty">Loading…</span></div></div>';
+    box.innerHTML = blocks + kinds.map(k => {
       const km = KIND_META[k];
       const items = OPS.filter(o => o.kind === k);
       return `<div class="palette-group"><h4>${km.label}</h4>${items.map(o => `
@@ -193,6 +195,73 @@
       BP.commit('Add flow node');
       F.render();
     });
+    F.loadBlocks(box);
+  };
+
+  F.loadBlocks = async function (box) {
+    const host = box.querySelector('#palette-blocks .palette-blocks-list');
+    if (!host) return;
+    if (!BP.state.engine.online) {
+      host.innerHTML = '<span class="palette-empty">Engine offline</span>';
+      return;
+    }
+    let items = [];
+    try {
+      const res = await BP.api('/api/blocks');
+      items = res.blocks || [];
+    } catch (e) {
+      host.innerHTML = '<span class="palette-empty">Blocks unavailable</span>';
+      return;
+    }
+    const list = items.map(b => `<button class="pal-item" data-block="${U.esc(b.slug)}" title="${U.esc((b.outputs || []).join(', '))}">`
+      + `<span class="fic" style="background:#4f5bd5">◈</span><span>${U.esc(b.name)}</span></button>`).join('');
+    host.innerHTML = list
+      + '<button class="pal-item" data-block-save="1" title="Save the selected node and everything upstream of it">'
+      + '<span class="fic" style="background:#8a8f98">＋</span><span>Save upstream as block…</span></button>'
+      + (items.length ? '' : '<span class="palette-empty">No saved blocks yet.</span>');
+    host.querySelectorAll('[data-block]').forEach(b => b.onclick = () => F.insertBlock(b.dataset.block));
+    const saveBtn = host.querySelector('[data-block-save]');
+    if (saveBtn) saveBtn.onclick = () => F.saveBlockFromSelection();
+  };
+
+  F.insertBlock = async function (slug) {
+    const after = BP.state.ui.flowSel || null;
+    try {
+      const res = await BP.api('/api/blocks/insert', { blueprint: BP.state.doc, slug, after });
+      if (!res.ok) { BP.toast((res.error && res.error.message) || 'Insert failed'); return; }
+      if (!res.inserted) { BP.toast(`"${res.slug}" is already in this flow`); return; }
+      BP.state.doc = res.blueprint;
+      if (res.inserted.nodes.length) BP.state.ui.flowSel = res.inserted.nodes[0].id;
+      BP.commit('Insert block');
+      F.render();
+      BP.toast(`Inserted ${res.inserted.nodes.length} nodes`);
+    } catch (e) {
+      BP.toast('Insert failed: ' + e.message);
+    }
+  };
+
+  F.saveBlockFromSelection = async function () {
+    const selected = BP.state.ui.flowSel;
+    if (!selected) { BP.toast('Select a node first'); return; }
+    const p = pipe();
+    const keep = new Set([selected]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const e of p.edges) {
+        if (keep.has(e.to) && !keep.has(e.from)) { keep.add(e.from); grew = true; }
+      }
+    }
+    const slug = (window.prompt('Save as block (slug):', '') || '').trim();
+    if (!slug) return;
+    try {
+      const res = await BP.api('/api/blocks/save', { blueprint: BP.state.doc, nodeIds: Array.from(keep), slug });
+      if (!res.ok) { BP.toast((res.error && res.error.message) || 'Save failed'); return; }
+      BP.toast(`Saved block "${res.name || res.slug}"`);
+      F.renderPalette();
+    } catch (e) {
+      BP.toast('Save failed: ' + e.message);
+    }
   };
 
   function deleteNode(id) {

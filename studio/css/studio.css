@@ -299,6 +299,8 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .fnode .port.in { left: -8px; }
 .fnode .port.out { right: -8px; }
 .palette-group { margin-bottom: 12px; }
+.palette-empty { display: block; padding: 4px 8px; font-size: 11px; color: var(--muted); }
+.palette-blocks-list .pal-item { margin-bottom: 2px; }
 .palette-group h4 { margin: 0 0 6px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
 .pal-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-2); text-align: left; }
 .pal-item:hover { background: var(--panel-2); color: var(--text); border-color: var(--border-2); }
