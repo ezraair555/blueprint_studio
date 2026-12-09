@@ -203,6 +203,7 @@
     if (!host) return;
     if (!BP.state.engine.online) {
       host.innerHTML = '<span class="palette-empty">Engine offline</span>';
+      BP.on('engine', () => F.loadBlocks(box));
       return;
     }
     let items = [];
