@@ -228,6 +228,7 @@
           <label class="check" style="margin-top:6px"><input type="checkbox" id="imp-theme" checked /> Also extract &amp; apply corporate theme (colors, fonts, THEME.md)</label>
           <label class="check${pickedFile && !isTabularImportFile(pickedFile.name) ? ' hidden' : ''}" id="imp-save-source-row" style="margin-top:6px"><input type="checkbox" id="imp-save-source" checked /> Also save as a Data Flow source (extract + publish dataset)</label>
         </div>
+        <div class="hint" style="margin-top:8px">PDF, Office, and Figma URL imports also get a local source-reference render and fidelity report. References stay out of exports.</div>
         <div id="imp-status" class="hint" style="margin-top:10px"></div>`,
       onMount: (root) => {
         const dz = root.querySelector('#imp-drop');

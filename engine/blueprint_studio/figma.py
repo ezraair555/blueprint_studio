@@ -14,6 +14,7 @@ Supports:
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import math
@@ -32,6 +33,7 @@ from xml.etree import ElementTree as ET
 
 from .model import (
     default_theme,
+    iter_all_frames,
     normalize_blueprint,
     normalize_hex,
     relative_luminance,
@@ -58,6 +60,19 @@ MAX_SVG_NODES = 10_000
 MAX_SVG_DEPTH = 64
 MAX_API_RESPONSE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_EMBED_BYTES = 2_500_000
+MAX_FIGMA_ASSET_BYTES = 8_000_000
+MAX_FIGMA_IMAGE_FILLS = 64
+MAX_FIGMA_NODE_RENDERS = 64
+MAX_FIGMA_TOTAL_EMBED_BYTES = 15_000_000
+MAX_FIGMA_REFERENCE_BYTES = 64_000_000
+FIGMA_IMAGE_BATCH_SIZE = 25
+_RASTER_FALLBACK_TYPES = frozenset(
+    {"VECTOR", "BOOLEAN_OPERATION", "STAR", "POLYGON", "REGULAR_POLYGON"}
+)
+_FIGMA_ASSET_EXACT_HOSTS = frozenset(
+    {"s3-alpha-sig.figma.com", "figma-alpha-api.s3.amazonaws.com"}
+)
+_FIGMA_ASSET_HOST_RE = re.compile(r"^figma-alpha-api\.s3[.-][a-z0-9.-]+\.amazonaws\.com$")
 
 _KIWI_PRIMITIVES = ("bool", "byte", "int", "uint", "float", "string", "int64", "uint64")
 _KIWI_KIND_ENUM = 0
@@ -136,6 +151,7 @@ _UNSUPPORTED_NODE_TYPES = frozenset(
 
 
 class FigmaImportError(ValueError):
+    """Raised when a Figma file, SVG, or API response cannot be decoded or imported."""
     """Raised when a Figma file, SVG, or API response cannot be decoded or imported."""
 
 
@@ -251,6 +267,368 @@ def _guess_image_mime(raw: bytes) -> str:
 def _to_data_url(raw: bytes, mime: str | None = None) -> str:
     m = mime or _guess_image_mime(raw)
     return f"data:{m};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _blob_bytes(blob: Any) -> bytes | None:
+    """Return raw bytes from a Kiwi blob record."""
+    if isinstance(blob, dict):
+        blob = blob.get("bytes")
+    if isinstance(blob, list):
+        try:
+            return bytes(blob)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(blob, (bytes, bytearray)):
+        return bytes(blob)
+    return None
+
+
+def _commands_blob_to_path(data: bytes | None) -> str | None:
+    """Decode Figma's commandsBlob into an SVG path string."""
+    if not data:
+        return None
+    pos = 0
+    parts: list[str] = []
+    while pos < len(data):
+        cmd = data[pos]
+        pos += 1
+        if cmd == 0:
+            continue
+        if cmd == 3:
+            parts.append("Z")
+            continue
+        width = {1: 8, 2: 8, 4: 24}.get(cmd)
+        if width is None or pos + width > len(data):
+            break
+        values = struct.unpack_from("<" + "f" * (width // 4), data, pos)
+        pos += width
+        if cmd == 1:
+            parts.append(f"M {values[0]:.2f} {values[1]:.2f}")
+        elif cmd == 2:
+            parts.append(f"L {values[0]:.2f} {values[1]:.2f}")
+        else:
+            parts.append("C " + " ".join(f"{value:.2f}" for value in values))
+    return " ".join(parts) if parts else None
+
+
+def _vector_network_to_path(data: bytes | None) -> str | None:
+    """Decode Figma's editable vectorNetworkBlob into an SVG path string."""
+    if not data or len(data) < 12:
+        return None
+    vertex_count, segment_count, region_count = struct.unpack_from("<III", data, 0)
+    if vertex_count == 0 or segment_count == 0:
+        return None
+    if vertex_count > 100_000 or segment_count > 200_000 or region_count > 10_000:
+        return None
+    pos = 12
+    vertices: list[tuple[float, float]] = []
+    for _ in range(vertex_count):
+        if pos + 12 > len(data):
+            return None
+        pos += 4
+        x, y = struct.unpack_from("<ff", data, pos)
+        pos += 8
+        vertices.append((x, y))
+    segments: list[tuple[int, float, float, int, float, float]] = []
+    for _ in range(segment_count):
+        if pos + 28 > len(data):
+            return None
+        pos += 4
+        start, = struct.unpack_from("<I", data, pos)
+        pos += 4
+        tsx, tsy = struct.unpack_from("<ff", data, pos)
+        pos += 8
+        end, = struct.unpack_from("<I", data, pos)
+        pos += 4
+        tex, tey = struct.unpack_from("<ff", data, pos)
+        pos += 8
+        if start >= vertex_count or end >= vertex_count:
+            return None
+        segments.append((start, tsx, tsy, end, tex, tey))
+    loops: list[list[int]] = []
+    for _ in range(region_count):
+        if pos + 8 > len(data):
+            break
+        pos += 4
+        loop_count, = struct.unpack_from("<I", data, pos)
+        pos += 4
+        for _ in range(loop_count):
+            if pos + 4 > len(data):
+                break
+            index_count, = struct.unpack_from("<I", data, pos)
+            pos += 4
+            loop: list[int] = []
+            for _ in range(index_count):
+                if pos + 4 > len(data):
+                    break
+                index, = struct.unpack_from("<I", data, pos)
+                pos += 4
+                loop.append(index)
+            loops.append(loop)
+
+    def segment_path(segment: tuple[int, float, float, int, float, float]) -> str:
+        start, tsx, tsy, end, tex, tey = segment
+        x0, y0 = vertices[start]
+        x1, y1 = vertices[end]
+        if abs(tsx) > 0.001 or abs(tsy) > 0.001 or abs(tex) > 0.001 or abs(tey) > 0.001:
+            return (
+                f"C {x0 + tsx:.2f} {y0 + tsy:.2f} "
+                f"{x1 + tex:.2f} {y1 + tey:.2f} {x1:.2f} {y1:.2f}"
+            )
+        return f"L {x1:.2f} {y1:.2f}"
+
+    parts: list[str] = []
+    if loops:
+        for loop in loops:
+            for index, segment_index in enumerate(loop):
+                if segment_index >= len(segments):
+                    continue
+                segment = segments[segment_index]
+                if index == 0:
+                    x0, y0 = vertices[segment[0]]
+                    parts.append(f"M {x0:.2f} {y0:.2f}")
+                parts.append(segment_path(segment))
+            parts.append("Z")
+    else:
+        for index, segment in enumerate(segments):
+            if index == 0 or (parts and parts[-1] == "Z"):
+                x0, y0 = vertices[segment[0]]
+                parts.append(f"M {x0:.2f} {y0:.2f}")
+            parts.append(segment_path(segment))
+    return " ".join(parts) if parts else None
+
+
+def _svg_fill_for_paints(
+    paints: Any,
+    defs: list[str] | None = None,
+    id_prefix: str = "paint",
+) -> tuple[str, float] | None:
+    """Return (fill color or gradient URL, opacity) for a paint list."""
+    if not isinstance(paints, list) or not paints:
+        return "#000000", 1.0
+    visible = [paint for paint in paints if isinstance(paint, dict) and paint.get("visible") is not False]
+    if not visible:
+        return None
+    for paint in visible:
+        ptype = str(paint.get("type") or "").upper()
+        try:
+            paint_opacity = max(0.0, min(1.0, float(paint.get("opacity", 1.0) or 1.0)))
+        except (TypeError, ValueError):
+            paint_opacity = 1.0
+        if ptype == "SOLID":
+            hex_color, alpha = _rgba_dict_to_hex(paint.get("color"))
+            return hex_color or "#000000", round(paint_opacity * alpha, 4)
+        if ptype.startswith("GRADIENT"):
+            if defs is not None and ptype in {"GRADIENT_LINEAR", "GRADIENT_RADIAL"}:
+                gradient_id = f"{id_prefix}{len(defs)}"
+                gradient = _svg_gradient_def(paint, gradient_id, ptype)
+                if gradient:
+                    defs.append(gradient)
+                    return f"url(#{gradient_id})", paint_opacity
+            stops = paint.get("stops") or paint.get("gradientStops") or []
+            if isinstance(stops, list) and stops and isinstance(stops[0], dict):
+                hex_color, alpha = _rgba_dict_to_hex(stops[0].get("color"))
+                return hex_color or "#000000", round(paint_opacity * alpha, 4)
+            return "#000000", paint_opacity
+    return None
+
+
+def _svg_gradient_def(paint: dict[str, Any], gradient_id: str, ptype: str) -> str | None:
+    """Build an SVG gradient definition from a Figma paint."""
+    stops = paint.get("stops") or paint.get("gradientStops") or []
+    if not isinstance(stops, list) or not stops:
+        return None
+    stop_xml: list[str] = []
+    for stop in stops:
+        if not isinstance(stop, dict):
+            continue
+        hex_color, alpha = _rgba_dict_to_hex(stop.get("color"))
+        try:
+            position = max(0.0, min(1.0, float(stop.get("position", 0) or 0)))
+        except (TypeError, ValueError):
+            position = 0.0
+        stop_xml.append(
+            f'<stop offset="{position:.4f}" stop-color="{hex_color or "#000000"}" '
+            f'stop-opacity="{alpha:.4f}"/>'
+        )
+    if not stop_xml:
+        return None
+    matrix = paint.get("transform") if isinstance(paint.get("transform"), dict) else {}
+    try:
+        m00 = float(matrix.get("m00", 1.0))
+        m01 = float(matrix.get("m01", 0.0))
+        m02 = float(matrix.get("m02", 0.0))
+        m10 = float(matrix.get("m10", 0.0))
+        m11 = float(matrix.get("m11", 1.0))
+        m12 = float(matrix.get("m12", 0.0))
+    except (TypeError, ValueError):
+        m00, m01, m02, m10, m11, m12 = 1.0, 0.0, 0.0, 0.0, 1.0, 0.0
+    determinant = m00 * m11 - m01 * m10
+    transform_attr = ""
+    if abs(determinant) > 1e-8:
+        inv00 = m11 / determinant
+        inv01 = -m01 / determinant
+        inv10 = -m10 / determinant
+        inv11 = m00 / determinant
+        inv02 = (m01 * m12 - m11 * m02) / determinant
+        inv12 = (m10 * m02 - m00 * m12) / determinant
+        transform_attr = (
+            f' gradientTransform="matrix({inv00:.5f} {inv10:.5f} '
+            f'{inv01:.5f} {inv11:.5f} {inv02:.5f} {inv12:.5f})"'
+        )
+    stops_xml = "".join(stop_xml)
+    if ptype == "GRADIENT_RADIAL":
+        return (
+            f'<radialGradient id="{gradient_id}" cx="0.5" cy="0.5" r="0.5" '
+            f'gradientUnits="objectBoundingBox"{transform_attr}>{stops_xml}</radialGradient>'
+        )
+    return (
+        f'<linearGradient id="{gradient_id}" x1="0" y1="0" x2="1" y2="0" '
+        f'gradientUnits="objectBoundingBox"{transform_attr}>{stops_xml}</linearGradient>'
+    )
+
+
+def _style_paints(node: dict[str, Any], style_id: Any, key: str) -> Any:
+    """Resolve a fill/stroke paint list from a vector style override."""
+    if style_id:
+        vector_data = node.get("vectorData") if isinstance(node.get("vectorData"), dict) else {}
+        for entry in vector_data.get("styleOverrideTable") or []:
+            if isinstance(entry, dict) and entry.get("styleID") == style_id:
+                paints = entry.get(key)
+                if paints is not None:
+                    return paints
+    return node.get(key) or []
+
+
+def _fig_node_svg(node: dict[str, Any], blobs: list[Any]) -> tuple[str, float, float] | None:
+    """Build an SVG for a .fig vector node from its pre-baked/network geometry."""
+    size = node.get("size") if isinstance(node.get("size"), dict) else {}
+    width = float(size.get("x", 0) or 0)
+    height = float(size.get("y", 0) or 0)
+    if width <= 0 and height <= 0:
+        return None
+    # Hairline vector strokes can have one zero dimension. Keep a 1px SVG
+    # viewport so CairoSVG still rasterizes them.
+    width = max(1.0, width)
+    height = max(1.0, height)
+    fill_paths: list[str] = []
+    stroke_paths: list[str] = []
+    defs: list[str] = []
+
+    for geometry in node.get("fillGeometry") or []:
+        if not isinstance(geometry, dict):
+            continue
+        blob_index = geometry.get("commandsBlob")
+        if not isinstance(blob_index, int) or not (0 <= blob_index < len(blobs)):
+            continue
+        path = _commands_blob_to_path(_blob_bytes(blobs[blob_index]))
+        if not path:
+            continue
+        fill = _svg_fill_for_paints(
+            _style_paints(node, geometry.get("styleID"), "fillPaints"),
+            defs,
+            "fill",
+        )
+        if fill is None:
+            continue
+        color, opacity = fill
+        rule = "evenodd" if str(geometry.get("windingRule") or "").upper() in {"ODD", "EVENODD"} else "nonzero"
+        fill_paths.append(
+            f'<path d="{path}" fill="{color}" fill-opacity="{opacity:.3f}" fill-rule="{rule}"/>'
+        )
+
+    for geometry in node.get("strokeGeometry") or []:
+        if not isinstance(geometry, dict):
+            continue
+        blob_index = geometry.get("commandsBlob")
+        if not isinstance(blob_index, int) or not (0 <= blob_index < len(blobs)):
+            continue
+        path = _commands_blob_to_path(_blob_bytes(blobs[blob_index]))
+        if not path:
+            continue
+        stroke = _svg_fill_for_paints(
+            _style_paints(node, geometry.get("styleID"), "strokePaints"),
+            defs,
+            "stroke",
+        )
+        if stroke is None:
+            continue
+        color, opacity = stroke
+        stroke_paths.append(f'<path d="{path}" fill="{color}" fill-opacity="{opacity:.3f}"/>')
+
+    if not fill_paths and not stroke_paths:
+        vector_data = node.get("vectorData") if isinstance(node.get("vectorData"), dict) else {}
+        blob_index = vector_data.get("vectorNetworkBlob")
+        if isinstance(blob_index, int) and 0 <= blob_index < len(blobs):
+            path = _vector_network_to_path(_blob_bytes(blobs[blob_index]))
+            if path:
+                fill = _svg_fill_for_paints(node.get("fillPaints"), defs, "fill")
+                if fill is not None:
+                    color, opacity = fill
+                    fill_paths.append(
+                        f'<path d="{path}" fill="{color}" fill-opacity="{opacity:.3f}" fill-rule="evenodd"/>'
+                    )
+                stroke = _svg_fill_for_paints(node.get("strokePaints"), defs, "stroke")
+                if stroke is not None:
+                    color, opacity = stroke
+                    try:
+                        stroke_width = max(0.25, float(node.get("strokeWeight", 1.0) or 1.0))
+                    except (TypeError, ValueError):
+                        stroke_width = 1.0
+                    cap = str(node.get("strokeCap") or "").upper()
+                    join = str(node.get("strokeJoin") or "").upper()
+                    line_cap = "round" if cap == "ROUND" else ("square" if cap == "SQUARE" else "butt")
+                    line_join = "round" if join == "ROUND" else ("bevel" if join == "BEVEL" else "miter")
+                    stroke_paths.append(
+                        f'<path d="{path}" fill="none" stroke="{color}" stroke-opacity="{opacity:.3f}" '
+                        f'stroke-width="{stroke_width:.2f}" stroke-linecap="{line_cap}" stroke-linejoin="{line_join}"/>'
+                    )
+
+    if not fill_paths and not stroke_paths:
+        return None
+    vector_data = node.get("vectorData") if isinstance(node.get("vectorData"), dict) else {}
+    normalized = vector_data.get("normalizedSize") if isinstance(vector_data.get("normalizedSize"), dict) else {}
+    try:
+        norm_w = float(normalized.get("x", 0) or 0)
+        norm_h = float(normalized.get("y", 0) or 0)
+    except (TypeError, ValueError):
+        norm_w = norm_h = 0.0
+    view_w = norm_w if norm_w > width + 0.5 else width
+    view_h = norm_h if norm_h > height + 0.5 else height
+    view_w = max(0.5, view_w)
+    view_h = max(0.5, view_h)
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width:.2f}" height="{height:.2f}" '
+        f'viewBox="0 0 {view_w:.2f} {view_h:.2f}">'
+        + (f"<defs>{''.join(defs)}</defs>" if defs else "")
+        + "".join(fill_paths + stroke_paths)
+        + "</svg>"
+    )
+    return svg, width, height
+
+
+def _svg_to_png(svg: str | bytes, width: float = 0, height: float = 0) -> bytes | None:
+    """Rasterize an SVG to a bounded PNG using CairoSVG when available."""
+    try:
+        import cairosvg
+    except ImportError:
+        return None
+    try:
+        svg_bytes = svg.encode("utf-8") if isinstance(svg, str) else svg
+        kwargs: dict[str, Any] = {"bytestring": svg_bytes}
+        if width > 0 and height > 0:
+            scale = min(2.0, 2048.0 / max(width, height))
+            if width * height * scale * scale > 4_000_000:
+                scale = (4_000_000 / (width * height)) ** 0.5
+            scale = max(0.0001, scale)
+            kwargs["output_width"] = max(1, int(round(width * scale)))
+            kwargs["output_height"] = max(1, int(round(height * scale)))
+        else:
+            kwargs["output_width"] = 2048
+            kwargs["output_height"] = 2048
+        return cairosvg.svg2png(**kwargs)
+    except Exception:
+        return None
 
 
 def _rgba_dict_to_hex(color: Any) -> tuple[str | None, float]:
@@ -882,6 +1260,20 @@ def _image_ref_from_paint(paint: dict[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
+def _image_fit_from_paint(paint: dict[str, Any]) -> str:
+    """Map Figma imageScaleMode/scaleMode to a Blueprint image fit."""
+    mode = str(paint.get("imageScaleMode") or paint.get("scaleMode") or "FILL").upper()
+    return "contain" if mode == "FIT" else "cover"
+
+
+def _image_paint_opacity(paint: dict[str, Any]) -> float:
+    """Return an IMAGE paint's opacity clamped to 0..1."""
+    try:
+        return max(0.0, min(1.0, float(paint.get("opacity", 1.0))))
+    except (TypeError, ValueError):
+        return 1.0
+
+
 def _corner_radius(node: dict[str, Any]) -> float:
     cr = node.get("cornerRadius")
     if cr is not None:
@@ -1053,7 +1445,10 @@ def figma_to_blueprint(
     token: str | None = None,
     report: list[str] | None = None,
     images: dict[str, bytes] | None = None,
+    node_renders: dict[str, bytes] | None = None,
     source_label: str | None = None,
+    embed_budget: dict[str, int] | None = None,
+    blobs: list[Any] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Convert Figma REST file JSON or a decoded ``.fig`` ``Message`` into a Blueprint.
 
@@ -1066,6 +1461,21 @@ def figma_to_blueprint(
 
     rep: list[str] = list(report) if report is not None else []
     img_map = images or {}
+    render_map = node_renders or {}
+    blob_list = blobs or []
+    embed_budget = embed_budget if embed_budget is not None else {"bytes": 0}
+
+    def _embed_image(blob: bytes) -> str:
+        encoded_size = ((len(blob) + 2) // 3) * 4
+        if embed_budget["bytes"] + encoded_size > MAX_FIGMA_TOTAL_EMBED_BYTES:
+            if not embed_budget.get("warned"):
+                rep.append(
+                    "Warning: inline image budget reached; some images were left as placeholders."
+                )
+                embed_budget["warned"] = 1
+            return ""
+        embed_budget["bytes"] += encoded_size
+        return _to_data_url(blob)
 
     is_fig = "nodeChanges" in document
     nodes_by_guid: dict[tuple[int, int], dict[str, Any]] = {}
@@ -1094,6 +1504,7 @@ def figma_to_blueprint(
     embedded_images = 0
     gradient_approx = 0
     converted_nodes = 0
+    rendered_fallbacks = 0
 
     def _get_children(node: dict[str, Any]) -> list[dict[str, Any]]:
         if is_fig:
@@ -1164,8 +1575,16 @@ def figma_to_blueprint(
             )
             halign = _map_halign(st.get("textAlignHorizontal") or node.get("textAlignHorizontal"))
             valign = _map_valign(st.get("textAlignVertical") or node.get("textAlignVertical"))
+            lh_px = st.get("lineHeightPx")
             lh_pct = st.get("lineHeightPercentFontSize")
-            if isinstance(lh_pct, (int, float)) and 80 <= float(lh_pct) <= 300:
+            if (
+                isinstance(lh_px, (int, float))
+                and isinstance(fsize, (int, float))
+                and float(fsize) > 0
+                and 0.5 <= float(lh_px) / float(fsize) <= 4.0
+            ):
+                lh = round(float(lh_px) / float(fsize), 2)
+            elif isinstance(lh_pct, (int, float)) and 80 <= float(lh_pct) <= 300:
                 lh = round(float(lh_pct) / 100.0, 2)
             else:
                 lh = 1.25
@@ -1192,7 +1611,7 @@ def figma_to_blueprint(
         depth: int,
         visited_symbols: frozenset[tuple[int, int]],
     ) -> dict[str, Any] | None:
-        nonlocal unresolved_images, embedded_images, gradient_approx, converted_nodes
+        nonlocal unresolved_images, embedded_images, gradient_approx, converted_nodes, rendered_fallbacks
         if depth > MAX_KIWI_DEPTH:
             return None
         converted_nodes += 1
@@ -1256,13 +1675,15 @@ def figma_to_blueprint(
                 if img_paint is not None:
                     ref, iname = _image_ref_from_paint(img_paint)
                     blob = img_map.get(ref.lower()) if ref else None
-                    if blob:
+                    src = _embed_image(blob) if blob else ""
+                    if src:
                         embedded_images += 1
-                        src = _to_data_url(blob)
                         intent = f"Figma IMAGE fill: {iname or node_name}"
+                    elif blob:
+                        unresolved_images += 1
+                        intent = f"Figma IMAGE fill omitted by inline image budget: {iname or node_name}"
                     else:
                         unresolved_images += 1
-                        src = ""
                         intent = f"Unresolved Figma IMAGE fill ({iname or ref or node_name})"
                     group_children.append(
                         _base_node(
@@ -1273,10 +1694,10 @@ def figma_to_blueprint(
                             w=max(1, w),
                             h=max(1, h),
                             rotation=rotation,
-                            opacity=round(node_opacity, 3),
+                            opacity=round(node_opacity * _image_paint_opacity(img_paint), 3),
                             visible=visible,
                             src=src,
-                            fit="cover",
+                            fit=_image_fit_from_paint(img_paint),
                             radius=radius,
                             intent=intent,
                         )
@@ -1328,13 +1749,15 @@ def figma_to_blueprint(
         if img_paint is not None and fig_type in ("RECTANGLE", "ROUNDED_RECTANGLE", "ELLIPSE"):
             ref, iname = _image_ref_from_paint(img_paint)
             blob = img_map.get(ref.lower()) if ref else None
-            if blob:
+            src = _embed_image(blob) if blob else ""
+            if src:
                 embedded_images += 1
-                src = _to_data_url(blob)
                 intent = f"Figma IMAGE fill: {iname or node_name}"
+            elif blob:
+                unresolved_images += 1
+                intent = f"Figma IMAGE fill omitted by inline image budget: {iname or node_name}"
             else:
                 unresolved_images += 1
-                src = ""
                 intent = f"Unresolved Figma IMAGE fill ({iname or ref or node_name})"
             scale_mode = str(img_paint.get("imageScaleMode") or img_paint.get("scaleMode") or "FILL").upper()
             fit = "contain" if scale_mode == "FIT" else "cover"
@@ -1346,7 +1769,7 @@ def figma_to_blueprint(
                 w=max(1, w),
                 h=max(1, h),
                 rotation=rotation,
-                opacity=round(node_opacity, 3),
+                opacity=round(node_opacity * _image_paint_opacity(img_paint), 3),
                 visible=visible,
                 src=src,
                 fit=fit,
@@ -1410,13 +1833,18 @@ def figma_to_blueprint(
 
         if fig_type == "TEXT":
             tprops = _extract_text_props(node)
+            text_h = max(8.0, h)
+            if tprops.get("valign") == "top":
+                # Figma's box is measured with the original font. A small
+                # allowance keeps substituted fonts from clipping the last line.
+                text_h = round(text_h + max(2.0, text_h * 0.05), 2)
             return _base_node(
                 "text",
                 name=node_name,
                 x=x,
                 y=y,
                 w=max(8, w),
-                h=max(8, h),
+                h=text_h,
                 rotation=rotation,
                 opacity=round(node_opacity * fill_op, 3),
                 visible=visible,
@@ -1427,7 +1855,76 @@ def figma_to_blueprint(
                 **tprops,
             )
 
-        # 4. Unsupported / complex Figma types -> visible placeholder rect with explicit intent
+        # 4. Unsupported / complex Figma types -> high-fidelity image when a
+        # Figma render or local vector geometry is available, otherwise a
+        # visible placeholder rect.
+        if is_fig and blob_list:
+            svg_info = _fig_node_svg(node, blob_list)
+            if svg_info:
+                png = _svg_to_png(svg_info[0], svg_info[1], svg_info[2])
+                if png:
+                    src = _embed_image(png)
+                    if src:
+                        rendered_fallbacks += 1
+                        return _base_node(
+                            "image",
+                            name=node_name,
+                            x=x,
+                            y=y,
+                            w=max(8, w),
+                            h=max(8, h),
+                            rotation=rotation,
+                            opacity=round(node_opacity, 3),
+                            visible=visible,
+                            src=src,
+                            fit="contain",
+                            intent=f"Figma {fig_type} local vector render: {node_name}",
+                        )
+        node_id = str(node.get("id") or "")
+        render_blob = render_map.get(node_id) if node_id else None
+        if render_blob:
+            src = _embed_image(render_blob)
+            if src:
+                rendered_fallbacks += 1
+                return _base_node(
+                    "image",
+                    name=node_name,
+                    x=x,
+                    y=y,
+                    w=max(8, w),
+                    h=max(8, h),
+                    rotation=0,
+                    opacity=1,
+                    visible=visible,
+                    src=src,
+                    fit="contain",
+                    intent=f"Figma {fig_type} rendered fallback: {node_name}",
+                )
+        if is_fig and fig_type == "BOOLEAN_OPERATION":
+            group_children: list[dict[str, Any]] = []
+            for child in _get_children(node):
+                mapped = _convert_child(
+                    child,
+                    frame_origin=frame_origin,
+                    parent_mat=world_mat,
+                    depth=depth + 1,
+                    visited_symbols=visited_symbols,
+                )
+                if mapped is not None:
+                    group_children.append(mapped)
+            if group_children:
+                return _base_node(
+                    "group",
+                    name=node_name,
+                    x=x,
+                    y=y,
+                    w=max(1, w),
+                    h=max(1, h),
+                    rotation=rotation,
+                    opacity=round(node_opacity, 3),
+                    visible=visible,
+                    children=group_children,
+                )
         unsupported_counts[fig_type] += 1
         return _base_node(
             "rect",
@@ -1513,16 +2010,22 @@ def figma_to_blueprint(
                 fill=bg_hex or "token:background",
                 clip=clip,
             )
+            frame["visible"] = bool(fnode.get("visible", True))
+            source_node_id = str(fnode.get("id") or "")
+            if source_node_id:
+                frame["sourceId"] = source_node_id
             if bg_img is not None:
                 ref, iname = _image_ref_from_paint(bg_img)
                 blob = img_map.get(ref.lower()) if ref else None
-                if blob:
+                src = _embed_image(blob) if blob else ""
+                if src:
                     embedded_images += 1
-                    src = _to_data_url(blob)
                     intent = f"Figma IMAGE fill: {iname or frame['name']}"
+                elif blob:
+                    unresolved_images += 1
+                    intent = f"Figma IMAGE fill omitted by inline image budget: {iname or frame['name']}"
                 else:
                     unresolved_images += 1
-                    src = ""
                     intent = f"Unresolved Figma IMAGE fill ({iname or ref or frame['name']})"
                 frame["children"].append(
                     _base_node(
@@ -1533,7 +2036,8 @@ def figma_to_blueprint(
                         w=round(fw, 2),
                         h=round(fh, 2),
                         src=src,
-                        fit="cover",
+                        fit=_image_fit_from_paint(bg_img),
+                        opacity=round(_image_paint_opacity(bg_img), 3),
                         intent=intent,
                     )
                 )
@@ -1596,13 +2100,18 @@ def figma_to_blueprint(
             f"Warning: {sum(unsupported_counts.values())} unsupported Figma node(s) converted to visible placeholder "
             f"rectangles ({details})."
         )
+    if rendered_fallbacks:
+        rep.append(
+            f"Rendered {rendered_fallbacks} complex Figma node(s) as high-fidelity image fallback(s)."
+        )
     if unresolved_images:
         rep.append(
             f"Warning: {unresolved_images} Figma IMAGE fill(s) had unresolved image references and were created as "
             f"image placeholders (no broken paths)."
         )
     if embedded_images:
-        rep.append(f"Embedded {embedded_images} image fill(s) from the local .fig archive.")
+        origin = "the local .fig archive" if source_format == "fig" else "Figma"
+        rep.append(f"Embedded {embedded_images} image fill(s) from {origin}.")
     if gradient_approx:
         rep.append(f"Warning: {gradient_approx} gradient fill(s) were approximated using their first stop color.")
 
@@ -1632,7 +2141,7 @@ def figma_to_blueprint(
         }
     )
     c = _count_elements(bp)
-    approx_total = sum(unsupported_counts.values()) + unresolved_images + gradient_approx
+    approx_total = sum(unsupported_counts.values()) + unresolved_images + gradient_approx + rendered_fallbacks
     rep.append(
         f"Summary: {c['pages']} page(s), {c['frames']} frame(s), {c['text']} text node(s), "
         f"{c['shapes']} shape(s), {c['images']} image(s), {approx_total} unsupported/approximated item(s)."
@@ -2354,27 +2863,12 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise FigmaImportError(f"Unexpected HTTP redirect ({code}) from Figma API.")
 
 
-def figma_api_import(
-    file_url_or_key: str,
-    token: str,
-    *,
-    timeout: int = 30,
-) -> tuple[dict[str, Any], list[str]]:
-    """Fetch a Figma file from ``https://api.figma.com/v1/files/<key>`` and convert to a Blueprint.
-
-    The personal access token is sent only in the ``X-Figma-Token`` header and is
-    never logged, returned, or stored.
-    """
-    file_key = parse_figma_file_key(file_url_or_key)
-    tok = str(token or "").strip()
-    if not tok:
-        raise FigmaImportError("A Figma personal access token is required.")
-
-    api_url = f"https://api.figma.com/v1/files/{urllib.parse.quote(file_key, safe='')}"
+def _figma_api_get_json(path: str, token: str, *, timeout: int = 30) -> dict[str, Any]:
+    """GET a JSON document from api.figma.com without following redirects."""
     req = urllib.request.Request(
-        api_url,
+        f"https://api.figma.com{path}",
         headers={
-            "X-Figma-Token": tok,
+            "X-Figma-Token": token,
             "Accept": "application/json",
             "User-Agent": "BlueprintStudio",
         },
@@ -2402,7 +2896,7 @@ def figma_api_import(
         if exc.code in (401, 403):
             raise FigmaImportError("Figma API authentication failed (check your personal access token).") from None
         if exc.code == 404:
-            raise FigmaImportError(f"Figma file {file_key!r} was not found or is not accessible.") from None
+            raise FigmaImportError("Figma file or image resource was not found or is not accessible.") from None
         if exc.code == 429:
             raise FigmaImportError("Figma API rate limit exceeded; retry later.") from None
         raise FigmaImportError(f"Figma API returned HTTP {exc.code}.") from None
@@ -2415,9 +2909,381 @@ def figma_api_import(
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise FigmaImportError(f"Invalid JSON returned by Figma API: {exc}") from None
+    if not isinstance(payload, dict):
+        raise FigmaImportError("Figma API returned an unexpected response shape.")
+    return payload
 
-    doc_name = str(payload.get("name") or file_key) if isinstance(payload, dict) else file_key
-    return figma_to_blueprint(payload, name=doc_name, file_key=file_key)
+
+def _validate_figma_asset_url(url: Any) -> str | None:
+    """Return an HTTPS Figma/S3 asset URL, or None for unsafe/unsupported URLs."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            return None
+        if parsed.username is not None or parsed.password is not None or parsed.port not in (None, 443):
+            return None
+        host = parsed.hostname.lower()
+    except ValueError:
+        return None
+    if host in _FIGMA_ASSET_EXACT_HOSTS or _FIGMA_ASSET_HOST_RE.match(host):
+        return parsed.geturl()
+    return None
+
+
+def _is_raster_image(blob: bytes) -> bool:
+    """Return True for PNG/JPEG/GIF/WebP bytes (never SVG or HTML)."""
+    return bool(
+        blob.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8", b"GIF8"))
+        or (blob.startswith(b"RIFF") and len(blob) >= 12 and blob[8:12] == b"WEBP")
+    )
+
+
+def _download_figma_asset(
+    url: Any,
+    *,
+    max_bytes: int = MAX_FIGMA_ASSET_BYTES,
+    timeout: int = 30,
+) -> bytes | None:
+    """Download a Figma-hosted image without sending the Figma API token.
+
+    The URL is validated against Figma/S3 HTTPS hosts and redirects are
+    rejected. The caller validates image magic bytes before embedding.
+    """
+    safe_url = _validate_figma_asset_url(url)
+    if safe_url is None:
+        return None
+    req = urllib.request.Request(
+        safe_url,
+        headers={"User-Agent": "BlueprintStudio", "Accept": "image/*"},
+        method="GET",
+    )
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    try:
+        with opener.open(req, timeout=max(1, int(timeout))) as resp:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except Exception:
+        return None
+
+
+def _collect_rest_assets(document: dict[str, Any]) -> tuple[set[str], list[str]]:
+    """Collect used image refs and rasterizable node ids from REST JSON."""
+    image_refs: set[str] = set()
+    raster_ids: list[str] = []
+    seen_raster: set[str] = set()
+    visited = 0
+    image_fill_types = {
+        "FRAME",
+        "COMPONENT",
+        "SYMBOL",
+        "INSTANCE",
+        "SECTION",
+        "COMPONENT_SET",
+        "RECTANGLE",
+        "ROUNDED_RECTANGLE",
+        "ELLIPSE",
+    }
+
+    def walk(node: dict[str, Any], depth: int = 0, inside_raster: bool = False) -> None:
+        nonlocal visited
+        if visited >= MAX_FIGMA_NODES or depth > MAX_KIWI_DEPTH:
+            return
+        if not isinstance(node, dict) or node.get("visible") is False:
+            return
+        visited += 1
+        fig_type = str(node.get("type") or "").upper()
+        node_id = str(node.get("id") or "")
+        if not inside_raster and fig_type in _RASTER_FALLBACK_TYPES and node_id:
+            bb = node.get("absoluteBoundingBox")
+            width = float(bb.get("width", 0) or 0) if isinstance(bb, dict) else 0.0
+            height = float(bb.get("height", 0) or 0) if isinstance(bb, dict) else 0.0
+            if width > 0 and height > 0 and node_id not in seen_raster:
+                seen_raster.add(node_id)
+                raster_ids.append(node_id)
+            inside_raster = True
+        if not inside_raster and fig_type in image_fill_types:
+            paints = node.get("fills")
+            if isinstance(paints, list):
+                for paint in paints:
+                    if not isinstance(paint, dict) or paint.get("visible") is False:
+                        continue
+                    if str(paint.get("type") or "").upper() == "IMAGE":
+                        ref = paint.get("imageRef")
+                        if isinstance(ref, str) and ref:
+                            image_refs.add(ref)
+        children = node.get("children")
+        if isinstance(children, list):
+            for child in children:
+                if isinstance(child, dict):
+                    walk(child, depth + 1, inside_raster)
+
+    root = document.get("document") if isinstance(document.get("document"), dict) else document
+    raw_canvases = [
+        child
+        for child in (root.get("children") if isinstance(root.get("children"), list) else [])
+        if isinstance(child, dict)
+        and str(child.get("type") or "").upper() in ("CANVAS", "PAGE")
+    ]
+    visible_canvases = [
+        canvas
+        for canvas in raw_canvases
+        if not canvas.get("internalOnly") and str(canvas.get("name") or "") != "Internal Only Canvas"
+    ]
+    canvases = visible_canvases or raw_canvases or [root]
+    for canvas in canvases:
+        children = canvas.get("children") if isinstance(canvas, dict) else None
+        if isinstance(children, list):
+            for child in children:
+                if isinstance(child, dict):
+                    walk(child)
+        elif canvas is not root:
+            walk(canvas)
+    return image_refs, raster_ids
+
+
+def _consume_budget(
+    budget: dict[str, int],
+    size: int,
+    warnings: list[str],
+    *,
+    limit: int,
+) -> bool:
+    # Charge the base64-expanded size because the data URL is embedded in JSON.
+    encoded_size = ((size + 2) // 3) * 4
+    if budget["bytes"] + encoded_size > limit:
+        if not budget.get("warned"):
+            warnings.append("Figma asset budget reached; some assets were skipped.")
+            budget["warned"] = 1
+        return False
+    budget["bytes"] += encoded_size
+    return True
+
+
+def _fetch_figma_image_fills(
+    file_key: str,
+    token: str,
+    image_refs: set[str],
+    *,
+    timeout: int,
+    budget: dict[str, int],
+    warnings: list[str],
+    limit: int = MAX_FIGMA_TOTAL_EMBED_BYTES,
+) -> dict[str, bytes]:
+    """Fetch used Figma image fills and return {image_ref_lower: bytes}."""
+    if not image_refs:
+        return {}
+    try:
+        payload = _figma_api_get_json(
+            f"/v1/files/{urllib.parse.quote(file_key, safe='')}/images",
+            token,
+            timeout=timeout,
+        )
+    except FigmaImportError as exc:
+        warnings.append(f"Figma image fills unavailable: {exc}")
+        return {}
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    images = meta.get("images") if isinstance(meta.get("images"), dict) else {}
+    needed = {ref.lower() for ref in image_refs}
+    result: dict[str, bytes] = {}
+    for ref, url in images.items():
+        ref_text = str(ref)
+        if ref_text.lower() not in needed:
+            continue
+        if len(result) >= MAX_FIGMA_IMAGE_FILLS:
+            warnings.append(f"Figma image fills were capped at {MAX_FIGMA_IMAGE_FILLS}.")
+            break
+        remaining = max(0, limit - budget["bytes"])
+        if remaining <= 0:
+            break
+        blob = _download_figma_asset(
+            url,
+            max_bytes=min(MAX_IMAGE_EMBED_BYTES, remaining),
+            timeout=timeout,
+        )
+        if not blob or not _is_raster_image(blob):
+            warnings.append(f"Figma image fill {ref_text[:12]} could not be downloaded as a raster image.")
+            continue
+        if not _consume_budget(budget, len(blob), warnings, limit=limit):
+            continue
+        result[ref_text.lower()] = blob
+    missing = len(image_refs) - len(result)
+    if missing:
+        warnings.append(f"{missing} Figma image fill(s) had no downloadable image and remain placeholders.")
+    return result
+
+
+def _fetch_figma_node_renders(
+    file_key: str,
+    token: str,
+    node_ids: list[str],
+    *,
+    scale: int = 2,
+    max_nodes: int = MAX_FIGMA_NODE_RENDERS,
+    timeout: int,
+    budget: dict[str, int],
+    warnings: list[str],
+    limit: int = MAX_FIGMA_TOTAL_EMBED_BYTES,
+) -> dict[str, bytes]:
+    """Render Figma nodes to PNG via /v1/images and return {node_id: png_bytes}."""
+    unique_ids = list(dict.fromkeys(str(node_id) for node_id in node_ids if node_id))
+    if len(unique_ids) > max_nodes:
+        warnings.append(f"Figma node rendering was capped at {max_nodes} node(s).")
+        unique_ids = unique_ids[:max_nodes]
+    result: dict[str, bytes] = {}
+    for offset in range(0, len(unique_ids), FIGMA_IMAGE_BATCH_SIZE):
+        if budget["bytes"] >= limit:
+            break
+        batch = unique_ids[offset : offset + FIGMA_IMAGE_BATCH_SIZE]
+        batch_set = set(batch)
+        query = urllib.parse.urlencode(
+            {
+                "ids": ",".join(batch),
+                "format": "png",
+                "scale": str(scale),
+                "use_absolute_bounds": "true",
+                "contents_only": "true",
+            }
+        )
+        try:
+            payload = _figma_api_get_json(
+                f"/v1/images/{urllib.parse.quote(file_key, safe='')}?{query}",
+                token,
+                timeout=timeout,
+            )
+        except FigmaImportError as exc:
+            warnings.append(f"Figma node rendering unavailable for one batch: {exc}")
+            continue
+        if payload.get("err"):
+            warnings.append(f"Figma node rendering error: {str(payload.get('err'))[:200]}")
+            continue
+        images = payload.get("images") if isinstance(payload.get("images"), dict) else {}
+        for node_id, url in images.items():
+            if node_id not in batch_set or node_id in result:
+                continue
+            remaining = max(0, limit - budget["bytes"])
+            if remaining <= 0:
+                break
+            blob = _download_figma_asset(
+                url,
+                max_bytes=min(MAX_FIGMA_ASSET_BYTES, remaining),
+                timeout=timeout,
+            )
+            if not blob or not blob.startswith(b"\x89PNG\r\n\x1a\n"):
+                warnings.append(f"Figma node {node_id} could not be rendered as a PNG.")
+                continue
+            if not _consume_budget(budget, len(blob), warnings, limit=limit):
+                continue
+            result[node_id] = blob
+    return result
+
+
+def figma_api_import(
+    file_url_or_key: str,
+    token: str,
+    *,
+    timeout: int = 30,
+    include_reference: bool = True,
+    imports_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Fetch a Figma file and convert it to an editable Blueprint.
+
+    Image fills and complex vector nodes are fetched best-effort from Figma's
+    image endpoints. When ``imports_dir`` and ``workspace_dir`` are supplied,
+    top-level frames also get a source-reference render and fidelity report.
+    The personal access token is sent only to api.figma.com and is never
+    logged, returned, or stored.
+    """
+    file_key = parse_figma_file_key(file_url_or_key)
+    tok = str(token or "").strip()
+    if not tok:
+        raise FigmaImportError("A Figma personal access token is required.")
+
+    payload = _figma_api_get_json(
+        f"/v1/files/{urllib.parse.quote(file_key, safe='')}",
+        tok,
+        timeout=timeout,
+    )
+    doc_name = str(payload.get("name") or file_key)
+    warnings: list[str] = []
+    budget = {"bytes": 0}
+    image_refs, raster_ids = _collect_rest_assets(payload)
+    image_fills = _fetch_figma_image_fills(
+        file_key,
+        tok,
+        image_refs,
+        timeout=timeout,
+        budget=budget,
+        warnings=warnings,
+    )
+    node_renders = _fetch_figma_node_renders(
+        file_key,
+        tok,
+        raster_ids,
+        scale=2,
+        timeout=timeout,
+        budget=budget,
+        warnings=warnings,
+    )
+    bp, rep = figma_to_blueprint(
+        payload,
+        name=doc_name,
+        file_key=file_key,
+        images=image_fills,
+        node_renders=node_renders,
+        report=warnings,
+    )
+
+    if include_reference and imports_dir is not None and workspace_dir is not None:
+        from .reference import attach_frame_references, reference_report_lines
+
+        frame_by_source = {
+            str(frame.get("sourceId")): frame
+            for _, frame in iter_all_frames(bp)
+            if frame.get("sourceId") and frame.get("visible", True)
+        }
+        reference_budget = {"bytes": 0}
+        reference_pngs = _fetch_figma_node_renders(
+            file_key,
+            tok,
+            list(frame_by_source),
+            scale=2,
+            max_nodes=40,
+            timeout=timeout,
+            budget=reference_budget,
+            warnings=rep,
+            limit=MAX_FIGMA_REFERENCE_BYTES,
+        )
+        frame_pngs = {
+            frame_by_source[source_id]["id"]: blob
+            for source_id, blob in reference_pngs.items()
+            if source_id in frame_by_source
+        }
+        source_hash = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        summary = attach_frame_references(
+            bp,
+            frame_pngs,
+            source_name=doc_name,
+            source_hash=source_hash,
+            engine="Figma API render",
+            imports_dir=imports_dir,
+            workspace_dir=workspace_dir,
+        )
+        rep.extend(reference_report_lines(summary))
+    return bp, rep
 
 
 # ---------------------------------------------------------------------------
@@ -2425,23 +3291,109 @@ def figma_api_import(
 # ---------------------------------------------------------------------------
 
 
+def _extract_fig_thumbnail(data: bytes) -> bytes | None:
+    """Extract a PNG preview from a ZIP-based .fig file, if present."""
+    if not isinstance(data, (bytes, bytearray)) or bytes(data[:2]) != b"PK":
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(bytes(data)), "r") as zf:
+            for info in zf.infolist():
+                if not _safe_zip_member(info.filename) or info.is_dir():
+                    continue
+                name = info.filename.lstrip("./").lower()
+                if name not in {"thumbnail.png", "thumbnail.jpg", "thumbnail.jpeg"}:
+                    continue
+                if info.file_size > MAX_IMAGE_EMBED_BYTES:
+                    return None
+                blob = zf.read(info)
+                if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return blob
+                try:
+                    from PIL import Image
+
+                    with Image.open(io.BytesIO(blob)) as image:
+                        output = io.BytesIO()
+                        image.convert("RGBA").save(output, format="PNG")
+                        return output.getvalue()
+                except Exception:
+                    return None
+    except (zipfile.BadZipFile, OSError, RuntimeError, zlib.error):
+        return None
+    return None
+
+
 def import_figma_file(
     filename: str,
     data: bytes,
     *,
     token: str | None = None,
+    imports_dir: Path | None = None,
+    workspace_dir: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Dispatch ``.fig``, ``.svg``, and Figma-exported ``.json`` into editable Blueprints."""
+    """Dispatch ``.fig``, ``.svg``, and Figma-exported ``.json`` into editable Blueprints.
+
+    ``.fig`` vector nodes are rendered from their local geometry when
+    CairoSVG is available. Single-frame local files can also carry a
+    source-reference thumbnail/render when the caller supplies workspace
+    directories.
+    """
     del token  # Never persist or log caller tokens.
+
+    def _attach_local_reference(
+        bp: dict[str, Any],
+        rep: list[str],
+        image_bytes: bytes | None,
+        *,
+        engine: str,
+    ) -> None:
+        if not image_bytes or imports_dir is None or workspace_dir is None:
+            return
+        from .reference import attach_frame_references, reference_report_lines
+
+        frames = [frame for _, frame in iter_all_frames(bp)]
+        if len(frames) != 1:
+            rep.append(
+                "Local file preview is file-level; use Figma URL import for per-frame references."
+            )
+            return
+        summary = attach_frame_references(
+            bp,
+            {str(frames[0]["id"]): image_bytes},
+            source_name=filename,
+            source_hash=hashlib.sha256(data).hexdigest(),
+            engine=engine,
+            imports_dir=imports_dir,
+            workspace_dir=workspace_dir,
+        )
+        rep.extend(reference_report_lines(summary))
 
     ext = Path(filename).suffix.lower()
     stem = Path(filename).stem or "Figma Design"
     if ext == ".fig":
         _, images = _extract_fig_container(data)
         message = decode_fig(data)
-        return figma_to_blueprint(message, name=stem, images=images, source_label=filename)
+        bp, rep = figma_to_blueprint(
+            message,
+            name=stem,
+            images=images,
+            blobs=message.get("blobs") or [],
+            source_label=filename,
+        )
+        _attach_local_reference(
+            bp,
+            rep,
+            _extract_fig_thumbnail(data),
+            engine="Figma .fig thumbnail",
+        )
+        return bp, rep
     if ext == ".svg":
-        return import_figma_svg(filename, data)
+        bp, rep = import_figma_svg(filename, data)
+        frames = [frame for _, frame in iter_all_frames(bp)]
+        svg_png = None
+        if len(frames) == 1:
+            svg_png = _svg_to_png(data, float(frames[0]["w"]), float(frames[0]["h"]))
+        _attach_local_reference(bp, rep, svg_png, engine="Figma SVG render")
+        return bp, rep
     if ext == ".json":
         if len(data) > MAX_API_RESPONSE_BYTES:
             raise FigmaImportError(f"Figma JSON exceeds size limit ({MAX_API_RESPONSE_BYTES} bytes).")

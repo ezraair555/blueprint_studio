@@ -676,6 +676,21 @@
   }
 
   function renderFrameInspector(box, f) {
+    const S = BP.state;
+    const ref = f.reference && f.reference.src ? f.reference : null;
+    const fidelity = ref && ref.fidelity ? ref.fidelity : null;
+    const refSection = ref ? `
+      <div class="section">
+        <div class="section-head"><span>Source reference</span><span class="mono muted">${fidelity ? `${Math.round(fidelity.score)}% match` : 'available'}</span></div>
+        <div class="seg" id="f-ref-modes">
+          ${['blueprint', 'original', 'overlay', 'diff'].map(mode => `<button data-refmode="${mode}" class="${(S.ui.referenceMode || 'blueprint') === mode ? 'active' : ''}" ${mode === 'diff' && !ref.diffSrc ? 'disabled' : ''}>${mode[0].toUpperCase() + mode.slice(1)}</button>`).join('')}
+        </div>
+        <label class="field" id="f-ref-opacity-row" style="margin-top:8px;${S.ui.referenceMode === 'overlay' ? '' : 'display:none'}">
+          <span>Reference opacity</span>
+          <input type="range" id="f-ref-opacity" min="0.05" max="1" step="0.05" value="${Number(S.ui.referenceOpacity ?? 0.5)}" />
+        </label>
+        <div class="hint" style="margin-top:6px">${U.esc(ref.engine || 'Local reference')} · excluded from exports</div>
+      </div>` : '';
     box.innerHTML = `
       <div class="section">
         <div class="section-head"><span>FRAME</span><span class="mono muted">${U.esc(f.id)}</span></div>
@@ -706,6 +721,7 @@
         <div class="section-head"><span>Speaker / Designer Notes</span></div>
         <textarea class="inp" rows="4" data-k="notes" placeholder="Notes become PowerPoint speaker notes and appear in BLUEPRINT.md">${U.esc(f.notes || '')}</textarea>
       </div>
+      ${refSection}
       <div class="section">
         <div class="section-head"><span>Include Frame In</span></div>
         <div class="grid2">
@@ -728,6 +744,19 @@
     box.querySelector('[data-b="clip"]').onchange = (e) => { f.clip = e.target.checked; BP.render.world(); BP.commit('Clip'); };
     box.querySelector('[data-cf="fill"]').onclick = (e) => P.openColorPicker(e.currentTarget, f.fill, (v, c) => { f.fill = v; BP.render.world(); if (c) { BP.commit('Frame fill'); P.renderInspector(); } });
     box.querySelectorAll('[data-exp]').forEach(el => el.onchange = () => { f.export[el.dataset.exp] = el.checked; BP.commit('Frame export'); });
+    if (ref) {
+      box.querySelectorAll('[data-refmode]').forEach(el => el.onclick = () => {
+        S.ui.referenceMode = el.dataset.refmode;
+        if (S.ui.referenceMode !== 'blueprint') BP.canvas.fit([f]);
+        else BP.render.world();
+        P.renderInspector();
+      });
+      const opacity = box.querySelector('#f-ref-opacity');
+      if (opacity) opacity.oninput = (e) => {
+        S.ui.referenceOpacity = Number(e.target.value);
+        BP.render.world();
+      };
+    }
   }
 
   function renderDataTab(box, sel) {

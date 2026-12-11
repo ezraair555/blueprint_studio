@@ -22,8 +22,10 @@ formatting, AI text briefs, and the icon library.
 
 - **`studio/`** — Zero-build browser Studio UI (Figma-style infinite canvas, multi-page/multi-frame artboards, smart snap guides, layers tree with drag-reordering, reusable components, ELT node graph, corporate theme extractor/editor, and Blueprint & Build panel). Works offline for designing/editing and connects automatically to the local Python engine.
 - **`engine/blueprint_studio/`** — Local Python engine & CLI:
-  - **Figma starting points:** local `.fig` decoding, editable SVG import, and
-    Figma URL + token import into the same Design/Data Flow/Theme model.
+  - **Figma starting points:** local `.fig` decoding (including vector-geometry PNG fallbacks and embedded images), editable SVG import, and
+    Figma URL + token import into the same Design/Data Flow/Theme model. URL
+    imports download image fills, render complex vectors as PNG fallbacks, and
+    attach source-reference/diff pages.
   - **Local Windows launcher:** `launchers/Start-BlueprintStudio.ps1` serves
     the Studio on `http://127.0.0.1:8050` with token-authenticated API access.
     object per action (`describe`, `inspect`, `validate`, `tasks`, `checklist`,
@@ -42,6 +44,7 @@ formatting, AI text briefs, and the icon library.
   - **Icon library:** Adds outline icons beside the Image tool, with a searchable set of 48 finance, operations, governance, insurance, weather, and communication symbols.
   - **Design editing controls:** A contextual text toolbar (font, size, bold, italic, underline, alignment), a searchable icon library, and discoverable layer renaming that propagates through the spec and export metadata.
   - **Corporate Theme Extractor & Tokenization:** Inspects sample `.pptx/.potx`, `.docx/.dotx`, `.xlsx/.xltx`, `.pdf`, and `.html/.css` files to extract colors, fonts, type scales, margins, and logos into editable `theme.json` + human/AI-readable `THEME.md` instructions (with a lossless machine-readable JSON block), and maps matching canvas hex colors to `token:<key>` references via **Apply theme tokens to canvas**.
+  - **Source Reference & Fidelity:** PDF and Office imports get a local LibreOffice-rendered reference page per frame. Design mode offers Blueprint/Original/Overlay/Diff views, and each frame gets a fidelity score plus a red-highlight diff against the imported Blueprint render. Reference assets are non-exported and stored under `workspace/imports/_references/`.
   - **Standalone Bundle Exporter:** Packages `constitution.md`, `spec.md`, `tasks.md`, `checklist.md`, `bundle-manifest.json`, `canvas.json`, `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, `pipeline.py`, `build_all.py`, and the vendored engine into a runnable `.zip`. The checklist is a strict pre-flight gate by default.
 - **`docs/SCHEMA.md`** — Canonical JSON, Theme, Pipeline, and HTTP API contract.
 - **`docs/DOCUMENT_WORKFLOW.md`** — End-to-end designer/data/agent document workflow, artifacts, manifests, and verification.

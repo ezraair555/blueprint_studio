@@ -25,7 +25,14 @@ from .blocks import insert_block, list_blocks, save_block
 from .bundle import build_bundle_zip, generate_artifacts
 from .figma import FigmaImportError, figma_api_import, import_figma_file
 from .importer import import_document
-from .library import capture_scenario, compare_scenarios, list_scenarios, list_templates, load_template, save_template
+from .library import (
+    capture_scenario,
+    compare_scenarios,
+    list_scenarios,
+    list_templates,
+    load_template,
+    save_template,
+)
 from .metrics import compute_metrics, validate_metrics
 from .model import (
     ALL_FORMATS,
@@ -42,8 +49,18 @@ from .pipeline.runner import (
     run_pipeline,
 )
 from .qa import run_document_qa
+from .reference import (
+    REFERENCE_EXTENSIONS,
+    add_source_references,
+    reference_report_lines,
+)
 from .render import render_format
-from .review import list_versions, restore_version, set_review_status, snapshot_blueprint
+from .review import (
+    list_versions,
+    restore_version,
+    set_review_status,
+    snapshot_blueprint,
+)
 from .theme.extract import extract_theme
 from .theme.markdown import parse_theme_markdown, render_theme_markdown
 from .workflow import (
@@ -412,7 +429,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     return
 
             if (
-                path == "/api" or path.startswith(("/api/", "/files/", "/workflow-files/"))
+                path == "/api" or path.startswith(("/api/", "/files/", "/workflow-files/", "/import-files/"))
             ) and not self._is_authenticated():
                 self._send_error_json("Authentication required", HTTPStatus.UNAUTHORIZED)
                 return
@@ -514,6 +531,10 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     self._send_error_json(f"Project not found: {slug}", HTTPStatus.NOT_FOUND)
                     return
                 self._send_json({"blueprint": normalize_blueprint(json.loads(pf.read_text(encoding="utf-8")))})
+                return
+
+            if path.startswith("/import-files/"):
+                self._serve_file(self.server.imports_dir, path[len("/import-files/") :])
                 return
 
             if path.startswith("/files/"):
@@ -1134,10 +1155,30 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 save_source = bool(body.get("saveSource", False))
                 ext = Path(name).suffix.lower()
                 if ext in {".fig", ".svg"} or (ext == ".json" and body.get("figmaJson") is True):
-                    bp, report = import_figma_file(name, raw)
+                    bp, report = import_figma_file(
+                        name,
+                        raw,
+                        imports_dir=self.server.imports_dir,
+                        workspace_dir=self.server.workspace_dir,
+                    )
                 else:
                     bp, report = import_document(name, raw, extract_corporate_theme=extract_flag)
                 payload: dict[str, Any] = {"blueprint": bp, "report": report}
+                if ext in REFERENCE_EXTENSIONS and bool(body.get("includeReference", True)):
+                    try:
+                        fidelity = add_source_references(
+                            bp,
+                            name,
+                            raw,
+                            imports_dir=self.server.imports_dir,
+                            workspace_dir=self.server.workspace_dir,
+                        )
+                        report.extend(reference_report_lines(fidelity))
+                        payload["fidelity"] = fidelity
+                    except Exception as exc:
+                        report.append(f"Reference rendering skipped: {exc}")
+                if isinstance(bp.get("importFidelity"), dict):
+                    payload["fidelity"] = bp["importFidelity"]
                 if save_source and ext in _SAVE_SOURCE_EXTS:
                     source_info = _save_import_source(self.server.imports_dir, bp["meta"]["slug"], name, raw)
                     payload["source"] = source_info
@@ -1153,8 +1194,17 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 if not figma_url or not figma_token:
                     self._send_error_json("Provide Figma 'url' and 'token'", HTTPStatus.BAD_REQUEST)
                     return
-                bp, report = figma_api_import(figma_url, figma_token)
-                self._send_json({"blueprint": bp, "report": report})
+                bp, report = figma_api_import(
+                    figma_url,
+                    figma_token,
+                    include_reference=bool(body.get("includeReference", True)),
+                    imports_dir=self.server.imports_dir,
+                    workspace_dir=self.server.workspace_dir,
+                )
+                payload = {"blueprint": bp, "report": report}
+                if isinstance(bp.get("importFidelity"), dict):
+                    payload["fidelity"] = bp["importFidelity"]
+                self._send_json(payload)
                 return
 
             if path == "/api/bundle":
