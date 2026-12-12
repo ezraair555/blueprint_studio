@@ -468,7 +468,7 @@
       if (String(n.intentStatus || '').toLowerCase() === 'applied') return 'applied';
       const text = String(n.intent || '').trim();
       if (!text) return '';
-      const match = text.match(/\breplace\s+(?:this\s+)?chart\s+with\s+(?:a\s+)?chart\s+of\s+(.+?)(?:\s+from\s+(\d{4})\s*[-–]\s*(\d{4}))?\s*[.!]?\s*$/i);
+      const match = text.match(/\breplace\s+(?:this\s+)?chart\s+with\s+(?:a\s+)?(?:new\s+)?chart\s+(?:of|on|for)\s+(.+?)(?:\s+(?:from|for)\s+(\d{4})\s*[-–]\s*(\d{4}))?\s*[.!]?\s*$/i);
       if (match && /cpi/i.test(match[1]) && /philadelphia/i.test(match[1])) return 'build';
       return 'ai';
     },

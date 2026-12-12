@@ -25,8 +25,8 @@ _SIZE_RE = re.compile(
     re.IGNORECASE,
 )
 _CHART_RE = re.compile(
-    r"\breplace\s+(?:this\s+)?chart\s+with\s+(?:a\s+)?chart\s+of\s+(.+?)"
-    r"(?:\s+from\s+(\d{4})\s*[-–]\s*(\d{4}))?\s*[.!]?\s*$",
+    r"\breplace\s+(?:this\s+)?chart\s+with\s+(?:a\s+)?(?:new\s+)?chart\s+"
+    r"(?:of|on|for)\s+(.+?)(?:\s+(?:from|for)\s+(\d{4})\s*[-–]\s*(\d{4}))?\s*[.!]?\s*$",
     re.IGNORECASE,
 )
 
@@ -239,6 +239,21 @@ def _replace_chart(
     return True
 
 
+def _update_cpi_source_note(frame: dict[str, Any]) -> None:
+    """Replace the old chart source and give the note enough room to render."""
+    for candidate in _walk(frame.get("children") or []):
+        if candidate.get("type") != "text":
+            continue
+        if not str(candidate.get("text") or "").strip().lower().startswith("source:"):
+            continue
+        candidate["text"] = "Source: U.S. Bureau of Labor Statistics, series CUURS12BSA0."
+        candidate["name"] = "Source: BLS CPI-U"
+        candidate["w"] = max(float(candidate.get("w") or 0), 600)
+        candidate["h"] = max(float(candidate.get("h") or 0), 20)
+        if candidate.get("fontSize"):
+            candidate["fontSize"] = min(float(candidate["fontSize"]), 10)
+
+
 def _apply_chart_instruction(
     frame: dict[str, Any],
     instruction: str,
@@ -269,9 +284,7 @@ def _apply_chart_instruction(
                 replaced = _replace_chart(node, topic, start, end, log, font_family=font_family)
                 break
     if replaced:
-        for node in _walk(frame.get("children") or []):
-            if node.get("type") == "text" and str(node.get("text") or "").strip().lower().startswith("source:"):
-                node["text"] = "Source: U.S. Bureau of Labor Statistics, series CUURS12BSA0."
+        _update_cpi_source_note(frame)
     return replaced
     log.append("[intents] Chart replacement requested but no chart/image object was found.")
     return False
@@ -350,9 +363,7 @@ def _apply_visual_intents_in_place(
                         ),
                     )
                     if applied:
-                        for candidate in _walk(frame.get("children") or []):
-                            if candidate.get("type") == "text" and str(candidate.get("text") or "").strip().lower().startswith("source:"):
-                                candidate["text"] = "Source: U.S. Bureau of Labor Statistics, series CUURS12BSA0."
+                        _update_cpi_source_note(frame)
                     report.append(
                         {
                             "node_id": str(node.get("id") or ""),

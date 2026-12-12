@@ -35,7 +35,7 @@ def _blueprint_with_intent() -> dict:
                                     "y": 100,
                                     "w": 600,
                                     "h": 340,
-                                    "intent": "Replace chart with a Chart of CPI for Philadelphia from 2022-2026",
+                                    "intent": "Replace chart with a new chart on CPI for Philadelphia for 2022-2026",
                                 },
                                 {
                                     "id": "body",
