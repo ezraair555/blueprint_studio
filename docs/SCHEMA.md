@@ -144,6 +144,28 @@ so a downstream agent can review context and produce a grounded target answer.
 Set `aiText` to `null` for static text. `enabled: false` keeps the metadata but excludes
 the layer from the generated prompt table.
 
+### 1.6 Visual generation intents (`intent` on image/chart)
+
+Image and chart layers may carry an `intent` such as:
+
+```jsonc
+{
+  "type": "image",
+  "name": "Chart 1",
+  "intent": "Replace chart with a Chart of CPI for Philadelphia from 2022-2026"
+}
+```
+
+The Studio marks supported intents as **Build-ready** and applies them during
+Build (or with **Apply to canvas now**). Unsupported visual intents are marked
+**AI update needed** and exported to `ai_prompts.json` with
+`"kind": "visual"` and `"output_type": "image"`. The agent writes a generated
+asset under `assets/` and returns `image_path`, or returns a `chart` object with
+`chartType` and `data`, in `ai_answers.json`.
+
+Successful replacements set `"intentStatus": "applied"` so the canvas, layers
+panel, and `BLUEPRINT.md` show that the visual is current rather than pending.
+
 ---
 
 ## 2. Theme (`theme.json`, embedded at `blueprint.theme`)

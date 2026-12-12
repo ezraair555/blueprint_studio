@@ -459,6 +459,24 @@
       default: return N.base('rect', { x, y, w: w || 100, h: h || 100 });
     }
   };
+  /** Classify image/chart AI/Developer intents for the canvas, inspector, and Build.
+   * Returns: '' | 'build' (deterministic Build handler) | 'ai' (needs agent) | 'applied'.
+   */
+  BP.intent = {
+    classify(n) {
+      if (!n || !['image', 'chart'].includes(n.type)) return '';
+      if (String(n.intentStatus || '').toLowerCase() === 'applied') return 'applied';
+      const text = String(n.intent || '').trim();
+      if (!text) return '';
+      const match = text.match(/\breplace\s+(?:this\s+)?chart\s+with\s+(?:a\s+)?chart\s+of\s+(.+?)(?:\s+from\s+(\d{4})\s*[-–]\s*(\d{4}))?\s*[.!]?\s*$/i);
+      if (match && /cpi/i.test(match[1]) && /philadelphia/i.test(match[1])) return 'build';
+      return 'ai';
+    },
+    isVisualIntent(n) {
+      return !!this.classify(n);
+    }
+  };
+
   N.frame = function (preset, x, y, name) {
     const p = BP.PRESETS[preset] || BP.PRESETS['slide-16x9'];
     return { id: U.uid('f'), type: 'frame', name: name || p.label, x, y, w: p.w, h: p.h, fill: 'token:background', role: p.role, preset, clip: true, notes: '', visible: true, locked: false, export: { pdf: true, pptx: true, docx: true, html: true, xlsx: true }, children: [] };

@@ -249,6 +249,10 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .bind-dot svg { width: 9px; height: 9px; stroke-width: 2.5; }
 .ai-text-badge { position: absolute; top: -7px; left: -7px; z-index: 3; width: 17px; height: 17px; border-radius: 50%; background: var(--component); color: #fff; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--canvas); pointer-events: none; }
 .ai-text-badge svg { width: 9px; height: 9px; stroke-width: 2.5; }
+.ai-visual-badge { position: absolute; top: -7px; left: -7px; z-index: 4; width: 18px; height: 18px; border-radius: 50%; background: var(--warn, #d99000); color: #fff; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--canvas); pointer-events: none; }
+.ai-visual-badge.build { background: var(--accent); }
+.ai-visual-badge.applied { background: var(--ok); }
+.ai-visual-badge svg { width: 10px; height: 10px; stroke-width: 2.5; }
 .bind-layer-row { width: 100%; padding: 5px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .bind-layer-row:hover { color: var(--accent); }
 

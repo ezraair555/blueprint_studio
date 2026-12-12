@@ -29,8 +29,36 @@ _CHART_RE = re.compile(
     r"(?:\s+from\s+(\d{4})\s*[-–]\s*(\d{4}))?\s*[.!]?\s*$",
     re.IGNORECASE,
 )
+
 _TEXT_TYPES = {"text", "rect", "ellipse", "note"}
 _CPI_DATA = Path(__file__).resolve().parent / "data" / "philadelphia_cpi.json"
+_VISUAL_TYPES = {"image", "chart"}
+
+
+def is_deterministic_chart_topic(topic: str) -> bool:
+    """Return True when the built-in chart generator can satisfy ``topic``."""
+    lowered = str(topic or "").lower()
+    return "cpi" in lowered and "philadelphia" in lowered
+
+
+def visual_intent_status(node: dict[str, Any]) -> str:
+    """Classify an image/chart intent for UI, markdown, and agent queues.
+
+    ``build`` means the deterministic Build handler can apply the intent;
+    ``ai`` means the node needs an AI-generated visual; ``applied`` means a
+    previous build already replaced it; empty means no visual intent.
+    """
+    if not isinstance(node, dict) or str(node.get("type") or "") not in _VISUAL_TYPES:
+        return ""
+    if str(node.get("intentStatus") or "").lower() == "applied":
+        return "applied"
+    intent = str(node.get("intent") or "").strip()
+    if not intent:
+        return ""
+    match = _CHART_RE.search(intent)
+    if match and is_deterministic_chart_topic(match.group(1)):
+        return "build"
+    return "ai"
 
 
 def _walk(nodes: list[dict[str, Any]]):
@@ -149,8 +177,7 @@ def _replace_chart(
     *,
     font_family: str | None = None,
 ) -> bool:
-    topic_lower = topic.lower()
-    if "cpi" not in topic_lower or "philadelphia" not in topic_lower:
+    if not is_deterministic_chart_topic(topic):
         log.append(f"[intents] Unsupported chart replacement {topic!r}; left unchanged.")
         return False
     payload = _load_cpi_observations()
@@ -200,6 +227,7 @@ def _replace_chart(
             ],
         },
         "intent": "",
+        "intentStatus": "applied",
         "source": "U.S. Bureau of Labor Statistics, series CUURS12BSA0",
     }
     node.clear()
@@ -249,6 +277,119 @@ def _apply_chart_instruction(
     return False
 
 
+def _apply_visual_intents_in_place(
+    blueprint: dict[str, Any],
+    log: list[str],
+) -> list[dict[str, Any]]:
+    """Apply supported visual intents in place and report each one."""
+    report: list[dict[str, Any]] = []
+    for page in blueprint.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        for frame in page.get("nodes") or []:
+            if not isinstance(frame, dict) or frame.get("type") != "frame":
+                continue
+
+            # Frame-level and sticky-note instructions target the first visual.
+            frame_instructions: list[str] = []
+            if frame.get("intent"):
+                frame_instructions.append(str(frame.get("intent") or ""))
+            for node in _walk(frame.get("children") or []):
+                if node.get("type") == "note":
+                    if node.get("text"):
+                        frame_instructions.append(str(node.get("text") or ""))
+                    if node.get("intent"):
+                        frame_instructions.append(str(node.get("intent") or ""))
+            for instruction in frame_instructions:
+                if not _CHART_RE.search(instruction.strip()):
+                    continue
+                target = next(
+                    (
+                        node
+                        for node in _walk(frame.get("children") or [])
+                        if node.get("type") in _VISUAL_TYPES
+                    ),
+                    None,
+                )
+                target_id = str(target.get("id") or "") if target is not None else ""
+                applied = _apply_chart_instruction(frame, instruction, log)
+                report.append(
+                    {
+                        "node_id": target_id,
+                        "kind": "visual",
+                        "status": "applied" if applied else "needs_ai",
+                        "message": (
+                            "Visual intent applied by Build."
+                            if applied
+                            else "Visual intent needs AI generation or supported data."
+                        ),
+                    }
+                )
+
+            for node in _walk(frame.get("children") or []):
+                if node.get("type") not in _VISUAL_TYPES:
+                    continue
+                instruction = str(node.get("intent") or "").strip()
+                if not instruction:
+                    continue
+                match = _CHART_RE.search(instruction)
+                if match:
+                    applied = _replace_chart(
+                        node,
+                        match.group(1).strip(),
+                        int(match.group(2)) if match.group(2) else None,
+                        int(match.group(3)) if match.group(3) else None,
+                        log,
+                        font_family=next(
+                            (
+                                str(candidate.get("fontFamily"))
+                                for candidate in _walk(frame.get("children") or [])
+                                if candidate.get("type") in _TEXT_TYPES and candidate.get("fontFamily")
+                            ),
+                            None,
+                        ),
+                    )
+                    if applied:
+                        for candidate in _walk(frame.get("children") or []):
+                            if candidate.get("type") == "text" and str(candidate.get("text") or "").strip().lower().startswith("source:"):
+                                candidate["text"] = "Source: U.S. Bureau of Labor Statistics, series CUURS12BSA0."
+                    report.append(
+                        {
+                            "node_id": str(node.get("id") or ""),
+                            "kind": "visual",
+                            "status": "applied" if applied else "needs_ai",
+                            "message": (
+                                "Visual intent applied by Build."
+                                if applied
+                                else "Visual intent needs AI generation or supported data."
+                            ),
+                        }
+                    )
+                else:
+                    report.append(
+                        {
+                            "node_id": str(node.get("id") or ""),
+                            "kind": "visual",
+                            "status": "needs_ai",
+                            "message": "Visual intent queued for the AI workflow.",
+                        }
+                    )
+    return report
+
+
+def apply_visual_intents(
+    blueprint: dict[str, Any],
+    *,
+    log: list[str] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Return a copy with deterministic visual intents applied, plus a report."""
+    run_log = log if log is not None else []
+    result = copy.deepcopy(blueprint)
+    report = _apply_visual_intents_in_place(result, run_log)
+    return result, report
+
+
+
 def apply_build_intents(
     blueprint: dict[str, Any],
     *,
@@ -291,16 +432,12 @@ def apply_build_intents(
                             f"[intents] Font size {size_text} skipped for {skipped} text box(es) "
                             "that would overflow; reflow them manually."
                         )
-                if _CHART_RE.search(instruction.strip()):
-                    _apply_chart_instruction(frame, instruction, run_log)
 
             for node in _walk(frame.get("children") or []):
                 instruction = str(node.get("intent") or "")
                 if not instruction:
                     continue
-                if _CHART_RE.search(instruction.strip()):
-                    _apply_chart_instruction(frame, instruction, run_log, target=node)
-                elif _FONT_RE.search(instruction) or _SIZE_RE.search(instruction):
+                if _FONT_RE.search(instruction) or _SIZE_RE.search(instruction):
                     changed, applied, skipped = _apply_font_instruction(frame, instruction)
                     if changed:
                         font_instruction_applied = True
@@ -314,4 +451,5 @@ def apply_build_intents(
                         )
             if font_instruction_applied:
                 _fit_text_boxes_to_font(frame, run_log)
+    _apply_visual_intents_in_place(result, run_log)
     return result

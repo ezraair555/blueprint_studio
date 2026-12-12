@@ -33,6 +33,7 @@ from . import __version__
 from .bind import apply_bindings
 from .bundle import REQUIREMENTS_TXT, _iter_package_files, generate_artifacts
 from .governance import load_constitution
+from .intents import visual_intent_status
 from .metrics import compute_metrics, metric_prompt_context, normalize_metrics, validate_metrics
 from .model import (
     ALL_FORMATS,
@@ -293,6 +294,102 @@ def _iter_prompt_nodes(
                 yield from _walk(page, None, [node])
 
 
+def _iter_visual_prompt_nodes(
+    blueprint: dict[str, Any],
+) -> Iterable[tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any]]]:
+    """Yield image/chart nodes whose intent needs AI-generated visuals."""
+
+    def _walk(
+        page: dict[str, Any],
+        frame: dict[str, Any] | None,
+        nodes: Iterable[dict[str, Any]],
+    ) -> Iterable[tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any]]]:
+        for node in nodes or []:
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") == "group":
+                yield from _walk(page, frame, node.get("children") or [])
+                continue
+            if visual_intent_status(node) == "ai":
+                yield page, frame, node
+
+    for page in blueprint.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        for node in page.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") == "frame":
+                yield from _walk(page, node, node.get("children") or [])
+            else:
+                yield from _walk(page, None, [node])
+
+
+def _visual_prompt_record(
+    page: dict[str, Any],
+    frame: dict[str, Any] | None,
+    node: dict[str, Any],
+    metric_context: list[dict[str, Any]],
+    allowed_values: list[float],
+) -> dict[str, Any]:
+    """Build an AI work-queue entry for a visual generation intent."""
+    node_id = str(node.get("id") or "")
+    node_type = str(node.get("type") or "image")
+    name = str(node.get("name") or node_id)
+    return {
+        "page_id": str(page.get("id") or ""),
+        "page_name": str(page.get("name") or ""),
+        "frame_id": str(frame.get("id") or "") if frame is not None else None,
+        "frame_name": str(frame.get("name") or "") if frame is not None else "",
+        "node_id": node_id,
+        "node_type": node_type,
+        "name": name,
+        "kind": "visual",
+        "output_type": "image",
+        "prompt": str(node.get("intent") or ""),
+        "context": (
+            f"Generate a replacement {node_type} for {name!r} on "
+            f"{page.get('name') or 'the page'}. Preserve its current geometry "
+            f"({node.get('x', 0)}, {node.get('y', 0)}, {node.get('w', 0)}×{node.get('h', 0)})."
+        ),
+        "target": "A replacement image or native chart that fulfills the intent.",
+        "criteria": (
+            "Do not change the page layout or node geometry. Write a generated "
+            "image to assets/ and return its relative path as image_path, or "
+            "return a chart object with chartType and data. Cite any data used."
+        ),
+        "fallback_text": "",
+        "asset_path": f"assets/{node_id}.png",
+        "metrics": metric_context,
+        "allowedValues": sorted(set(allowed_values)),
+        "citationsRequired": False,
+    }
+
+
+def _parse_answer_items(answers: dict[str, Any] | str | Path) -> dict[str, dict[str, Any]]:
+    """Return full answer objects keyed by node id for visual answer fields."""
+    raw = answers
+    if isinstance(raw, (str, Path)):
+        raw_path = Path(raw).expanduser().resolve()
+        raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return {}
+    items: dict[str, dict[str, Any]] = {}
+    if isinstance(raw.get("answers"), list):
+        for item in raw["answers"]:
+            if not isinstance(item, dict):
+                continue
+            nid = str(item.get("node_id") or item.get("nodeId") or "").strip()
+            if nid:
+                items[nid] = item
+    else:
+        for key, value in raw.items():
+            nid = str(key).strip()
+            if nid and isinstance(value, dict):
+                items[nid] = value
+    return items
+
+
 def collect_ai_prompts(
     blueprint: str | Path | dict[str, Any],
     datasets: dict[str, Any] | None = None,
@@ -330,6 +427,8 @@ def collect_ai_prompts(
                 "node_id": str(node.get("id") or ""),
                 "node_type": str(node.get("type") or ""),
                 "name": str(node.get("name") or node.get("id") or ""),
+                "kind": "text",
+                "output_type": "text",
                 "prompt": str(ai_text.get("prompt") or ""),
                 "context": str(ai_text.get("context") or ""),
                 "target": str(ai_text.get("target") or ""),
@@ -340,6 +439,8 @@ def collect_ai_prompts(
                 "citationsRequired": citations_required,
             }
         )
+    for page, frame, node in _iter_visual_prompt_nodes(bp):
+        prompts.append(_visual_prompt_record(page, frame, node, metric_context, allowed_values))
     return prompts
 
 
@@ -400,32 +501,116 @@ def apply_ai_answers(
     bp, _ = _load_blueprint_source(blueprint)
     updated = copy.deepcopy(bp)
     answer_map, duplicate_ids, citations_map = _parse_answers_payload(answers)
+    answer_items = _parse_answer_items(answers)
 
     nodes_by_id: dict[str, list[dict[str, Any]]] = {}
+    visual_nodes_by_id: dict[str, list[dict[str, Any]]] = {}
+    visual_node_ids: set[str] = set()
     prompt_order: list[str] = []
     blueprint_duplicate_ids: list[str] = []
-    for _page, _frame, node in _iter_prompt_nodes(updated):
+
+    def _register(node: dict[str, Any], *, visual: bool) -> None:
         nid = str(node.get("id") or "")
-        if nid not in nodes_by_id:
-            nodes_by_id[nid] = []
-            prompt_order.append(nid)
+        store = visual_nodes_by_id if visual else nodes_by_id
+        if nid not in store:
+            store[nid] = []
+            if nid not in prompt_order:
+                prompt_order.append(nid)
         elif nid not in blueprint_duplicate_ids:
             blueprint_duplicate_ids.append(nid)
-        nodes_by_id[nid].append(node)
+        store[nid].append(node)
+        if visual:
+            visual_node_ids.add(nid)
+
+    for _page, _frame, node in _iter_prompt_nodes(updated):
+        _register(node, visual=False)
+    for _page, _frame, node in _iter_visual_prompt_nodes(updated):
+        _register(node, visual=True)
 
     all_duplicates = list(duplicate_ids)
     for nid in blueprint_duplicate_ids:
         if nid not in all_duplicates:
             all_duplicates.append(nid)
 
-    unknown_ids: list[str] = [nid for nid in answer_map if nid not in nodes_by_id]
+    known_ids = set(nodes_by_id) | set(visual_nodes_by_id)
+    unknown_ids: list[str] = [nid for nid in answer_map if nid not in known_ids]
     applied_ids: list[str] = []
     skipped_empty: list[str] = []
     unanswered_ids: list[str] = []
     applied_pairs: list[list[Any]] = []
     missing_citations: list[str] = []
+    applied_at = _utc_now()
+
+    def _looks_like_visual_ref(value: Any) -> bool:
+        if not isinstance(value, str):
+            return False
+        candidate = value.strip()
+        if not candidate:
+            return False
+        lowered = candidate.lower()
+        return (
+            lowered.startswith(("http://", "https://", "data:image/"))
+            or lowered.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"))
+        )
 
     for nid in prompt_order:
+        if nid in visual_node_ids:
+            item = answer_items.get(nid) or {}
+            raw_val = answer_map.get(nid)
+            src = str(
+                item.get("src")
+                or item.get("image_path")
+                or item.get("image")
+                or item.get("path")
+                or ""
+            ).strip()
+            if not src and _looks_like_visual_ref(raw_val):
+                src = str(raw_val).strip()
+            chart = item.get("chart") if isinstance(item.get("chart"), dict) else None
+            if not src and chart is None:
+                skipped_empty.append(nid)
+                unanswered_ids.append(nid)
+                continue
+            citations = citations_map.get(nid) or []
+            item_citations = item.get("citations")
+            if isinstance(item_citations, list):
+                citations = [str(value) for value in item_citations if str(value).strip()]
+            elif isinstance(item_citations, str) and item_citations.strip():
+                citations = [item_citations.strip()]
+            for target_node in visual_nodes_by_id[nid]:
+                original_intent = str(target_node.get("intent") or "")
+                if chart is not None:
+                    target_node["type"] = "chart"
+                    for field in (
+                        "chartType",
+                        "data",
+                        "text",
+                        "showLegend",
+                        "showValues",
+                        "yMin",
+                        "yMax",
+                        "fontFamily",
+                    ):
+                        if field in chart:
+                            target_node[field] = chart[field]
+                    target_node.setdefault("chartType", "column")
+                    target_node.setdefault("data", {"categories": [], "series": []})
+                else:
+                    target_node["type"] = "image"
+                    target_node["src"] = src
+                    target_node.setdefault("fit", "contain")
+                target_node["intent"] = ""
+                target_node["intentStatus"] = "applied"
+                target_node["intentAppliedAt"] = applied_at
+                target_node["aiVisual"] = {
+                    "prompt": original_intent or str(item.get("prompt") or ""),
+                    "answer": src or "chart",
+                    "citations": citations,
+                }
+            applied_ids.append(nid)
+            applied_pairs.append([nid, src or "chart", citations])
+            continue
+
         if nid not in answer_map:
             unanswered_ids.append(nid)
             continue
@@ -446,7 +631,6 @@ def apply_ai_answers(
         applied_pairs.append([nid, raw_val, citations])
 
     applied_pairs.sort(key=lambda pair: pair[0])
-    applied_at = _utc_now()
     answers_sha256 = _sha256_json(applied_pairs)
 
     meta = updated.setdefault("meta", {})
@@ -610,13 +794,13 @@ def generate_agent_runbook(blueprint: dict[str, Any], prompts: list[dict[str, An
 - **Version**: `{meta.get("version", "1.0.0")}`
 - **Engine**: `blueprint-studio {__version__}`
 - **Enabled Formats**: {', '.join(f'`{f}`' for f in enabled_formats) or '_(none)_'}
-- **AI Text Prompts**: `{len(prompts)}`
+- **AI Prompts**: `{len(prompts)}` (text answers and visual generations)
 
 ## Core Contract
 
 1. **`blueprint.json` is the source of truth.** Design, Data Flow, and Theme are one unified model inside `blueprint.json`. All other files (`spec.md`, `BLUEPRINT.md`, `THEME.md`, `pipeline.py`, `build_all.py`) are deterministic derivatives.
 2. **`pipeline.py` supplies data support; `build_all.py` renders documents.** Run the data pipeline to inspect real published datasets before writing narrative text, then let `build_all.py` bind data and render deliverables.
-3. **`ai_prompts.json` is the writing work queue.** `BLUEPRINT.md` / `spec.md` also contain **AI Text Box Instructions**, which marks every text box as `YES` (AI generates) or `no` (static) and repeats the directions. Review every prompt entry (`prompt`, `context`, `target`, `criteria`, `metrics`, `allowedValues`, and `fallback_text`), write grounded answers into `ai_answers.json` (starting from `ai_answers.template.json`), and include a `citations` array of metric ids used by each answer. Build with:
+3. **`ai_prompts.json` is the AI work queue.** `BLUEPRINT.md` / `spec.md` also contain **AI Text Box Instructions** and any **AI Visual Generation Queue**. Review every prompt entry (`prompt`, `context`, `target`, `criteria`, `metrics`, `allowedValues`, and `fallback_text`), then write grounded answers into `ai_answers.json` (starting from `ai_answers.template.json`). For `output_type: text`, fill `text` and include a `citations` array of metric ids used. For `output_type: image`, generate the requested visual, save it under `assets/`, and fill `image_path` (or supply a `chart` object with `chartType` and `data`). Build with:
    ```bash
    python build_all.py --ai-answers ai_answers.json
    ```
@@ -655,7 +839,9 @@ python pipeline.py
 cp ai_answers.template.json ai_answers.json
 # Windows PowerShell:
 Copy-Item ai_answers.template.json ai_answers.json
-# Edit ai_answers.json with answers and citations for each node_id in ai_prompts.json
+# Edit ai_answers.json for each node_id in ai_prompts.json:
+# - text prompts: fill text and citations
+# - visual prompts: fill image_path (or a chart object) and citations
 
 # 5. Apply AI answers, bind pipeline datasets, render outputs, and write output/run_manifest.json
 python build_all.py --ai-answers ai_answers.json
@@ -668,7 +854,7 @@ python -m blueprint_studio.workflow verify .
 
 - Read `constitution.md` and `checklist.md` before delivering final outputs.
 - Do not overwrite or delete `workflow_manifest.json` or `output/run_manifest.json`.
-- Only update `text` for `aiText.enabled` nodes via `ai_answers.json`; never edit layout geometry or theme tokens unless explicitly instructed.
+- Only update `text` for `aiText.enabled` nodes and `src`/chart data for visual-intent nodes via `ai_answers.json`; never edit layout geometry or theme tokens unless explicitly instructed.
 """
 
 
@@ -816,12 +1002,23 @@ def prepare_workflow(
     (root / "ai_prompts.json").write_text(prompts_text, encoding="utf-8")
     text_files["ai_prompts.json"] = prompts_text
 
-    template_payload = {
-        "answers": [
-            {"node_id": p["node_id"], "text": "", "citations": []}
-            for p in prompts
-        ],
-    }
+    template_answers: list[dict[str, Any]] = []
+    for prompt in prompts:
+        if prompt.get("output_type") == "image":
+            template_answers.append(
+                {
+                    "node_id": prompt["node_id"],
+                    "text": "",
+                    "image_path": "",
+                    "chart": None,
+                    "citations": [],
+                }
+            )
+        else:
+            template_answers.append(
+                {"node_id": prompt["node_id"], "text": "", "citations": []}
+            )
+    template_payload = {"answers": template_answers}
     template_text = _dump_json(template_payload)
     (root / "ai_answers.template.json").write_text(template_text, encoding="utf-8")
     text_files["ai_answers.template.json"] = template_text

@@ -177,6 +177,10 @@
     const aiTextBadge = n.aiText && n.aiText.enabled
       ? `<div class="ai-text-badge" title="AI text prompt attached">${BP.icon('sparkles', true)}</div>`
       : '';
+    const intentState = BP.intent ? BP.intent.classify(n) : '';
+    const intentBadge = intentState
+      ? `<div class="ai-visual-badge ${intentState}" title="${U.esc(intentState === 'applied' ? 'Visual intent applied' : intentState === 'build' ? 'Build will replace this visual from its intent' : 'AI update needed for this visual')}">${BP.icon(intentState === 'applied' ? 'check-circle' : 'sparkles', true)}</div>`
+      : '';
 
     if (n.type === 'group') {
       const kids = (n.children || []).map(c => R.nodeHtml(c, theme, n.x, n.y)).join('');
@@ -221,7 +225,7 @@
       const inner = n.src
         ? `<img class="img" src="${U.esc(n.src)}" style="object-fit:${n.fit || 'cover'};display:block;${radCss}" draggable="false" />`
         : `<div class="img-ph">${BP.icon('image')}</div>`;
-      return `<div class="node n-image" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}overflow:hidden;${op}${rot}${sh}">${inner}</div>`;
+      return `<div class="node n-image" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}overflow:hidden;${op}${rot}${sh}">${inner}${intentBadge}</div>`;
     }
 
     if (n.type === 'icon') {
@@ -252,7 +256,7 @@
       return `<div class="node n-chart" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh};padding:12px;display:flex;flex-direction:column">
         ${title}
         <div style="flex:1;min-height:0">${R.chartSvg(n, theme)}</div>
-        ${bindDot}
+        ${bindDot}${intentBadge}
       </div>`;
     }
 

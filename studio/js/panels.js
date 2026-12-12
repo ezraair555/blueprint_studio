@@ -132,12 +132,14 @@
         const hasKids = !!(n.children && n.children.length);
         const open = S.ui.expanded[n.id] !== false;
         const sel = S.ui.selection.includes(n.id);
+        const intentState = BP.intent ? BP.intent.classify(n) : '';
+        const aiChip = n.aiText && n.aiText.enabled ? 'AI' : (intentState === 'ai' ? 'AI' : intentState === 'build' ? 'BUILD' : intentState === 'applied' ? '✓' : '');
         rows.push(`
           <div class="layer${sel ? ' sel' : ''}${n.type === 'frame' ? ' frame-row' : ''}${n.visible === false ? ' hidden-node' : ''}"
                draggable="true" data-lid="${U.esc(n.id)}" style="padding-left:${6 + depth * 14}px">
             <span class="twisty" data-tw="${U.esc(n.id)}">${hasKids ? BP.icon(open ? 'chevron-down' : 'chevron-right', true) : ''}</span>
             <span class="lic">${BP.icon(NODE_ICON[n.type] || 'square', true)}</span>
-            <span class="lname">${U.esc(n.name || n.type)}${n.aiText && n.aiText.enabled ? '<span class="ai-chip">AI</span>' : ''}</span>
+            <span class="lname">${U.esc(n.name || n.type)}${aiChip ? `<span class="ai-chip">${aiChip}</span>` : ''}</span>
             <span class="lact${n.locked || n.visible === false ? ' on' : ''}">
               <button data-lrename="${U.esc(n.id)}" title="Rename layer">${BP.icon('pencil', true)}</button>
               <button data-lock="${U.esc(n.id)}" title="Lock">${BP.icon(n.locked ? 'lock' : 'unlock', true)}</button>
@@ -772,11 +774,26 @@
     const bindable = ['kpi', 'table', 'chart'].includes(n.type);
     const canAiText = ['text', 'rect', 'ellipse', 'note'].includes(n.type);
     const b = n.bind || {};
+    const intentState = BP.intent ? BP.intent.classify(n) : '';
     box.innerHTML = `
       <div class="section">
         <div class="section-head"><span>AI / Developer Build Intent</span></div>
         <textarea class="inp" rows="4" id="d-intent" placeholder="Explain how this layer should behave, calculate or render when built by AI or Python…">${U.esc(n.intent || '')}</textarea>
       </div>
+      ${intentState === 'build' ? `<div class="section ai-intent-card">
+        <div class="section-head"><span>Visual update ready</span><span class="badge">Build</span></div>
+        <div class="hint">This visual has a supported Build intent. Build will replace it automatically; apply it now to update the canvas immediately.</div>
+        <button class="btn sm" id="d-apply-visual">${BP.icon('sparkles', true)}Apply to canvas now</button>
+      </div>` : ''}
+      ${intentState === 'ai' ? `<div class="section ai-intent-card">
+        <div class="section-head"><span>AI update needed</span><span class="badge">AI queue</span></div>
+        <div class="hint">This visual intent is not a deterministic Build handler. Export the AI prompt, then run the Agent Workflow to generate a replacement image or chart.</div>
+        <button class="btn sm" id="d-export-visual">${BP.icon('download', true)}Export AI prompt</button>
+      </div>` : ''}
+      ${intentState === 'applied' ? `<div class="section ai-intent-card">
+        <div class="section-head"><span>Visual intent applied</span><span class="badge">Done</span></div>
+        <div class="hint">This visual was generated from its AI/Developer Build Intent. Edit the chart data directly to refine it.</div>
+      </div>` : ''}
       ${canAiText ? aiTextSectionHtml(n) : ''}
       ${bindable ? `<div class="section">
         <div class="section-head"><span>Pipeline Data Binding</span>${b.dataset ? '<button class="btn sm ghost danger" id="d-unbind">Clear</button>' : ''}</div>
@@ -802,7 +819,34 @@
       </div>` : `<div class="section"><div class="hint">Text layers support <code>{{param_name}}</code>, <code>{{meta.name}}</code> and <code>{{today}}</code> placeholders.</div></div>`}
     `;
     const intEl = box.querySelector('#d-intent');
-    intEl.onchange = () => { n.intent = intEl.value; BP.commit('Edit intent'); };
+    intEl.onchange = () => {
+      n.intent = intEl.value;
+      if (n.intentStatus === 'applied') n.intentStatus = '';
+      BP.commit('Edit intent');
+      P.renderInspector();
+      P.renderLayers();
+      if (BP.render && BP.render.world) BP.render.world();
+    };
+    const applyVisual = box.querySelector('#d-apply-visual');
+    if (applyVisual) applyVisual.onclick = async () => {
+      if (!BP.blueprint || !BP.blueprint.applyVisualIntents) return;
+      applyVisual.disabled = true;
+      try {
+        const res = await BP.blueprint.applyVisualIntents();
+        const applied = (res.changes || []).filter(c => c.status === 'applied').length;
+        const needsAi = (res.changes || []).filter(c => c.status === 'needs_ai').length;
+        BP.toast(applied ? `Applied ${applied} visual intent(s)` : (needsAi ? 'Visual intent queued for AI' : 'No supported visual intent found'));
+        P.renderInspector();
+      } catch (e) {
+        BP.toast('Apply visual intent failed: ' + e.message, true);
+      } finally {
+        applyVisual.disabled = false;
+      }
+    };
+    const exportVisual = box.querySelector('#d-export-visual');
+    if (exportVisual) exportVisual.onclick = () => {
+      if (BP.blueprint && BP.blueprint.exportAiPrompts) BP.blueprint.exportAiPrompts();
+    };
     if (canAiText) bindAiTextFields(box, n);
     const dsEl = box.querySelector('#d-ds');
     if (dsEl) dsEl.onchange = () => {

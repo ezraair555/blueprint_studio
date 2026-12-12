@@ -23,6 +23,7 @@ from .blocks import insert_block, list_blocks, save_block
 from .bundle import build_bundle_zip, generate_artifacts
 from .figma import FigmaImportError, figma_api_import, import_figma_file
 from .importer import SAVE_SOURCE_EXTS as _SAVE_SOURCE_EXTS, import_document, save_import_source
+from .intents import apply_visual_intents
 from .library import (
     capture_scenario,
     compare_scenarios,
@@ -770,6 +771,26 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     note=str(body.get("note") or ""),
                 )
                 self._send_json({"ok": True, "blueprint": updated})
+                return
+
+            if path == "/api/intents/apply":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                log: list[str] = []
+                updated_bp, changes = apply_visual_intents(bp, log=log)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "blueprint": updated_bp,
+                        "changes": changes,
+                        "log": log,
+                        "appliedCount": sum(1 for item in changes if item.get("status") == "applied"),
+                        "needsAiCount": sum(1 for item in changes if item.get("status") == "needs_ai"),
+                    }
+                )
                 return
 
             if path == "/api/ai/prompts":

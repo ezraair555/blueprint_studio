@@ -114,6 +114,41 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     };
   }
 
+  B.visualIntentSummary = function () {
+    const summary = { build: 0, ai: 0, applied: 0 };
+    const walk = (nodes) => {
+      (nodes || []).forEach(n => {
+        if (!n || typeof n !== 'object') return;
+        if (n.children) walk(n.children);
+        const state = BP.intent ? BP.intent.classify(n) : '';
+        if (state && summary[state] !== undefined) summary[state]++;
+      });
+    };
+    (BP.state.doc.pages || []).forEach(pg => walk(pg.nodes));
+    return summary;
+  };
+
+  B.applyVisualIntents = async function (options = {}) {
+    if (!BP.requireEngine('Applying visual Build intents')) return { changes: [], log: [] };
+    const res = await BP.api('/api/intents/apply', { blueprint: BP.state.doc });
+    const applied = (res.changes || []).filter(c => c.status === 'applied');
+    if (applied.length) {
+      BP.state.doc = BP.normalizeDoc(res.blueprint);
+      BP.reindex();
+      BP.commit('Apply visual intent');
+      BP.emit('doc');
+      BP.render.world();
+      await B.generateFiles();
+      B.renderLeft();
+    }
+    if (!options.quiet) {
+      const needsAi = (res.changes || []).filter(c => c.status === 'needs_ai').length;
+      if (applied.length) BP.toast(`Applied ${applied.length} visual intent(s)`);
+      else if (needsAi) BP.toast(`${needsAi} visual intent(s) need AI generation`, true);
+    }
+    return res;
+  };
+
   B.prepareWorkflow = async function () {
     if (!BP.requireEngine('Preparing the Agent Workflow directory')) return;
     const btn = document.getElementById('bp-btn-wf-prepare');
@@ -220,6 +255,12 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
 
   B.renderOutputs = async function () {
     if (!BP.requireEngine('Rendering PDF, PPTX, DOCX, XLSX, HTML and Markdown outputs')) return;
+    let visualIntentResult = { changes: [], log: [] };
+    try {
+      visualIntentResult = await B.applyVisualIntents({ quiet: true });
+    } catch (e) {
+      BP.toast('Visual intent pre-build failed: ' + e.message, true);
+    }
     const d = BP.state.doc;
     const formats = Object.entries(d.outputs).filter(([, v]) => v && v.enabled).map(([k]) => k);
     if (!formats.length) { BP.toast('Enable at least one output format', true); return; }
@@ -229,6 +270,10 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     try {
       BP.toast('Building ' + formats.join(', ').toUpperCase() + '…');
       const res = await BP.api('/api/render', { blueprint: d, formats, runPipeline: runPipe, params: {} });
+      const needsAiNotes = (visualIntentResult.changes || [])
+        .filter(c => c.status === 'needs_ai')
+        .map(c => `[ai] ${c.message || 'Visual intent needs AI generation'}${c.node_id ? ' (' + c.node_id + ')' : ''}`);
+      res.log = [...(visualIntentResult.log || []), ...needsAiNotes, ...(res.log || [])];
       lastBuild = res;
       lastQa = res.qa || null;
       lastMetrics = res.metrics || null;
@@ -514,6 +559,15 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
 
       <div class="section">
         <div class="section-head"><span>Agent Workflow</span></div>
+        ${(() => {
+          const s = B.visualIntentSummary();
+          if (!s.build && !s.ai && !s.applied) return '';
+          const parts = [];
+          if (s.build) parts.push(`${s.build} Build-ready visual${s.build === 1 ? '' : 's'}`);
+          if (s.ai) parts.push(`${s.ai} need${s.ai === 1 ? 's' : ''} AI generation`);
+          if (s.applied) parts.push(`${s.applied} applied`);
+          return `<div class="hint" style="margin-bottom:6px">Visual intents: <b>${U.esc(parts.join(' · '))}</b></div>`;
+        })()}
         <div class="grid2" style="margin-bottom:6px">
           <button class="btn primary" id="bp-btn-wf-prepare">${BP.icon('sparkles', true)}Prepare Agent Workflow</button>
           <button class="btn" id="bp-btn-wf-run">${BP.icon('play', true)}Run Workflow</button>

@@ -75,6 +75,35 @@ def test_server_endpoints_smoke(tmp_path: Path):
         gen = json.loads(raw)
         assert set(gen["files"].keys()) == {"BLUEPRINT.md", "THEME.md", "pipeline.py", "build_all.py", "README.md"}
 
+        # 2b. /api/intents/apply replaces supported visual intents in the canvas blueprint
+        visual_bp = json.loads(json.dumps(bp))
+        frame = next(n for n in visual_bp["pages"][0]["nodes"] if n.get("type") == "frame")
+        frame.setdefault("children", []).append(
+            {
+                "id": "visual_intent_test",
+                "type": "image",
+                "name": "Chart 1",
+                "x": 20,
+                "y": 20,
+                "w": 400,
+                "h": 240,
+                "intent": "Replace chart with a Chart of CPI for Philadelphia from 2022-2026",
+            }
+        )
+        st, raw, _ = _req(base_url, "/api/intents/apply", {"blueprint": visual_bp}, token=token)
+        assert st == 200
+        visual_out = json.loads(raw)
+        assert visual_out["appliedCount"] == 1
+        out_frame = next(
+            n for n in visual_out["blueprint"]["pages"][0]["nodes"]
+            if n.get("type") == "frame"
+        )
+        visual_node = next(
+            n for n in out_frame["children"] if n["id"] == "visual_intent_test"
+        )
+        assert visual_node["type"] == "chart"
+        assert visual_node["intentStatus"] == "applied"
+
         # 3. /api/pipeline/run
         st, raw, _ = _req(base_url, "/api/pipeline/run", {"blueprint": bp, "previewRows": 10}, token=token)
         assert st == 200
