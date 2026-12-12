@@ -1,0 +1,180 @@
+{
+  "series_id": "CUURS12BSA0",
+  "title": "Philadelphia-Camden-Wilmington, PA-NJ-DE-MD CPI-U",
+  "base": "1982-84=100",
+  "seasonally_adjusted": false,
+  "source": "U.S. Bureau of Labor Statistics",
+  "source_url": "https://data.bls.gov/timeseries/CUURS12BSA0",
+  "retrieved": "2026-12-12",
+  "notes": "2025 M10 unavailable; 2026 observations through M10.",
+  "observations": [
+    {
+      "year": 2022,
+      "period": "M02",
+      "label": "Feb-22",
+      "value": 281.402
+    },
+    {
+      "year": 2022,
+      "period": "M04",
+      "label": "Apr-22",
+      "value": 287.602
+    },
+    {
+      "year": 2022,
+      "period": "M06",
+      "label": "Jun-22",
+      "value": 294.207
+    },
+    {
+      "year": 2022,
+      "period": "M08",
+      "label": "Aug-22",
+      "value": 294.13
+    },
+    {
+      "year": 2022,
+      "period": "M10",
+      "label": "Oct-22",
+      "value": 295.978
+    },
+    {
+      "year": 2022,
+      "period": "M12",
+      "label": "Dec-22",
+      "value": 294.883
+    },
+    {
+      "year": 2023,
+      "period": "M02",
+      "label": "Feb-23",
+      "value": 300.882
+    },
+    {
+      "year": 2023,
+      "period": "M04",
+      "label": "Apr-23",
+      "value": 301.225
+    },
+    {
+      "year": 2023,
+      "period": "M06",
+      "label": "Jun-23",
+      "value": 303.446
+    },
+    {
+      "year": 2023,
+      "period": "M08",
+      "label": "Aug-23",
+      "value": 305.742
+    },
+    {
+      "year": 2023,
+      "period": "M10",
+      "label": "Oct-23",
+      "value": 306.276
+    },
+    {
+      "year": 2023,
+      "period": "M12",
+      "label": "Dec-23",
+      "value": 306.386
+    },
+    {
+      "year": 2024,
+      "period": "M02",
+      "label": "Feb-24",
+      "value": 311.227
+    },
+    {
+      "year": 2024,
+      "period": "M04",
+      "label": "Apr-24",
+      "value": 313.505
+    },
+    {
+      "year": 2024,
+      "period": "M06",
+      "label": "Jun-24",
+      "value": 314.328
+    },
+    {
+      "year": 2024,
+      "period": "M08",
+      "label": "Aug-24",
+      "value": 316.061
+    },
+    {
+      "year": 2024,
+      "period": "M10",
+      "label": "Oct-24",
+      "value": 316.617
+    },
+    {
+      "year": 2024,
+      "period": "M12",
+      "label": "Dec-24",
+      "value": 316.543
+    },
+    {
+      "year": 2025,
+      "period": "M02",
+      "label": "Feb-25",
+      "value": 320.935
+    },
+    {
+      "year": 2025,
+      "period": "M04",
+      "label": "Apr-25",
+      "value": 322.548
+    },
+    {
+      "year": 2025,
+      "period": "M06",
+      "label": "Jun-25",
+      "value": 324.636
+    },
+    {
+      "year": 2025,
+      "period": "M08",
+      "label": "Aug-25",
+      "value": 326.334
+    },
+    {
+      "year": 2025,
+      "period": "M12",
+      "label": "Dec-25",
+      "value": 328.861
+    },
+    {
+      "year": 2026,
+      "period": "M02",
+      "label": "Feb-26",
+      "value": 332.301
+    },
+    {
+      "year": 2026,
+      "period": "M04",
+      "label": "Apr-26",
+      "value": 338.03
+    },
+    {
+      "year": 2026,
+      "period": "M06",
+      "label": "Jun-26",
+      "value": 342.28
+    },
+    {
+      "year": 2026,
+      "period": "M08",
+      "label": "Aug-26",
+      "value": 340.008
+    },
+    {
+      "year": 2026,
+      "period": "M10",
+      "label": "Oct-26",
+      "value": 343.851
+    }
+  ]
+}

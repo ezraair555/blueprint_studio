@@ -146,6 +146,12 @@ def render_format(
     fmt = fmt.lower()
     run_log = log if log is not None else []
 
+    # Honor supported deterministic AI/Developer Intent notes (font updates and
+    # chart replacement) on a copy so the saved source blueprint is unchanged.
+    from ..intents import apply_build_intents
+
+    blueprint = apply_build_intents(blueprint, log=run_log)
+
     if fmt == "pdf":
         target = out_path / f"{slug}.pdf"
         render_pdf(blueprint, target, base_dir=base_dir, log=run_log)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import csv
 import io
+import math
 import os
 import re
 import sys
@@ -1089,6 +1090,15 @@ def _pdf_text_records(page: Any, textpage: Any, text_type: int) -> list[dict[str
             size_pt = abs(float(obj.get_font_size() or 0))
         except Exception:
             size_pt = 0.0
+        # Many PDF exporters set the font size to 1 and apply the real size in
+        # the text matrix. Use the matrix scale to recover the visible size.
+        try:
+            matrix = obj.get_matrix()
+            scale = max(math.hypot(matrix.a, matrix.b), math.hypot(matrix.c, matrix.d))
+            if scale > 0:
+                size_pt *= scale
+        except Exception:
+            pass
         font_name = ""
         bold = False
         try:
@@ -1097,7 +1107,9 @@ def _pdf_text_records(page: Any, textpage: Any, text_type: int) -> list[dict[str
                 font_name = str(font.get_base_name() or "")
                 weight = int(font.get_weight() or 0)
                 lowered = font_name.lower()
-                bold = weight >= 600 or any(token in lowered for token in ("bold", "black", "heavy"))
+                bold = weight >= 600 or any(
+                    token in lowered for token in ("bold", "bld", "black", "heavy", "semibold", "demi")
+                )
         except Exception:
             pass
         records.append(

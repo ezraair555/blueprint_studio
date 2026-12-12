@@ -230,8 +230,9 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
     txt_col = resolve_color("token:text", theme, fallback="#1E272E") or "#1E272E"
     muted = resolve_color("token:textMuted", theme, fallback="#57606F") or "#57606F"
     grid_col = resolve_color("token:border", theme, fallback="#D2DAE2") or "#D2DAE2"
-    head_font = resolve_font("token:heading", theme)
-    body_font = resolve_font("token:body", theme)
+    chart_family = node.get("fontFamily")
+    head_font = resolve_font(chart_family or "token:heading", theme)
+    body_font = resolve_font(chart_family or "token:body", theme)
 
     pad = 10.0
     title = str(node.get("text") or "")
@@ -332,8 +333,13 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
     all_vals = [float(v or 0) for s in series for v in (s.get("values") or [])]
     max_val = max(all_vals) if all_vals else 1.0
     min_val = min(0.0, min(all_vals) if all_vals else 0.0)
+    if node.get("yMin") is not None:
+        min_val = float(node.get("yMin") or 0)
+    if node.get("yMax") is not None:
+        max_val = float(node.get("yMax") or 0)
     span = (max_val - min_val) or 1.0
-    max_val = min_val + span * 1.12  # headroom
+    if node.get("yMax") is None:
+        max_val = min_val + span * 1.12  # headroom
 
     if chart_type == "bar":
         left_margin = min(90.0, w * 0.28)

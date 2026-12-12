@@ -206,6 +206,47 @@ def test_pdf_form_xobject_text_uses_pypdfium2_extraction() -> None:
     assert any("pypdfium2" in line for line in report)
 
 
+def test_pdf_text_matrix_scale_sets_font_size() -> None:
+    pytest.importorskip("pypdfium2")
+
+    def _matrix_pdf_bytes() -> bytes:
+        stream = b"BT /F1 1 Tf 11 0 0 11 72 700 Tm (Scaled Text) Tj ET"
+        objects = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+            ),
+            4: b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+            5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        }
+        out = bytearray(b"%PDF-1.4\n")
+        offsets: dict[int, int] = {}
+        for number in sorted(objects):
+            offsets[number] = len(out)
+            out += f"{number} 0 obj\n".encode() + objects[number] + b"\nendobj\n"
+        xref = len(out)
+        out += f"xref\n0 {max(objects) + 1}\n".encode() + b"0000000000 65535 f \n"
+        for number in sorted(objects):
+            out += f"{offsets[number]:010d} 00000 n \n".encode()
+        out += (
+            f"trailer\n<< /Size {max(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n"
+        ).encode()
+        return bytes(out)
+
+    bp, _ = import_document("matrix.pdf", _matrix_pdf_bytes())
+    text_node = next(
+        node
+        for frame in bp["pages"][0]["nodes"]
+        for node in frame.get("children", [])
+        if node["type"] == "text"
+    )
+    assert text_node["text"] == "Scaled Text"
+    assert text_node["fontSize"] == 15
+
+
 def test_pdf_form_xobject_paths_become_chart_image() -> None:
     pytest.importorskip("pypdfium2")
 
