@@ -565,7 +565,7 @@
             <option value="token:heading" ${n.fontFamily === 'token:heading' ? 'selected' : ''}>Theme Heading (${U.esc(th.fonts.heading)})</option>
             <option value="token:body" ${n.fontFamily === 'token:body' ? 'selected' : ''}>Theme Body (${U.esc(th.fonts.body)})</option>
             <option value="token:mono" ${n.fontFamily === 'token:mono' ? 'selected' : ''}>Theme Mono (${U.esc(th.fonts.mono)})</option>
-            ${['Segoe UI', 'Calibri', 'Arial', 'Georgia', 'Times New Roman', 'Consolas'].map(f => `<option value="${f}" ${n.fontFamily === f ? 'selected' : ''}>${f}</option>`).join('')}
+            ${['Segoe UI', 'Calibri', 'Century New Gothic', 'Arial', 'Georgia', 'Times New Roman', 'Consolas'].map(f => `<option value="${f}" ${n.fontFamily === f ? 'selected' : ''}>${f}</option>`).join('')}
           </select>
         </div>
         <div class="grid3" style="margin-bottom:6px">

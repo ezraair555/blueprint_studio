@@ -436,6 +436,23 @@ def test_importer_appends_summary_and_fidelity_warnings(tmp_path: Path):
     assert "unsupported/approximated" in pdf_report[-1]
 
 
+def test_studio_font_library_includes_century_new_gothic():
+    textbar_js = (STUDIO_DIR / "js" / "textbar.js").read_text(encoding="utf-8")
+    panels_js = (STUDIO_DIR / "js" / "panels.js").read_text(encoding="utf-8")
+    core_js = (STUDIO_DIR / "js" / "core.js").read_text(encoding="utf-8")
+    assert "Century New Gothic" in textbar_js
+    assert "Century New Gothic" in panels_js
+    assert "URW Gothic" in core_js
+    assert "Century Gothic" in core_js
+
+    from blueprint_studio.render.html import _font_css_stack
+
+    stack = _font_css_stack("Century New Gothic")
+    assert "'Century New Gothic'" in stack
+    assert "'URW Gothic'" in stack
+    assert "'Century Gothic'" in stack
+
+
 def test_studio_hard_refresh_shortcut_and_cache_busting():
     app_js = (STUDIO_DIR / "js" / "app.js").read_text(encoding="utf-8")
     assert "A.hardReload" in app_js

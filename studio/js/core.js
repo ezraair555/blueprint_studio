@@ -378,7 +378,13 @@
     if (typeof v === 'string' && v.startsWith('token:')) return theme.fonts[v.slice(6)] || theme.fonts.body;
     return v;
   };
-  T.cssFont = (fam) => `'${String(fam).replace(/['"]/g, '')}', 'Segoe UI', system-ui, sans-serif`;
+  T.cssFont = (fam) => {
+    const clean = String(fam).replace(/['"]/g, '');
+    if (clean.toLowerCase() === 'century new gothic') {
+      return "'Century New Gothic', 'URW Gothic', 'Century Gothic', 'Segoe UI', system-ui, sans-serif";
+    }
+    return `'${clean}', 'Segoe UI', system-ui, sans-serif`;
+  };
   /** Rasterize a library icon to PNG so PDF/PPTX/DOCX exports stay self-contained. */
   BP.iconPng = function (n) {
     return new Promise((resolve) => {

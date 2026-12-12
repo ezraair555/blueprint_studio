@@ -27,6 +27,14 @@ def _esc(s: Any) -> str:
     return _html.escape("" if s is None else str(s), quote=True)
 
 
+def _font_css_stack(value: Any, fallback: str = "sans-serif") -> str:
+    """Return a CSS font stack, including local fallbacks for licensed fonts."""
+    family = _css_str_escape(value)
+    if str(value or "").strip().lower() == "century new gothic":
+        return "'Century New Gothic', 'URW Gothic', 'Century Gothic', 'Segoe UI', sans-serif"
+    return f"'{family}',{fallback}"
+
+
 def _css_str_escape(value: Any) -> str:
     """Escape a string for safe interpolation inside a CSS string literal in <style>."""
     s = "" if value is None else str(value)
@@ -337,7 +345,7 @@ def _render_node_html(node: dict[str, Any], theme: dict[str, Any], base_dir: Pat
     return (
         f'<div class="bp-node" style="{base_pos}{bg_css}{bd_css}border-radius:{rad};{sh_css}'
         f'padding:{pad};display:flex;align-items:{align_items};justify-content:{justify};text-align:{text_align};'
-        f'font-family:\'{_esc(_css_str_escape(ts["fontFamily"]))}\',sans-serif;font-size:{ts["fontSize"]:.1f}px;'
+        f'font-family:{_font_css_stack(ts["fontFamily"])};font-size:{ts["fontSize"]:.1f}px;'
         f'font-weight:{ts["fontWeight"]};font-style:{"italic" if ts["italic"] else "normal"};'
         f'text-decoration:{("underline" if ts.get("underline", False) else "none")};'
         f'color:{ts["color"]};line-height:{ts["lineHeight"]};">{text_html}</div>'
@@ -362,9 +370,9 @@ def render_html(
         for k, v in colors.items()
         if isinstance(k, str) and _CSS_KEY_RE.match(k) and isinstance(v, str)
     ]
-    css_vars.append(f"--font-heading: '{_css_str_escape(resolve_font('token:heading', theme))}', system-ui, sans-serif;")
-    css_vars.append(f"--font-body: '{_css_str_escape(resolve_font('token:body', theme))}', system-ui, sans-serif;")
-    css_vars.append(f"--font-mono: '{_css_str_escape(resolve_font('token:mono', theme))}', monospace;")
+    css_vars.append(f"--font-heading: {_font_css_stack(resolve_font('token:heading', theme), 'system-ui, sans-serif')};")
+    css_vars.append(f"--font-body: {_font_css_stack(resolve_font('token:body', theme), 'system-ui, sans-serif')};")
+    css_vars.append(f"--font-mono: {_font_css_stack(resolve_font('token:mono', theme), 'monospace')};")
 
     logo_cfg = theme.get("logo")
     logo_uri = _img_data_uri(logo_cfg.get("src") if isinstance(logo_cfg, dict) else None, base_dir=base_dir)
