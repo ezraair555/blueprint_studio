@@ -175,7 +175,10 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     if (!formats.length) { BP.toast('Enable at least one output format', true); return; }
     const params = paramDefaults(d);
     const btn = document.getElementById('bp-btn-wf-run');
+    const topBtn = document.getElementById('btn-quick-build');
     if (btn) btn.disabled = true;
+    if (topBtn) topBtn.disabled = true;
+    if (BP.buildProgress) BP.buildProgress.start('Workflow (' + formats.join(', ').toUpperCase() + ')…', 15, 92);
     try {
       BP.toast('Running workflow (' + formats.join(', ').toUpperCase() + ')…');
       const res = await BP.api('/api/workflow/run', { blueprint: d, formats, params });
@@ -188,11 +191,14 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
       lastQa = res.qa || null;
       lastMetrics = res.metrics || null;
       B.renderLeft();
+      if (BP.buildProgress) BP.buildProgress.finish(`Built ${(res.outputs || []).length} file(s)`);
       BP.toast(`Workflow built ${(res.outputs || []).length} output file(s)`);
     } catch (e) {
+      if (BP.buildProgress) BP.buildProgress.fail('Workflow failed');
       BP.toast('Workflow run failed: ' + e.message, true);
     } finally {
       if (btn) btn.disabled = false;
+      if (topBtn) topBtn.disabled = false;
     }
   };
 
@@ -255,6 +261,13 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
 
   B.renderOutputs = async function () {
     if (!BP.requireEngine('Rendering PDF, PPTX, DOCX, XLSX, HTML and Markdown outputs')) return;
+    const preFormats = Object.entries((BP.state.doc && BP.state.doc.outputs) || {}).filter(([, v]) => v && v.enabled).map(([k]) => k);
+    if (!preFormats.length) { BP.toast('Enable at least one output format', true); return; }
+    const btn = document.getElementById('bp-btn-build');
+    const topBtn = document.getElementById('btn-quick-build');
+    if (btn) btn.disabled = true;
+    if (topBtn) topBtn.disabled = true;
+    if (BP.buildProgress) BP.buildProgress.start('Applying intents…', 10, 92);
     let visualIntentResult = { changes: [], log: [] };
     try {
       visualIntentResult = await B.applyVisualIntents({ quiet: true });
@@ -263,10 +276,15 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     }
     const d = BP.state.doc;
     const formats = Object.entries(d.outputs).filter(([, v]) => v && v.enabled).map(([k]) => k);
-    if (!formats.length) { BP.toast('Enable at least one output format', true); return; }
+    if (!formats.length) {
+      if (btn) btn.disabled = false;
+      if (topBtn) topBtn.disabled = false;
+      if (BP.buildProgress) BP.buildProgress.fail('No formats selected');
+      BP.toast('Enable at least one output format', true);
+      return;
+    }
     const runPipe = document.getElementById('bp-run-pipe') ? document.getElementById('bp-run-pipe').checked : true;
-    const btn = document.getElementById('bp-btn-build');
-    if (btn) btn.disabled = true;
+    if (BP.buildProgress) BP.buildProgress.update(25, 'Building ' + formats.join(', ').toUpperCase() + '…');
     try {
       BP.toast('Building ' + formats.join(', ').toUpperCase() + '…');
       const res = await BP.api('/api/render', { blueprint: d, formats, runPipeline: runPipe, params: {} });
@@ -278,22 +296,28 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
       lastQa = res.qa || null;
       lastMetrics = res.metrics || null;
       B.renderLeft();
+      if (BP.buildProgress) BP.buildProgress.finish(`Built ${(res.outputs || []).length} file(s)`);
       BP.toast(`Built ${(res.outputs || []).length} output file(s)`);
     } catch (e) {
+      if (BP.buildProgress) BP.buildProgress.fail('Build failed');
       BP.toast('Build failed: ' + e.message, true);
     } finally {
       if (btn) btn.disabled = false;
+      if (topBtn) topBtn.disabled = false;
     }
   };
 
   B.downloadBundle = async function () {
     if (!BP.requireEngine('Building the standalone Python + Markdown .ZIP bundle')) return;
+    if (BP.buildProgress) BP.buildProgress.start('Packaging .zip…', 15, 90);
     try {
       BP.toast('Packaging standalone .zip bundle…');
       const blob = await BP.api('/api/bundle', { blueprint: BP.state.doc }, { blob: true });
       U.download(blob, `${BP.state.doc.meta.slug || 'blueprint'}_bundle.zip`, 'application/zip');
+      if (BP.buildProgress) BP.buildProgress.finish('Bundle ready');
       BP.toast('Downloaded standalone .zip bundle');
     } catch (e) {
+      if (BP.buildProgress) BP.buildProgress.fail('Bundle failed');
       BP.toast('Bundle failed: ' + e.message, true);
     }
   };

@@ -66,6 +66,16 @@ def test_server_endpoints_smoke(tmp_path: Path):
         assert st == 200
         assert headers.get("Cache-Control") == "no-store"
         assert b"A.hardReload" in raw
+        assert b"BP.buildProgress" in raw
+
+        st, idx_raw, _ = _req(base_url, "/", token=token)
+        assert st == 200
+        assert b'id="engine-status-wrap"' in idx_raw
+        assert b'id="build-progress"' in idx_raw
+
+        st, css_raw, _ = _req(base_url, "/css/studio.css", token=token)
+        assert st == 200
+        assert b".build-progress" in css_raw
 
         bp = load_blueprint(EXAMPLE_BP)
 

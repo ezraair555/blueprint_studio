@@ -70,6 +70,63 @@
     pill.querySelector('.lbl').textContent = eng.online ? 'Engine online' : 'Engine offline';
   }
 
+  let buildHideTimer = null;
+  let buildCrawlTimer = null;
+  let buildPct = 0;
+
+  function renderBuildProgress(pct, label, isError) {
+    const box = document.getElementById('build-progress');
+    const fill = document.getElementById('build-progress-fill');
+    const lbl = document.getElementById('build-progress-label');
+    if (!box || !fill || !lbl) return;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    buildPct = clamped;
+    box.classList.remove('hidden');
+    box.classList.toggle('error', !!isError);
+    box.setAttribute('aria-valuenow', String(clamped));
+    fill.style.width = clamped + '%';
+    if (label) lbl.textContent = label;
+  }
+
+  function clearBuildTimers() {
+    if (buildHideTimer) { clearTimeout(buildHideTimer); buildHideTimer = null; }
+    if (buildCrawlTimer) { clearInterval(buildCrawlTimer); buildCrawlTimer = null; }
+  }
+
+  BP.buildProgress = {
+    start(label, initialPct = 10, maxAutoPct = 90) {
+      clearBuildTimers();
+      renderBuildProgress(initialPct, label || 'Building…', false);
+      buildCrawlTimer = setInterval(() => {
+        if (buildPct >= maxAutoPct) return;
+        const step = Math.max(1, (maxAutoPct - buildPct) * 0.14);
+        renderBuildProgress(Math.min(maxAutoPct, buildPct + step), null, false);
+      }, 260);
+    },
+    update(pct, label) {
+      renderBuildProgress(Math.max(buildPct, pct), label, false);
+    },
+    finish(label) {
+      clearBuildTimers();
+      renderBuildProgress(100, label || 'Build complete', false);
+      buildHideTimer = setTimeout(() => {
+        const box = document.getElementById('build-progress');
+        if (box) box.classList.add('hidden');
+      }, 900);
+    },
+    fail(label) {
+      clearBuildTimers();
+      renderBuildProgress(100, label || 'Build failed', true);
+      buildHideTimer = setTimeout(() => {
+        const box = document.getElementById('build-progress');
+        if (box) {
+          box.classList.add('hidden');
+          box.classList.remove('error');
+        }
+      }, 1800);
+    }
+  };
+
   function applyUiTheme() {
     document.documentElement.classList.toggle('light', BP.state.ui.uiTheme === 'light');
   }

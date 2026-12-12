@@ -28,7 +28,13 @@
     <div class="topbar-right">
       <button class="icon-btn" id="btn-undo" title="Undo (Ctrl+Z)"><span data-icon="undo"></span></button>
       <button class="icon-btn" id="btn-redo" title="Redo (Ctrl+Shift+Z)"><span data-icon="redo"></span></button>
-      <button class="engine-pill" id="engine-pill" title="Python engine status — click to re-check"><span class="dot"></span><span class="lbl">Engine…</span></button>
+      <div class="engine-status-wrap" id="engine-status-wrap">
+        <button class="engine-pill" id="engine-pill" title="Python engine status — click to re-check"><span class="dot"></span><span class="lbl">Engine…</span></button>
+        <div class="build-progress hidden" id="build-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Build progress">
+          <div class="build-progress-track"><div class="build-progress-fill" id="build-progress-fill"></div></div>
+          <span class="build-progress-label" id="build-progress-label">Building…</span>
+        </div>
+      </div>
       <button class="icon-btn" id="btn-ui-theme" title="Toggle light/dark UI"><span data-icon="sun-moon"></span></button>
       <button class="icon-btn" id="btn-shortcuts" title="Keyboard shortcuts (?)"><span data-icon="keyboard"></span></button>
       <button class="btn primary" id="btn-quick-build" title="Render all enabled outputs"><span data-icon="play"></span>Build</button>
