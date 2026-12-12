@@ -202,8 +202,39 @@ def test_pdf_form_xobject_text_uses_pypdfium2_extraction() -> None:
     bp, report = import_document("form-xobject.pdf", _form_pdf_bytes())
     texts = [n.get("text", "") for pg in bp["pages"] for frame in pg["nodes"] for n in frame.get("children", [])]
     assert "Hello Form XObject" in texts
-    assert any("pypdfium2 text objects" in line for line in report)
+    assert any("using pypdfium2" in line for line in report)
     assert any("pypdfium2" in line for line in report)
+
+
+def test_pdf_tables_and_vector_charts_become_objects() -> None:
+    pytest.importorskip("pypdfium2")
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    buf = io.BytesIO()
+    with PdfPages(buf) as pdf:
+        fig = plt.figure(figsize=(8.5, 11))
+        ax = fig.add_axes([0.1, 0.55, 0.8, 0.35])
+        ax.plot([1, 2, 3], [2, 5, 3])
+        ax.set_title("Revenue Chart")
+        ax2 = fig.add_axes([0.1, 0.1, 0.8, 0.3])
+        ax2.axis("off")
+        ax2.table(cellText=[["A", "B"], ["1", "2"]], colLabels=["Name", "Value"], loc="center")
+        pdf.savefig(fig)
+        plt.close(fig)
+
+    bp, report = import_document("chart-table.pdf", buf.getvalue())
+    nodes = [n for pg in bp["pages"] for frame in pg["nodes"] for n in frame.get("children", [])]
+    tables = [n for n in nodes if n["type"] == "table"]
+    images = [n for n in nodes if n["type"] == "image"]
+    assert len(tables) == 1
+    assert tables[0]["columns"] == ["Name", "Value"]
+    assert tables[0]["rows"] == [["A", "B"], ["1", "2"]]
+    assert len(images) == 1
+    assert images[0]["name"].startswith("Chart")
+    assert any("table(s)" in line and "chart/image object(s)" in line for line in report)
 
 
 def test_scanned_pdf_and_truncation_warnings_are_truthful(tmp_path: Path) -> None:

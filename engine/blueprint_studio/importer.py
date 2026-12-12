@@ -1035,18 +1035,482 @@ def _parse_pdf_stream_texts(stream: bytes, page_h_pt: float) -> list[dict[str, A
     return items
 
 
+class _DSU:
+    def __init__(self, n: int) -> None:
+        self.parent = list(range(n))
+
+    def find(self, item: int) -> int:
+        while self.parent[item] != item:
+            self.parent[item] = self.parent[self.parent[item]]
+            item = self.parent[item]
+        return item
+
+    def union(self, left: int, right: int) -> None:
+        left_root = self.find(left)
+        right_root = self.find(right)
+        if left_root != right_root:
+            self.parent[right_root] = left_root
+
+
+def _pdf_object_bounds(obj: Any) -> tuple[float, float, float, float] | None:
+    try:
+        left, bottom, right, top = (float(v) for v in obj.get_bounds())
+    except Exception:
+        return None
+    if right < left:
+        left, right = right, left
+    if top < bottom:
+        bottom, top = top, bottom
+    return left, bottom, right, top
+
+
+def _cluster_axis(values: list[float], tolerance: float) -> list[float]:
+    clusters: list[list[float]] = []
+    for value in sorted(values):
+        if clusters and abs(value - clusters[-1][-1]) <= tolerance:
+            clusters[-1].append(value)
+        else:
+            clusters.append([value])
+    return [sum(cluster) / len(cluster) for cluster in clusters]
+
+
+def _pdf_text_records(page: Any, textpage: Any, text_type: int) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for obj in page.get_objects(filter=[text_type], max_depth=15, textpage=textpage):
+        try:
+            text = str(obj.extract() or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        except Exception:
+            continue
+        bounds = _pdf_object_bounds(obj)
+        if not text or bounds is None:
+            continue
+        left, bottom, right, top = bounds
+        try:
+            size_pt = abs(float(obj.get_font_size() or 0))
+        except Exception:
+            size_pt = 0.0
+        font_name = ""
+        bold = False
+        try:
+            font = obj.get_font()
+            if font is not None:
+                font_name = str(font.get_base_name() or "")
+                weight = int(font.get_weight() or 0)
+                lowered = font_name.lower()
+                bold = weight >= 600 or any(token in lowered for token in ("bold", "black", "heavy"))
+        except Exception:
+            pass
+        records.append(
+            {
+                "text": text,
+                "bounds": bounds,
+                "cx": (left + right) / 2,
+                "cy": (bottom + top) / 2,
+                "font_size": size_pt,
+                "font_name": font_name,
+                "bold": bold,
+            }
+        )
+    return records
+
+
+def _pdf_path_records(page: Any, textpage: Any, path_type: int) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for idx, obj in enumerate(page.get_objects(filter=[path_type], max_depth=15, textpage=textpage)):
+        bounds = _pdf_object_bounds(obj)
+        if bounds is None:
+            continue
+        left, bottom, right, top = bounds
+        records.append(
+            {
+                "idx": idx,
+                "bounds": bounds,
+                "left": left,
+                "bottom": bottom,
+                "right": right,
+                "top": top,
+                "w": right - left,
+                "h": top - bottom,
+                "area": (right - left) * (top - bottom),
+            }
+        )
+    return records
+
+
+def _pdf_line_table_candidates(path_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    horizontal: list[dict[str, Any]] = []
+    vertical: list[dict[str, Any]] = []
+    for rec in path_records:
+        if rec["w"] >= 20 and rec["h"] <= 3:
+            horizontal.append(rec)
+        elif rec["h"] >= 20 and rec["w"] <= 3:
+            vertical.append(rec)
+    if len(horizontal) < 2 or len(vertical) < 2:
+        return []
+
+    dsu = _DSU(len(horizontal) + len(vertical))
+    for h_idx, h_rec in enumerate(horizontal):
+        h_y = (h_rec["bottom"] + h_rec["top"]) / 2
+        for v_offset, v_rec in enumerate(vertical):
+            v_x = (v_rec["left"] + v_rec["right"]) / 2
+            if (
+                h_rec["left"] - 2 <= v_x <= h_rec["right"] + 2
+                and v_rec["bottom"] - 2 <= h_y <= v_rec["top"] + 2
+            ):
+                dsu.union(h_idx, len(horizontal) + v_offset)
+
+    components: dict[int, dict[str, list[dict[str, Any]]]] = {}
+    for idx in range(len(horizontal) + len(vertical)):
+        root = dsu.find(idx)
+        bucket = components.setdefault(root, {"h": [], "v": []})
+        if idx < len(horizontal):
+            bucket["h"].append(horizontal[idx])
+        else:
+            bucket["v"].append(vertical[idx - len(horizontal)])
+
+    candidates: list[dict[str, Any]] = []
+    for bucket in components.values():
+        if len(bucket["h"]) < 2 or len(bucket["v"]) < 2:
+            continue
+        x_bounds = _cluster_axis(
+            [(rec["left"] + rec["right"]) / 2 for rec in bucket["v"]],
+            tolerance=2.5,
+        )
+        y_bounds = _cluster_axis(
+            [(rec["bottom"] + rec["top"]) / 2 for rec in bucket["h"]],
+            tolerance=2.5,
+        )
+        if len(x_bounds) < 2 or len(y_bounds) < 2:
+            continue
+        y_bounds.sort(reverse=True)
+        candidates.append(
+            {
+                "x_bounds": x_bounds,
+                "y_bounds": y_bounds,
+                "path_indices": {rec["idx"] for rec in bucket["h"] + bucket["v"]},
+                "cell_count": (len(x_bounds) - 1) * (len(y_bounds) - 1),
+            }
+        )
+    return candidates
+
+
+def _pdf_rect_table_candidates(
+    path_records: list[dict[str, Any]],
+    page_area: float,
+) -> list[dict[str, Any]]:
+    rects = [
+        rec
+        for rec in path_records
+        if rec["w"] >= 20 and rec["h"] >= 5 and rec["area"] <= page_area * 0.5
+    ]
+    if len(rects) < 4:
+        return []
+
+    def shares_edge(left: dict[str, Any], right: dict[str, Any], tolerance: float = 3.0) -> bool:
+        vertical_edge = (
+            abs(left["left"] - right["right"]) <= tolerance
+            or abs(left["right"] - right["left"]) <= tolerance
+        ) and min(left["top"], right["top"]) - max(left["bottom"], right["bottom"]) > -tolerance
+        horizontal_edge = (
+            abs(left["top"] - right["bottom"]) <= tolerance
+            or abs(left["bottom"] - right["top"]) <= tolerance
+        ) and min(left["right"], right["right"]) - max(left["left"], right["left"]) > -tolerance
+        return vertical_edge or horizontal_edge
+
+    dsu = _DSU(len(rects))
+    for left_idx, left in enumerate(rects):
+        for right_idx in range(left_idx + 1, len(rects)):
+            if shares_edge(left, rects[right_idx]):
+                dsu.union(left_idx, right_idx)
+
+    components: dict[int, list[dict[str, Any]]] = {}
+    for idx, rec in enumerate(rects):
+        components.setdefault(dsu.find(idx), []).append(rec)
+
+    candidates: list[dict[str, Any]] = []
+    for component in components.values():
+        if len(component) < 4:
+            continue
+        x_bounds = _cluster_axis(
+            [value for rec in component for value in (rec["left"], rec["right"])],
+            tolerance=3.0,
+        )
+        y_bounds = _cluster_axis(
+            [value for rec in component for value in (rec["top"], rec["bottom"])],
+            tolerance=3.0,
+        )
+        if len(x_bounds) < 2 or len(y_bounds) < 2:
+            continue
+        y_bounds.sort(reverse=True)
+        cell_count = (len(x_bounds) - 1) * (len(y_bounds) - 1)
+        if cell_count < 4 or len(component) < max(2, cell_count // 2):
+            continue
+        candidates.append(
+            {
+                "x_bounds": x_bounds,
+                "y_bounds": y_bounds,
+                "path_indices": {rec["idx"] for rec in component},
+                "cell_count": cell_count,
+            }
+        )
+    return candidates
+
+
+def _merge_pdf_table_candidates(
+    candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for candidate in sorted(candidates, key=lambda item: item["cell_count"], reverse=True):
+        x_bounds = candidate["x_bounds"]
+        y_bounds = candidate["y_bounds"]
+        left, right = x_bounds[0], x_bounds[-1]
+        bottom, top = y_bounds[-1], y_bounds[0]
+        bounds = (left, bottom, right, top)
+        area = max(1.0, (right - left) * (top - bottom))
+        duplicate = False
+        for existing in kept:
+            e_left, e_bottom, e_right, e_top = existing["bounds"]
+            intersection = max(0.0, min(right, e_right) - max(left, e_left)) * max(
+                0.0, min(top, e_top) - max(bottom, e_bottom)
+            )
+            if intersection / min(area, existing["area"]) > 0.5:
+                duplicate = True
+                break
+        if not duplicate:
+            candidate["bounds"] = bounds
+            candidate["area"] = area
+            kept.append(candidate)
+    return kept
+
+
+def _pdf_table_rows(
+    candidate: dict[str, Any],
+    text_records: list[dict[str, Any]],
+    used_text: set[int],
+) -> tuple[list[list[str]], set[int]]:
+    x_bounds = candidate["x_bounds"]
+    y_bounds = candidate["y_bounds"]
+    rows: list[list[str]] = []
+    used: set[int] = set()
+    for row_idx in range(len(y_bounds) - 1):
+        top, bottom = y_bounds[row_idx], y_bounds[row_idx + 1]
+        row: list[str] = []
+        for col_idx in range(len(x_bounds) - 1):
+            left, right = x_bounds[col_idx], x_bounds[col_idx + 1]
+            cell_items: list[tuple[int, dict[str, Any]]] = []
+            for idx, item in enumerate(text_records):
+                if idx in used_text or idx in used:
+                    continue
+                if left - 1 <= item["cx"] <= right + 1 and bottom - 1 <= item["cy"] <= top + 1:
+                    cell_items.append((idx, item))
+                    used.add(idx)
+            cell_items.sort(key=lambda pair: (-pair[1]["cy"], pair[1]["cx"]))
+            lines: list[dict[str, Any]] = []
+            for _, item in cell_items:
+                if lines and abs(item["cy"] - lines[-1]["y"]) <= 2.0:
+                    lines[-1]["parts"].append(item["text"])
+                else:
+                    lines.append({"y": item["cy"], "parts": [item["text"]]})
+            row.append("\n".join(" ".join(line["parts"]) for line in lines).strip())
+        rows.append(row)
+    return rows, used
+
+
+def _pdf_make_table_node(
+    candidate: dict[str, Any],
+    rows: list[list[str]],
+    text_records: list[dict[str, Any]],
+    used: set[int],
+    page_h_pt: float,
+    page_w_px: int,
+    page_h_px: int,
+    name: str,
+) -> dict[str, Any] | None:
+    x_bounds = candidate["x_bounds"]
+    y_bounds = candidate["y_bounds"]
+    column_count = len(x_bounds) - 1
+    if column_count < 1 or not rows:
+        return None
+    normalized = [(row + [""] * column_count)[:column_count] for row in rows]
+    if not any(cell.strip() for row in normalized for cell in row):
+        return None
+    left, right = x_bounds[0], x_bounds[-1]
+    bottom, top = y_bounds[-1], y_bounds[0]
+    x = max(0, round(left * PT_TO_PX))
+    y = max(0, round((page_h_pt - top) * PT_TO_PX))
+    w = max(24, round((right - left) * PT_TO_PX))
+    h = max(24, round((top - bottom) * PT_TO_PX))
+    x = min(x, page_w_px - 1)
+    y = min(y, page_h_px - 1)
+    w = min(w, page_w_px - x)
+    h = min(h, page_h_px - y)
+    font_sizes = sorted(
+        max(8, min(96, round(text_records[idx]["font_size"] * PT_TO_PX)))
+        for idx in used
+        if idx < len(text_records) and text_records[idx]["font_size"] > 0
+    )
+    font_size = font_sizes[len(font_sizes) // 2] if font_sizes else 12
+    return _base_node(
+        "table",
+        name=name,
+        x=x,
+        y=y,
+        w=w,
+        h=h,
+        columns=normalized[0],
+        rows=normalized[1:],
+        zebra=True,
+        fontSize=font_size,
+    )
+
+
+def _pdf_chart_regions(
+    path_records: list[dict[str, Any]],
+    used_path_indices: set[int],
+    page_w_pt: float,
+    page_h_pt: float,
+    table_bounds: list[tuple[float, float, float, float]],
+    image_bounds: list[tuple[float, float, float, float]],
+) -> list[dict[str, Any]]:
+    page_area = max(1.0, page_w_pt * page_h_pt)
+    candidates = [
+        rec
+        for rec in path_records
+        if rec["idx"] not in used_path_indices and rec["area"] <= page_area * 0.8
+    ]
+    if not candidates:
+        return []
+
+    def nearby(left: dict[str, Any], right: dict[str, Any], pad: float = 6.0) -> bool:
+        return not (
+            left["right"] + pad < right["left"]
+            or right["right"] + pad < left["left"]
+            or left["top"] + pad < right["bottom"]
+            or right["top"] + pad < left["bottom"]
+        )
+
+    dsu = _DSU(len(candidates))
+    for left_idx, left in enumerate(candidates):
+        for right_idx in range(left_idx + 1, len(candidates)):
+            if nearby(left, candidates[right_idx]):
+                dsu.union(left_idx, right_idx)
+    components: dict[int, list[dict[str, Any]]] = {}
+    for idx, rec in enumerate(candidates):
+        components.setdefault(dsu.find(idx), []).append(rec)
+
+    regions: list[dict[str, Any]] = []
+    for component in components.values():
+        if len(component) < 3:
+            continue
+        left = min(rec["left"] for rec in component)
+        bottom = min(rec["bottom"] for rec in component)
+        right = max(rec["right"] for rec in component)
+        top = max(rec["top"] for rec in component)
+        width, height = right - left, top - bottom
+        area = width * height
+        if width < 80 or height < 60 or area < 2000 or area > page_area * 0.75:
+            continue
+        has_shape = any(rec["w"] >= 30 and rec["h"] >= 30 for rec in component)
+        if not has_shape and len(component) < 10:
+            continue
+        if table_bounds:
+            skip = False
+            for t_left, t_bottom, t_right, t_top in table_bounds:
+                intersection = max(0.0, min(right, t_right) - max(left, t_left)) * max(
+                    0.0, min(top, t_top) - max(bottom, t_bottom)
+                )
+                if intersection / max(1.0, area) > 0.2:
+                    skip = True
+                    break
+            if skip:
+                continue
+        overlaps_image = False
+        for i_left, i_bottom, i_right, i_top in image_bounds:
+            intersection = max(0.0, min(right, i_right) - max(left, i_left)) * max(
+                0.0, min(top, i_top) - max(bottom, i_bottom)
+            )
+            if intersection / max(1.0, area) > 0.5:
+                overlaps_image = True
+                break
+        if overlaps_image:
+            continue
+        padded = (
+            max(0.0, left - 16.0),
+            max(0.0, bottom - 16.0),
+            min(page_w_pt, right + 16.0),
+            min(page_h_pt, top + 16.0),
+        )
+        regions.append({"bounds": padded, "path_indices": {rec["idx"] for rec in component}})
+    return regions
+
+
+def _render_pdf_region(
+    page: Any,
+    page_w_pt: float,
+    page_h_pt: float,
+    bounds: tuple[float, float, float, float],
+) -> bytes | None:
+    left, bottom, right, top = bounds
+    crop = (
+        max(0.0, left),
+        max(0.0, bottom),
+        max(0.0, page_w_pt - right),
+        max(0.0, page_h_pt - top),
+    )
+    if crop[0] + crop[2] >= page_w_pt or crop[1] + crop[3] >= page_h_pt:
+        return None
+    try:
+        from PIL import Image
+
+        for scale in (2.0, 1.5, 1.0):
+            bitmap = page.render(scale=scale, crop=crop, may_draw_forms=True)
+            image = bitmap.to_pil()
+            if image.mode == "RGBA":
+                background = Image.new("RGB", image.size, (255, 255, 255))
+                background.paste(image, mask=image.split()[-1])
+                image = background
+            else:
+                image = image.convert("RGB")
+            output = io.BytesIO()
+            image.save(output, format="PNG", optimize=True)
+            blob = output.getvalue()
+            if len(blob) <= 3_500_000 or scale == 1.0:
+                return blob
+    except Exception:
+        return None
+    return None
+
+
+def _pdf_image_blob(image_obj: Any) -> bytes | None:
+    try:
+        output = io.BytesIO()
+        image_obj.extract(output, fb_format="png")
+        blob = output.getvalue()
+        if blob:
+            return blob
+    except Exception:
+        pass
+    try:
+        image = image_obj.get_bitmap().to_pil()
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue()
+    except Exception:
+        return None
+
+
 def _import_pdf_with_pdfium(
     filename: str,
     data: bytes,
     report: list[str],
     stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]] | None:
-    """Extract positioned PDF text objects with pypdfium2.
+    """Extract positioned PDF text, editable tables, and chart/image objects.
 
-    The pure-Python fallback only sees literal text in page content streams. It
-    misses text inside Form XObjects, complex font encodings, and many modern
-    exporter PDFs. PDFium handles those structures and is already required for
-    source-reference rendering, so prefer it whenever it is available.
+    PDFium handles Form XObjects, complex font encodings, and many modern
+    exporter PDFs that the legacy content-stream parser cannot read. It also
+    exposes text/path/image objects, which lets the importer rebuild ruled
+    tables as table nodes and chart-like vector regions as image objects.
     """
     try:
         import pypdfium2 as pdfium
@@ -1060,15 +1524,18 @@ def _import_pdf_with_pdfium(
         return None
 
     frames: list[dict[str, Any]] = []
-    total_nodes = 0
-    empty_pages: list[int] = []
+    text_page_counts: list[int] = []
+    table_count = 0
+    visual_count = 0
     try:
         text_type = int(getattr(pdfium.raw, "FPDF_PAGEOBJ_TEXT", 1))
+        path_type = int(getattr(pdfium.raw, "FPDF_PAGEOBJ_PATH", 2))
+        image_type = int(getattr(pdfium.raw, "FPDF_PAGEOBJ_IMAGE", 3))
         for idx in range(len(pdf)):
             page = pdf[idx]
-            pw_pt, ph_pt = page.get_size()
-            pw = max(320, round(float(pw_pt) * PT_TO_PX))
-            ph = max(240, round(float(ph_pt) * PT_TO_PX))
+            pw_pt, ph_pt = (float(value) for value in page.get_size())
+            pw = max(320, round(pw_pt * PT_TO_PX))
+            ph = max(240, round(ph_pt * PT_TO_PX))
             frame = _make_frame(
                 name=f"Page {idx + 1}",
                 x=idx * (pw + 80),
@@ -1078,64 +1545,169 @@ def _import_pdf_with_pdfium(
                 role="page" if ph >= pw else "slide",
                 preset="letter" if abs(pw - 816) < 25 else "custom",
             )
-            page_nodes = 0
+            text_records: list[dict[str, Any]] = []
+            path_records: list[dict[str, Any]] = []
             try:
                 textpage = page.get_textpage()
-                objects = page.get_objects(
-                    filter=[text_type],
-                    max_depth=15,
-                    textpage=textpage,
-                )
-                for obj in objects:
-                    try:
-                        text = str(obj.extract() or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-                        if not text:
-                            continue
-                        left, bottom, right, top = (float(v) for v in obj.get_bounds())
-                        size_pt = abs(float(obj.get_font_size() or 0))
-                    except Exception:
-                        continue
-                    x_px = max(0, round(left * PT_TO_PX))
-                    y_px = max(0, round((float(ph_pt) - top) * PT_TO_PX))
-                    w_px = max(24, round((right - left) * PT_TO_PX))
-                    h_px = max(18, round((top - bottom) * PT_TO_PX))
-                    if x_px >= pw or y_px >= ph:
-                        continue
-                    w_px = min(w_px, pw - x_px)
-                    h_px = min(h_px, ph - y_px)
-                    font_size = max(8, min(96, round(size_pt * PT_TO_PX) if size_pt > 0 else round(h_px * 0.8)))
-                    font_name = ""
-                    bold = False
-                    try:
-                        font = obj.get_font()
-                        if font is not None:
-                            font_name = str(font.get_base_name() or "")
-                            weight = int(font.get_weight() or 0)
-                            lowered = font_name.lower()
-                            bold = weight >= 600 or any(token in lowered for token in ("bold", "black", "heavy"))
-                    except Exception:
-                        pass
-                    frame["children"].append(
-                        _base_node(
-                            "text",
-                            name=text.splitlines()[0][:28],
-                            x=x_px,
-                            y=y_px,
-                            w=w_px,
-                            h=h_px,
-                            text=text,
-                            fontFamily=font_name or None,
-                            fontSize=font_size,
-                            fontWeight=700 if bold else 400,
-                            color="token:text",
-                        )
-                    )
-                    page_nodes += 1
-                    total_nodes += 1
+                text_records = _pdf_text_records(page, textpage, text_type)
+                path_records = _pdf_path_records(page, textpage, path_type)
             except Exception as exc:
                 report.append(f"Warning: pypdfium2 could not read page {idx + 1}: {exc}")
-            if page_nodes == 0:
-                empty_pages.append(idx + 1)
+
+            text_page_counts.append(len(text_records))
+            used_text: set[int] = set()
+            used_paths: set[int] = set()
+            table_nodes: list[dict[str, Any]] = []
+            table_bounds: list[tuple[float, float, float, float]] = []
+
+            line_candidates = _pdf_line_table_candidates(path_records)
+            rect_candidates = _pdf_rect_table_candidates(path_records, pw_pt * ph_pt)
+            for table_index, candidate in enumerate(
+                _merge_pdf_table_candidates(line_candidates + rect_candidates),
+                start=1,
+            ):
+                rows, used = _pdf_table_rows(candidate, text_records, used_text)
+                node = _pdf_make_table_node(
+                    candidate,
+                    rows,
+                    text_records,
+                    used,
+                    ph_pt,
+                    pw,
+                    ph,
+                    f"Table {table_index}",
+                )
+                if node is None:
+                    continue
+                used_text.update(used)
+                used_paths.update(candidate["path_indices"])
+                table_nodes.append(node)
+                table_bounds.append(candidate["bounds"])
+            table_count += len(table_nodes)
+
+            try:
+                image_objects = list(
+                    page.get_objects(filter=[image_type], max_depth=15, textpage=textpage)
+                )
+            except Exception:
+                image_objects = []
+            image_bounds = [
+                bounds
+                for bounds in (_pdf_object_bounds(image_obj) for image_obj in image_objects)
+                if bounds is not None
+            ]
+
+            chart_nodes: list[dict[str, Any]] = []
+            for chart_index, region in enumerate(
+                _pdf_chart_regions(
+                    path_records,
+                    used_paths,
+                    pw_pt,
+                    ph_pt,
+                    table_bounds,
+                    image_bounds,
+                ),
+                start=1,
+            ):
+                blob = _render_pdf_region(page, pw_pt, ph_pt, region["bounds"])
+                if not blob:
+                    continue
+                left, bottom, right, top = region["bounds"]
+                x = max(0, round(left * PT_TO_PX))
+                y = max(0, round((ph_pt - top) * PT_TO_PX))
+                w = max(24, round((right - left) * PT_TO_PX))
+                h = max(24, round((top - bottom) * PT_TO_PX))
+                x = min(x, pw - 1)
+                y = min(y, ph - 1)
+                chart_nodes.append(
+                    _base_node(
+                        "image",
+                        name=f"Chart {chart_index}",
+                        x=x,
+                        y=y,
+                        w=min(w, pw - x),
+                        h=min(h, ph - y),
+                        src=_to_data_url(blob),
+                        fit="contain",
+                    )
+                )
+                used_paths.update(region["path_indices"])
+                for text_idx, item in enumerate(text_records):
+                    if left <= item["cx"] <= right and bottom <= item["cy"] <= top:
+                        used_text.add(text_idx)
+            visual_count += len(chart_nodes)
+
+            image_nodes: list[dict[str, Any]] = []
+            for image_index, image_obj in enumerate(image_objects, start=1):
+                bounds = _pdf_object_bounds(image_obj)
+                if bounds is None:
+                    continue
+                left, bottom, right, top = bounds
+                area = max(0.0, (right - left) * (top - bottom))
+                if area < pw_pt * ph_pt * 0.005:
+                    continue
+                blob = _pdf_image_blob(image_obj)
+                if not blob:
+                    report.append(f"Warning: page {idx + 1} image {image_index} could not be extracted.")
+                    continue
+                x = max(0, round(left * PT_TO_PX))
+                y = max(0, round((ph_pt - top) * PT_TO_PX))
+                w = max(24, round((right - left) * PT_TO_PX))
+                h = max(24, round((top - bottom) * PT_TO_PX))
+                x = min(x, pw - 1)
+                y = min(y, ph - 1)
+                image_nodes.append(
+                    _base_node(
+                        "image",
+                        name=f"Image {image_index}",
+                        x=x,
+                        y=y,
+                        w=min(w, pw - x),
+                        h=min(h, ph - y),
+                        src=_to_data_url(blob),
+                        fit="contain",
+                    )
+                )
+            visual_count += len(image_nodes)
+
+            text_nodes: list[dict[str, Any]] = []
+            for text_idx, item in enumerate(text_records):
+                if text_idx in used_text:
+                    continue
+                left, bottom, right, top = item["bounds"]
+                x_px = max(0, round(left * PT_TO_PX))
+                y_px = max(0, round((ph_pt - top) * PT_TO_PX))
+                w_px = max(24, round((right - left) * PT_TO_PX))
+                h_px = max(18, round((top - bottom) * PT_TO_PX))
+                if x_px >= pw or y_px >= ph:
+                    continue
+                w_px = min(w_px, pw - x_px)
+                h_px = min(h_px, ph - y_px)
+                font_size = max(
+                    8,
+                    min(
+                        96,
+                        round(item["font_size"] * PT_TO_PX)
+                        if item["font_size"] > 0
+                        else round(h_px * 0.8),
+                    ),
+                )
+                text_nodes.append(
+                    _base_node(
+                        "text",
+                        name=item["text"].splitlines()[0][:28],
+                        x=x_px,
+                        y=y_px,
+                        w=w_px,
+                        h=h_px,
+                        text=item["text"],
+                        fontFamily=item["font_name"] or None,
+                        fontSize=font_size,
+                        fontWeight=700 if item["bold"] else 400,
+                        color="token:text",
+                    )
+                )
+            frame["children"] = image_nodes + chart_nodes + table_nodes + text_nodes
             frames.append(frame)
     finally:
         close = getattr(pdf, "close", None)
@@ -1144,23 +1716,32 @@ def _import_pdf_with_pdfium(
 
     if not frames:
         return None
+    total_text_nodes = sum(text_page_counts)
     report.append(
-        f"Imported PDF: {len(frames)} page(s), {total_nodes} positioned text layer(s) "
-        "using pypdfium2 text objects."
+        f"Imported PDF: {len(frames)} page(s), {total_text_nodes} positioned text layer(s), "
+        f"{table_count} table(s), {visual_count} chart/image object(s) using pypdfium2."
     )
-    if total_nodes == 0:
+    empty_pages = [idx + 1 for idx, count in enumerate(text_page_counts) if count == 0]
+    if total_text_nodes == 0:
         _stats["approximated"] = _stats.get("approximated", 0) + len(frames)
-        report.append(
-            "Warning: PDF had no extractable text streams or text objects on any page (may be scanned images); "
-            "route through OCR or rebuild manually."
-        )
+        if visual_count:
+            report.append(
+                "Warning: PDF had no extractable text streams or text objects; page images/charts were "
+                "preserved as image objects. OCR is required for editable text."
+            )
+        else:
+            report.append(
+                "Warning: PDF had no extractable text streams or text objects on any page (may be scanned images); "
+                "route through OCR or rebuild manually."
+            )
     elif empty_pages:
         _stats["approximated"] = _stats.get("approximated", 0) + len(empty_pages)
-        joined = ", ".join(str(p) for p in empty_pages)
+        joined = ", ".join(str(page) for page in empty_pages)
         report.append(f"Warning: PDF page(s) {joined} had no extractable text.")
     report.append(
-        "Warning (PDF fidelity): pypdfium2 extracts text objects and positions; vector drawings, "
-        "embedded images, table cell structure, annotations, and scanned pages are not rebuilt as editable objects."
+        "Warning (PDF fidelity): tables are rebuilt as editable table nodes; charts and vector graphics "
+        "are preserved as image objects. Embedded images are extracted where possible; scanned pages still "
+        "require OCR for editable text."
     )
     return [{"id": _uid("pg"), "name": Path(filename).stem, "nodes": frames}]
 

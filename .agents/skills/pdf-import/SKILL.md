@@ -24,15 +24,17 @@ import. Encrypted PDFs and fonts PDFium cannot decode may still fail.
 ## Editable output and limits
 
 Editable: one frame per PDF page matching the PDF page size, role `page` or
-`slide` based on aspect ratio, and positioned text objects with font family,
-font size, and basic bold detection. PDFium recursively reads text in Form
-XObjects, so modern exporter PDFs that hide text from a raw content-stream
-parser are supported.
+`slide` based on aspect ratio, positioned text objects with font family/size
+and basic bold detection, editable table nodes reconstructed from ruled or
+cell-rectangle grids, and image objects for embedded images and chart/vector
+regions. PDFium recursively reads text in Form XObjects, so modern exporter
+PDFs that hide text from a raw content-stream parser are supported.
 
-Not preserved: vector drawings, embedded images, table cell structure, charts,
-annotations/form fields, encryption, and scanned/OCR content. Table cells
-commonly appear as independent text runs. Widths/heights come from PDFium's
-text-object bounds; complex layouts still need manual cleanup.
+Not preserved: native chart series/data, merged/spanned table cells, vector
+path editability, annotations/form fields, encryption, and scanned/OCR content.
+Charts are preserved as raster image objects, not live chart nodes. Table
+grids are inferred from lines/cell rectangles and may need cleanup on complex
+layouts. Widths/heights come from PDFium object bounds.
 
 ## Workflow
 
@@ -87,9 +89,10 @@ text-object bounds; complex layouts still need manual cleanup.
 
    Reference rendering is capped at 40 source pages. A cap or missing page
    images must be stated explicitly.
-4. Review page roles, `/MediaBox` sizes, reading order, text encoding, and any
-   blank/scanned-page warning. Rebuild true tables manually if cell structure
-   matters.
+4. Review page roles, `/MediaBox` sizes, reading order, and text encoding. Check
+   each detected table's columns/rows and each chart/image object's bounds.
+   Split or rebuild merged cells manually; do not accept a chart image as a
+   native editable chart.
 5. Validate and inspect:
 
    ```bash
@@ -105,18 +108,21 @@ text-object bounds; complex layouts still need manual cleanup.
 
 - `agent validate` returns `ok: true` with the expected frame count.
 - No blank frame is presented as successfully imported scanned content.
-- The report confirms `pypdfium2 text objects` for born-digital PDFs (or the
-  legacy fallback is explicitly identified).
+- The report confirms `using pypdfium2` for born-digital PDFs (or the legacy
+  fallback is explicitly identified).
 - Extracted reading order and encoding are usable; garbled text is reported.
+- Detected tables have the expected column/row counts and no duplicate cell
+  text nodes; charts are single image objects, not scattered vector/text
+  fragments.
 - Reference pages and compared frames match, or the cap/gap is disclosed.
 - PDF proof page count/size and extracted text match expectations.
 
 ## Output contract
 
 Return staged blueprint path, page/frame roles and sizes, extracted text node
-count, extraction engine (pypdfium2 or legacy fallback), scanned/encoding
-warnings, reference/fidelity coverage, validation and PDF proof evidence, and
-table/image/manual rebuild work.
+count, extraction engine (pypdfium2 or legacy fallback), table/chart/image
+object counts, scanned/encoding warnings, reference/fidelity coverage,
+validation and PDF proof evidence, and table/chart cleanup work.
 
 See [smart-import](../smart-import/SKILL.md) for common staging/re-import rules
 and the [fidelity matrix](../../../docs/IMPORT_EDITING.md) for PDF limits.
