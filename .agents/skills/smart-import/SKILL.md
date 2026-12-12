@@ -46,8 +46,18 @@ another safe workspace-relative location.
    `.pptx`, `.docx`, and `.xlsx` first. `.xlsm` macros are not supported.
 2. **Preserve the source.** Read bytes only. Never overwrite, rename, or
    "repair" the original.
-3. **Load the matching format skill** and follow its import path. The normal
-   local API is:
+3. **Load the matching format skill** and follow its import path. For most
+   imports, the first-class CLI stages the draft, saves `import-report.txt`,
+   runs validation, and optionally attaches references:
+
+   ```bash
+   PYTHONPATH=engine python -m blueprint_studio import path/to/source.ext \
+     --reference --json
+   ```
+
+   Pass `--no-extract-theme` to skip corporate theme extraction, `--save-source`
+   for full CSV/XLSX Data Flow wiring, or `--out path/to/dir` to choose a safe
+   staging directory. The equivalent Python API is:
 
    ```python
    from pathlib import Path
@@ -57,15 +67,16 @@ another safe workspace-relative location.
    blueprint, report = import_document(source.name, source.read_bytes())
    ```
 
-   Figma uses `blueprint_studio.figma.import_figma_file` (local) or
-   `figma_api_import` (URL) instead.
-4. **Stage a draft.** Write a new file under `work/import/`, for example
-   `work/import/<slug>/<slug>.blueprint.json`. Save the import report beside it
-   as `import-report.txt`. Never overwrite an existing blueprint implicitly.
+   Figma uses `python -m blueprint_studio figma import|url` (or
+   `blueprint_studio.figma.import_figma_file` / `figma_api_import`).
+4. **Stage a draft.** The CLI stages under `work/import/<slug>/<slug>.blueprint.json`
+   with `import-report.txt` beside it, and refuses to overwrite an existing
+   blueprint unless `--overwrite` is passed explicitly.
 5. **Attach references only through supported paths.** PPTX, Word, XLSX, and
-   PDF can use `blueprint_studio.reference.add_source_references`; HTML cannot.
-   Figma URL and single-frame local `.fig` have their own reference paths.
-   A reference failure is a warning, not a reason to invent a clean result.
+   PDF support `--reference` (via `blueprint_studio.reference.add_source_references`);
+   HTML and CSV do not. Figma URL and single-frame local `.fig`/`.svg` have
+   their own reference paths. A reference failure is a warning, not a reason to
+   invent a clean result.
 6. **Review the report.** Surface unsupported objects, approximations, missing
    images, blank/scanned pages, and row/column truncation. A non-empty
    blueprint with warnings is not a fully faithful import.

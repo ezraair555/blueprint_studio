@@ -212,3 +212,82 @@ def test_compare_images_identical_and_changed(tmp_path: Path) -> None:
     assert result["score"] < identical["score"]
     assert result["changedPct"] > 0
     assert diff.is_file()
+
+
+def test_pdf_reference_warns_when_source_has_more_pages_than_frames(tmp_path: Path) -> None:
+    pytest.importorskip("pypdfium2")
+    two_page_bp = normalize_blueprint(
+        {
+            "meta": {"name": "Two Page", "slug": "two_page"},
+            "pages": [
+                {
+                    "id": "pg1",
+                    "name": "Page 1",
+                    "nodes": [
+                        {"id": "f1", "type": "frame", "name": "P1", "x": 0, "y": 0, "w": 816, "h": 1056, "role": "page", "children": []},
+                        {"id": "f2", "type": "frame", "name": "P2", "x": 900, "y": 0, "w": 816, "h": 1056, "role": "page", "children": []},
+                    ],
+                }
+            ],
+        }
+    )
+    two_page_pdf = render_pdf(two_page_bp, tmp_path / "two.pdf").read_bytes()
+    one_frame_bp = normalize_blueprint(
+        {
+            "meta": {"name": "One Frame", "slug": "one_frame"},
+            "pages": [
+                {
+                    "id": "pg1",
+                    "name": "Page 1",
+                    "nodes": [
+                        {"id": "f1", "type": "frame", "name": "P1", "x": 0, "y": 0, "w": 816, "h": 1056, "role": "page", "children": []},
+                    ],
+                }
+            ],
+        }
+    )
+    imports_dir = tmp_path / "imports"
+    imports_dir.mkdir()
+    summary = add_source_references(
+        one_frame_bp,
+        "two.pdf",
+        two_page_pdf,
+        imports_dir=imports_dir,
+        workspace_dir=tmp_path,
+    )
+    assert summary["referencePages"] == 2
+    assert summary["comparedFrames"] == 1
+    assert any("trailing source page(s)" in w for w in summary["warnings"])
+
+
+def test_extra_blueprint_frames_do_not_emit_false_source_cap_warning(tmp_path: Path) -> None:
+    pytest.importorskip("pypdfium2")
+    one_page_pdf = _sample_pdf_bytes(tmp_path)
+    two_frame_bp = normalize_blueprint(
+        {
+            "meta": {"name": "Two Frames", "slug": "two_frames"},
+            "pages": [
+                {
+                    "id": "pg1",
+                    "name": "Page 1",
+                    "nodes": [
+                        {"id": "f1", "type": "frame", "name": "F1", "x": 0, "y": 0, "w": 816, "h": 1056, "role": "page", "children": []},
+                        {"id": "f2", "type": "frame", "name": "F2", "x": 900, "y": 0, "w": 816, "h": 1056, "role": "page", "children": []},
+                    ],
+                }
+            ],
+        }
+    )
+    imports_dir = tmp_path / "imports"
+    imports_dir.mkdir()
+    summary = add_source_references(
+        two_frame_bp,
+        "one.pdf",
+        one_page_pdf,
+        imports_dir=imports_dir,
+        workspace_dir=tmp_path,
+    )
+    assert summary["referencePages"] == 1
+    assert summary["comparedFrames"] == 1
+    assert any("Only 1 source page image(s)" in w for w in summary["warnings"])
+    assert not any("Reference rendering was capped" in w for w in summary["warnings"])

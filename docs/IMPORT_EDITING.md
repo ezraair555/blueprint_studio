@@ -4,6 +4,8 @@ Blueprint Studio lets you upload an existing document and convert it into an edi
 
 Because every source format has different internal primitives, the importer is intentionally explicit about what becomes natively editable, what is approximated, and what is not preserved. Every import also opens an **Import Report** modal listing exact counts (`pages`, `frames`, `text`, `tables`, `charts`, `images`, and `unsupported/approximated items`) plus format-specific warnings.
 
+From the CLI, use `python -m blueprint_studio import <file> [--reference] [--save-source] [--json]` (or `python -m blueprint_studio figma import|url`) to stage a `*.blueprint.json` and `import-report.txt` safely under `work/import/<slug>/`. A Figma-exported `.json` passed through the generic `import` command requires `--figma-json`; `figma import` selects that route automatically.
+
 ---
 
 ## Source Reference & Fidelity

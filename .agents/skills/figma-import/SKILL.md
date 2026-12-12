@@ -27,7 +27,16 @@ Never ask for a token for a local `.fig`, `.svg`, or `.json`.
 1. Confirm extension and immutable source bytes. Use `.fig` for richest local
    geometry; use `.svg` only when the design has simple shapes/text. SVG text
    is editable only when it remains `<text>` rather than outlined paths.
-2. Import and attach a local reference when supported:
+2. Import and attach a local reference when supported using the first-class CLI
+   (stages under `work/import/<slug>/` and attaches the embedded-thumbnail
+   reference when `--reference` is passed):
+
+   ```bash
+   PYTHONPATH=engine python -m blueprint_studio figma import path/to/design.fig \
+     --reference --workspace workspace --json
+   ```
+
+   Or use the Python API directly:
 
    ```python
    from pathlib import Path
@@ -51,14 +60,12 @@ Never ask for a token for a local `.fig`, `.svg`, or `.json`.
    print("\n".join(report))
    ```
 
-   The JSON-only CLI also works for a quick local conversion:
+   The JSON agent CLI also supports staging and `--reference`:
 
    ```bash
-   PYTHONPATH=engine python -m blueprint_studio.agent figma-import path/to/design.fig --pretty
+   PYTHONPATH=engine python -m blueprint_studio.agent figma-import path/to/design.fig \
+     --out work/import/design --reference --workspace workspace --pretty
    ```
-
-   The agent CLI does not pass workspace directories, so use the Python API
-   above when the embedded-thumbnail reference/fidelity report is required.
 3. Review vector fallbacks and placeholders. Local `.fig` decoding handles
    `fillGeometry`, `strokeGeometry`, and `vectorNetworkBlob`; CairoSVG produces
    PNG fallbacks for complex vectors. Missing images and unsupported nodes are
@@ -66,19 +73,29 @@ Never ask for a token for a local `.fig`, `.svg`, or `.json`.
 
 ### Figma URL
 
-1. Use a read-only personal access token supplied through the runtime. Never
-   hardcode it, write it to a file, include it in a blueprint, or print it.
-2. Prefer the Studio's authenticated local endpoint or the Python API. For a
-   CLI conversion:
+1. Use a read-only personal access token supplied through the `FIGMA_TOKEN`
+   environment variable or stdin. Never pass a token literal on the command
+   line, hardcode it, write it to a file, include it in a blueprint, or print it.
+2. Prefer the Studio's authenticated local endpoint, the `figma url` CLI, or
+   the Python API. For a CLI conversion reading `FIGMA_TOKEN` from the
+   environment (or use `--token-stdin`):
 
    ```bash
-   PYTHONPATH=engine python -m blueprint_studio.agent figma-url \
+   PYTHONPATH=engine python -m blueprint_studio figma url \
      "https://www.figma.com/design/<key>/File-Name" \
-     --token "$FIGMA_TOKEN" --pretty
+     --reference --workspace workspace --json
    ```
 
-   For per-frame source references/fidelity, call the Python API with
-   `include_reference=True`, `imports_dir`, and `workspace_dir`:
+   Or pass the token via stdin:
+
+   ```bash
+   printf '%s\n' "$FIGMA_TOKEN" | PYTHONPATH=engine python -m blueprint_studio figma url \
+     "https://www.figma.com/design/<key>/File-Name" \
+     --token-stdin --reference --workspace workspace --json
+   ```
+
+   For per-frame source references/fidelity in Python, call `figma_api_import`
+   with `include_reference=True`, `imports_dir`, and `workspace_dir`:
 
    ```python
    from blueprint_studio.figma import figma_api_import

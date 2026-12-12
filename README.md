@@ -137,6 +137,13 @@ python -m blueprint_studio theme extract sample_deck.pptx sample_report.docx --n
 # Generate standalone pipeline.py and run it
 python -m blueprint_studio pipeline examples/workforce.blueprint.json --param report_month=2026-12
 
+# Import a local document or Figma file into a staged blueprint (add --reference for source/diff images)
+python -m blueprint_studio import path/to/deck.pptx --reference --out work/import/deck
+
+# Import a local .fig/.svg or Figma URL (reads FIGMA_TOKEN env var or --token-stdin)
+python -m blueprint_studio figma import path/to/design.fig --reference
+python -m blueprint_studio figma url "https://www.figma.com/design/<key>/My-File" --reference
+
 # Export a self-contained runnable bundle folder
 python -m blueprint_studio generate examples/workforce.blueprint.json --out dist/bundle
 ```

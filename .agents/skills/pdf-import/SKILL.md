@@ -35,7 +35,15 @@ are estimated from font size and character count.
 
 1. Preflight for extractable text. If every page produces a blank frame or a
    "no extractable text" warning, stop and report the OCR requirement.
-2. Import from the repository root:
+2. Import from the repository root. The CLI supports `--reference` for
+   `pypdfium2` source rendering and fidelity comparison in one command:
+
+   ```bash
+   PYTHONPATH=engine python -m blueprint_studio import path/to/document.pdf \
+     --reference --workspace workspace --json
+   ```
+
+   Or use the Python API directly:
 
    ```python
    from pathlib import Path
@@ -53,8 +61,9 @@ are estimated from font size and character count.
    print("\n".join(report))
    ```
 
-3. Attach source references and compare the editable render. PDF references
-   use `pypdfium2`; LibreOffice is not needed for the source page raster:
+3. If using the Python API, attach source references and compare the editable
+   render. PDF references use `pypdfium2`; LibreOffice is not needed for the
+   source page raster:
 
    ```python
    from blueprint_studio.reference import add_source_references

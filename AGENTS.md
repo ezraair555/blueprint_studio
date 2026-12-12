@@ -22,11 +22,15 @@ repository root and use the project's Python environment.
 # One-time setup (or activate the existing .venv first)
 python -m pip install -r requirements-dev.txt
 
+# Import a local document or .fig/.svg into work/import/<slug>/
+PYTHONPATH=engine python -m blueprint_studio import path/to/file.pptx --reference --json
+PYTHONPATH=engine python -m blueprint_studio figma import path/to/file.fig --reference --json
+
 # Validate a staged or saved blueprint
 PYTHONPATH=engine python -m blueprint_studio.agent validate path/to/file.blueprint.json --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent inspect path/to/file.blueprint.json --pretty
 
-# Import a local Figma file through the JSON agent API
+# Or call the JSON agent interface directly for in-memory Figma import
 PYTHONPATH=engine python -m blueprint_studio.agent figma-import path/to/file.fig --pretty
 
 # Run the full suite before committing

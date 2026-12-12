@@ -46,8 +46,19 @@ preserved. See the [fidelity matrix](../../../docs/IMPORT_EDITING.md).
 1. **Preflight.** Confirm `.pptx`/`.potx`, readable bytes, and no requirement to
    modify the source. For the Studio HTTP API the decoded upload limit is
    25 MiB. For direct Python imports, memory is the practical limit.
-2. **Import into an editable blueprint.** Run from the repository root in the
-   project Python environment:
+2. **Import into an editable blueprint (and optionally attach references).**
+   Run from the repository root in the project Python environment. Using the CLI:
+
+   ```bash
+   PYTHONPATH=engine python -m blueprint_studio import path/to/deck.pptx \
+     --reference --workspace workspace --json
+   ```
+
+   This stages `work/import/<slug>/<slug>.blueprint.json` and
+   `import-report.txt`, refuses to overwrite an existing output without
+   `--overwrite`, and attaches LibreOffice source-reference/diff images when
+   `--reference` is passed. Pass `--no-extract-theme` only when the source theme
+   is unwanted. Or use the Python API directly:
 
    ```python
    from pathlib import Path
@@ -68,9 +79,9 @@ preserved. See the [fidelity matrix](../../../docs/IMPORT_EDITING.md).
    ```
 
    Refuse to overwrite an existing output unless the user explicitly approves.
-3. **Add source references for fidelity review.** This is separate from the
-   editable import. LibreOffice renders the source pages and the module
-   compares them with the Blueprint PDF render:
+3. **Add source references for fidelity review (if using the Python API).**
+   LibreOffice renders the source pages and the module compares them with the
+   Blueprint PDF render:
 
    ```python
    from blueprint_studio.reference import add_source_references

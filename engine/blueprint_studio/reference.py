@@ -147,6 +147,7 @@ def _rasterize_pdf(
     stem: str,
     *,
     max_pages: int = MAX_REFERENCE_PAGES,
+    warn_on_cap: bool = True,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Rasterize PDF pages to PNGs. Returns (page records, warning)."""
     try:
@@ -178,7 +179,7 @@ def _rasterize_pdf(
     finally:
         document.close()
     warning = None
-    if total > max_pages:
+    if warn_on_cap and total > max_pages:
         warning = f"Reference rendering was capped at {max_pages} of {total} pages."
     return pages, warning
 
@@ -267,6 +268,7 @@ def _attach_fidelity(
             tmp_dir,
             "blueprint",
             max_pages=max(needed_pages or [1]),
+            warn_on_cap=False,
         )
         if warning:
             warnings.append(warning)
@@ -386,6 +388,11 @@ def add_source_references(
         if len(source_pages) < len(frames):
             warnings.append(
                 f"Only {len(source_pages)} source page image(s) were available for {len(frames)} frame(s)."
+            )
+        elif len(source_pages) > len(frames):
+            warnings.append(
+                f"Source rendered {len(source_pages)} page(s) for {len(frames)} Blueprint frame(s); "
+                f"{len(source_pages) - len(frames)} trailing source page(s) were not paired to a frame."
             )
 
         summary["referencePages"] = len(source_pages)

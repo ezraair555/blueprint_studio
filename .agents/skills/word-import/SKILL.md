@@ -33,7 +33,16 @@ than 2.5 MiB. Large tables are truncated on the canvas at 30 body rows.
 ## Workflow
 
 1. Confirm the source and stage a new draft. Never edit the source in place.
-2. Run from the repository root:
+2. Run from the repository root. Using the CLI (add `--reference` for
+   LibreOffice Original/Overlay/Diff review, `--no-extract-theme` if source
+   styling is unwanted):
+
+   ```bash
+   PYTHONPATH=engine python -m blueprint_studio import path/to/report.docx \
+     --reference --workspace workspace --json
+   ```
+
+   Or using the Python API directly:
 
    ```python
    from pathlib import Path
@@ -53,8 +62,8 @@ than 2.5 MiB. Large tables are truncated on the canvas at 30 body rows.
 
    Use `extract_corporate_theme=False` only when the user explicitly does not
    want the source theme.
-3. For Original/Overlay/Diff review, attach references before writing the
-   final staged blueprint:
+3. For Original/Overlay/Diff review when using the Python API, attach
+   references before writing the final staged blueprint:
 
    ```python
    from blueprint_studio.reference import add_source_references

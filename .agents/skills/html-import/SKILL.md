@@ -37,7 +37,14 @@ extension set, so do not promise an automatic Original/Diff view.
    If important images are remote/relative, download them only with user
    authorization and decide whether to inline them as `data:image/` or place
    them manually later. Never silently drop them.
-2. Import from the repository root:
+2. Import from the repository root using the CLI (do not pass `--reference`,
+   because HTML has no automatic source renderer):
+
+   ```bash
+   PYTHONPATH=engine python -m blueprint_studio import path/to/brief.html --json
+   ```
+
+   Or use the Python API directly:
 
    ```python
    from pathlib import Path
@@ -56,8 +63,8 @@ extension set, so do not promise an automatic Original/Diff view.
    ```
 
    Theme extraction may run, but it does not reconstruct the original CSS
-   layout. Use `extract_corporate_theme=False` if the user does not want source
-   styling hints.
+   layout. Pass `--no-extract-theme` (or `extract_corporate_theme=False`) if the
+   user does not want source styling hints.
 3. Read the report and check the first/last heading, paragraphs, lists, table
    rows, and every embedded image. Verify that no remote image was silently
    treated as available.

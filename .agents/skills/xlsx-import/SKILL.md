@@ -35,12 +35,21 @@ charts, pivots, macros, images, column widths, and row heights.
 ## Workflow
 
 1. Decide whether the user needs only a visual preview or a full Data Flow
-   source. For full data, prefer the Studio import modal with **Also save as a
-   Data Flow source** enabled. It writes the raw workbook under
-   `workspace/imports/<slug>/` and appends an `excel` Extract with
-   `config: {path, sheet: 0}` plus a Publish dataset node. Direct
-   `import_document` calls create only the bounded inline starter data.
-2. For a direct editable import, run from the repository root:
+   source. For full data, use `--save-source` on the CLI (or the Studio import
+   modal with **Also save as a Data Flow source** enabled). It writes the raw
+   workbook safely under `workspace/imports/<slug>/` and appends an `excel`
+   Extract with `config: {path, sheet: 0}` plus a Publish dataset node. Direct
+   `import_document` calls without `--save-source` create only the bounded
+   inline starter data.
+2. For a CLI import (add `--save-source` for full data and `--reference` for
+   LibreOffice source renders):
+
+   ```bash
+   PYTHONPATH=engine python -m blueprint_studio import path/to/workbook.xlsx \
+     --save-source --reference --workspace workspace --json
+   ```
+
+   Or using the Python API directly from the repository root:
 
    ```python
    from pathlib import Path
@@ -58,10 +67,10 @@ charts, pivots, macros, images, column widths, and row heights.
    print("\n".join(report))
    ```
 
-   Use `extract_corporate_theme=False` only if the user does not want theme
-   hints.
-3. For Original/Overlay/Diff review, attach references before the final
-   blueprint write:
+   Pass `--no-extract-theme` (or `extract_corporate_theme=False`) only if the
+   user does not want theme hints.
+3. For Original/Overlay/Diff review when using the Python API, attach
+   references before the final blueprint write:
 
    ```python
    from blueprint_studio.reference import add_source_references

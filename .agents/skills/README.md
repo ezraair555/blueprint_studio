@@ -24,6 +24,7 @@ handoff contract.
 
 ## Shared conventions
 
+- Prefer the first-class CLI (`PYTHONPATH=engine python -m blueprint_studio import <file> [--reference] [--save-source] [--json]` or `figma import|url`) or the underlying Python API.
 - Stage generated drafts under `work/import/`; never modify the source file.
 - Do not overwrite an existing `*.blueprint.json` unless the user explicitly
   asks. A fresh import creates fresh node ids, so it is not a binding-preserving

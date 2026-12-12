@@ -5,15 +5,16 @@ from __future__ import annotations
 import base64
 import csv
 import io
+import os
 import re
+import sys
 import uuid
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any
-from xml.etree import ElementTree as ET
+from typing import Any, TextIO
 
-from .model import default_theme, normalize_blueprint, slugify
+from .model import default_theme, load_theme, normalize_blueprint, save_json, slugify
 from .theme.extract import extract_theme
 
 EMU_PER_PX = 9525.0  # 914400 EMU/in / 96 px/in
@@ -145,7 +146,6 @@ def _import_pptx(
     stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     from pptx import Presentation
-    from pptx.enum.chart import XL_CHART_TYPE
     from pptx.enum.dml import MSO_FILL
     from pptx.enum.shapes import MSO_SHAPE_TYPE
     from pptx.enum.text import PP_ALIGN
@@ -340,6 +340,11 @@ def _import_pptx(
                             )
                             total_nodes += 1
                             continue
+                        _bump_approx()
+                        report.append(
+                            f"Warning: Slide {slide_num} image '{shp.name or 'Image'}' exceeds 2.5 MiB and was omitted."
+                        )
+                        continue
                     except Exception:
                         pass
 
@@ -546,6 +551,9 @@ def _import_docx(
                             )
                             cur_y += ih + 14
                             total_nodes += 1
+                        else:
+                            _bump_approx()
+                            report.append("Warning: DOCX inline image exceeds 2.5 MiB and was omitted.")
                     except Exception:
                         pass
 
@@ -607,6 +615,9 @@ def _import_docx(
             cols = rows_data[0]
             if len(rows_data) > 31:
                 _bump_approx()
+                report.append(
+                    f"Warning: DOCX table truncated to 30 of {len(rows_data) - 1} body rows on canvas."
+                )
             body = rows_data[1:31]
             th = max(110, min(420, 42 + len(body) * 26))
             _ensure_space(th + 14)
@@ -684,9 +695,13 @@ def _import_xlsx(
             _base_node("text", name="Sheet Title", x=40, y=30, w=800, h=46, text=ws.title, textStyle="h1")
         )
 
-        # Read non-empty rows (bounded to 40 rows x 16 cols for responsive canvas editing)
+        # Read non-empty rows (bounded to 30 body rows x 16 cols for responsive canvas editing)
         if (ws.max_row or 0) > 31 or (ws.max_column or 0) > 16:
             _bump_approx()
+            report.append(
+                f"Warning: Worksheet '{ws.title}' preview truncated to 30 body rows x 16 columns "
+                f"(source extent: {ws.max_row or 0} rows x {ws.max_column or 0} cols)."
+            )
         raw_rows: list[list[Any]] = []
         for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row or 1, 50), max_col=min(ws.max_column or 1, 16), values_only=True):
             if any(v is not None and str(v).strip() != "" for v in row):
@@ -757,6 +772,10 @@ def _import_xlsx(
                     }
                 )
                 pipe_edges.append({"id": _uid("e"), "from": p_src, "to": p_pub})
+            elif idx >= 3 and body:
+                report.append(
+                    f"Warning: Worksheet '{ws.title}' did not get a starter ELT dataset (starter limit is 3 sheets)."
+                )
 
         frames.append(frame)
 
@@ -862,6 +881,9 @@ def _import_html(
                 cur_y += 236
             else:
                 _bump_approx()
+                report.append(
+                    f"Warning: External/non-inline HTML image ({src[:60] or 'missing src'}) was skipped."
+                )
         elif tag == "table":
             if id(el) in seen_tables:
                 continue
@@ -876,6 +898,9 @@ def _import_html(
             cols = rows_raw[0]
             if len(rows_raw) > 31:
                 _bump_approx()
+                report.append(
+                    f"Warning: HTML table truncated to 30 of {len(rows_raw) - 1} body rows on canvas."
+                )
             body_rows = rows_raw[1:31]
             th = max(120, min(420, 48 + len(body_rows) * 26))
             children.append(
@@ -1042,6 +1067,7 @@ def _import_pdf(
 
     frames: list[dict[str, Any]] = []
     total_nodes = 0
+    empty_pages: list[int] = []
 
     for idx, (_, body) in enumerate(page_objs, start=1):
         mb = re.search(rb"/MediaBox\s*\[\s*([-0-9.]+)\s+([-0-9.]+)\s+([-0-9.]+)\s+([-0-9.]+)\s*\]", body)
@@ -1062,6 +1088,8 @@ def _import_pdf(
 
         combined = b"\n".join(_stream_bytes(obj_map[r]) for r in c_refs if r in obj_map)
         runs = _parse_pdf_stream_texts(combined, ph_pt)
+        if not runs:
+            empty_pages.append(idx)
 
         # Merge text runs that sit on nearly the same baseline/column into clean editable blocks
         frame = _make_frame(
@@ -1099,6 +1127,16 @@ def _import_pdf(
         report.append("PDF had no extractable page text streams (may be scanned images); created a blank page frame.")
     else:
         report.append(f"Imported PDF: {len(frames)} page(s), {total_nodes} positioned text layer(s).")
+        if total_nodes == 0:
+            _stats["approximated"] = _stats.get("approximated", 0) + len(frames)
+            report.append(
+                "Warning: PDF had no extractable text streams on any page (may be scanned images or custom font "
+                "encodings); route through OCR or rebuild manually."
+            )
+        elif empty_pages:
+            _stats["approximated"] = _stats.get("approximated", 0) + len(empty_pages)
+            joined = ", ".join(str(p) for p in empty_pages)
+            report.append(f"Warning: PDF page(s) {joined} had no extractable text streams.")
     report.append(
         "Warning (PDF fidelity): Pure-Python content-stream import extracts positioned text runs from "
         "uncompressed/FlateDecode BT..ET streams only; vector graphics, embedded images, tables, form fields, "
@@ -1172,7 +1210,7 @@ def import_document(
     elif ext == ".pdf":
         pages = _import_pdf(filename, data, report, stats)
     else:
-        raise ValueError(f"Unsupported file type {ext!r}. Supported: .pptx, .potx, .docx, .dotx, .xlsx, .xltx, .csv, .html, .pdf")
+        raise ValueError(f"Unsupported file type {ext!r}. Supported: .pptx, .potx, .docx, .dotx, .xlsx, .xltx, .csv, .html, .htm, .pdf")
 
     theme = default_theme()
     if extract_corporate_theme and ext != ".csv":
@@ -1207,3 +1245,458 @@ def import_document(
         f"{approx} unsupported/approximated item(s)."
     )
     return bp, report
+
+
+SAVE_SOURCE_EXTS = frozenset({".csv", ".xlsx", ".xltx", ".xls"})
+
+
+def _safe_child_path(base: Path, *parts: str) -> Path | None:
+    """Resolve ``base / parts`` and verify it stays strictly within ``base``."""
+    base_res = base.resolve()
+    try:
+        cand = base_res.joinpath(*parts).resolve()
+    except Exception:
+        return None
+    if cand == base_res or base_res in cand.parents:
+        return cand
+    return None
+
+
+def save_import_source(imports_dir: Path, slug: str, filename: str, raw: bytes) -> dict[str, Any]:
+    """Save a CSV/Excel source safely under ``<imports_dir>/<slug>/<safe-file>``."""
+    ext = Path(filename).suffix.lower()
+    if ext not in SAVE_SOURCE_EXTS:
+        raise ValueError(f"Unsupported data source extension: {ext!r}")
+    imp_slug = slugify(slug, default="import")
+    safe_stem = slugify(Path(filename).stem, default="data")
+    imp_dir = _safe_child_path(imports_dir, imp_slug)
+    if imp_dir is None or imp_dir == imports_dir.resolve():
+        raise ValueError("Invalid import slug.")
+    imp_dir.mkdir(parents=True, exist_ok=True)
+
+    candidate_name = f"{safe_stem}{ext}"
+    target = _safe_child_path(imp_dir, candidate_name)
+    suffix = 2
+    while target is not None and target.exists():
+        candidate_name = f"{safe_stem}_{suffix}{ext}"
+        target = _safe_child_path(imp_dir, candidate_name)
+        suffix += 1
+    if target is None or imports_dir.resolve() not in target.resolve().parents:
+        raise ValueError("Invalid import source path.")
+    target.write_bytes(raw)
+
+    kind = "csv" if ext == ".csv" else "excel"
+    row_count = 0
+    if kind == "csv":
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8", errors="replace"))))
+        non_empty = [r for r in rows if any(str(c).strip() for c in r)]
+        row_count = max(0, len(non_empty) - 1)
+    else:
+        try:
+            import openpyxl
+
+            excel_raw = raw
+            if ext == ".xltx":
+                excel_raw = _patch_ooxml_template(
+                    raw,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+                )
+            wb = openpyxl.load_workbook(io.BytesIO(excel_raw), read_only=True, data_only=True)
+            ws = wb.active
+            if ws is not None:
+                non_empty_rows = sum(
+                    1 for row in ws.iter_rows(values_only=True) if any(v is not None and str(v).strip() != "" for v in row)
+                )
+                row_count = max(0, non_empty_rows - 1)
+            wb.close()
+        except (ImportError, OSError, ValueError, KeyError, zipfile.BadZipFile):
+            row_count = 0
+
+    return {
+        "path": f"imports/{imp_slug}/{candidate_name}",
+        "kind": kind,
+        "rows": row_count,
+    }
+
+
+def append_saved_source_pipeline(
+    blueprint: dict[str, Any],
+    source_info: dict[str, Any],
+    filename: str,
+) -> dict[str, str]:
+    """Append a real Extract + Publish dataset pair for a saved tabular source."""
+    pipe = blueprint.setdefault("pipeline", {"engine": "duckdb", "nodes": [], "edges": []})
+    nodes = pipe.setdefault("nodes", [])
+    edges = pipe.setdefault("edges", [])
+    existing_names = {str(n.get("name") or "") for n in nodes if isinstance(n, dict)}
+
+    base_ds = slugify(Path(filename).stem, default="imported_data")
+    ds_name = base_ds
+    idx = 2
+    while ds_name in existing_names:
+        ds_name = f"{base_ds}_{idx}"
+        idx += 1
+
+    ext_name = f"{ds_name}_source"
+    while ext_name in existing_names:
+        ext_name = f"{ext_name}_{idx}"
+        idx += 1
+
+    max_y = max((float(n.get("y") or 0) for n in nodes if isinstance(n, dict)), default=0.0)
+    y_pos = int(max_y + 140) if nodes else 40
+    is_excel = source_info.get("kind") == "excel"
+    ext_id = _uid("p")
+    pub_id = _uid("p")
+    nodes.append(
+        {
+            "id": ext_id,
+            "kind": "extract",
+            "op": "excel" if is_excel else "csv",
+            "name": ext_name,
+            "x": 40,
+            "y": y_pos,
+            "note": f"Saved import source ({source_info.get('rows', 0)} row(s))",
+            "config": (
+                {"path": source_info["path"], "sheet": 0}
+                if is_excel
+                else {"path": source_info["path"], "delimiter": ",", "header": True}
+            ),
+        }
+    )
+    nodes.append(
+        {
+            "id": pub_id,
+            "kind": "publish",
+            "op": "dataset",
+            "name": ds_name,
+            "x": 340,
+            "y": y_pos,
+            "note": f"Published from {source_info['path']}",
+            "config": {},
+        }
+    )
+    edges.append({"id": _uid("e"), "from": ext_id, "to": pub_id})
+    return {"extractName": ext_name, "datasetName": ds_name}
+
+
+def count_blueprint_elements(bp: dict[str, Any]) -> dict[str, int]:
+    """Count pages, frames, and node types in a blueprint."""
+    counts = {
+        "pages": len(bp.get("pages") or []),
+        "frames": 0,
+        "text": 0,
+        "tables": 0,
+        "charts": 0,
+        "images": 0,
+        "shapes": 0,
+        "groups": 0,
+    }
+
+    def _walk(nodes: list[dict[str, Any]]) -> None:
+        for node in nodes or []:
+            if not isinstance(node, dict):
+                continue
+            ntype = str(node.get("type") or "")
+            if ntype == "frame":
+                counts["frames"] += 1
+            elif ntype == "text":
+                counts["text"] += 1
+            elif ntype == "table":
+                counts["tables"] += 1
+            elif ntype == "chart":
+                counts["charts"] += 1
+            elif ntype == "image":
+                counts["images"] += 1
+            elif ntype == "group":
+                counts["groups"] += 1
+            else:
+                counts["shapes"] += 1
+            if isinstance(node.get("children"), list):
+                _walk(node["children"])
+
+    for page in bp.get("pages") or []:
+        if isinstance(page, dict):
+            _walk(page.get("nodes") or [])
+    return counts
+
+
+def resolve_import_output_paths(
+    out: str | Path | None,
+    *,
+    slug: str,
+    source_path: Path | None = None,
+    overwrite: bool = False,
+) -> tuple[Path, Path]:
+    """Resolve safe ``(blueprint_path, report_path)`` for a staged import."""
+    safe_slug = slugify(slug, default="import")
+    if out is None:
+        out_dir = (Path("work") / "import" / safe_slug).resolve()
+        bp_path = out_dir / f"{safe_slug}.blueprint.json"
+        report_path = out_dir / "import-report.txt"
+    else:
+        raw_out = Path(out).expanduser()
+        if raw_out.suffix.lower() == ".json":
+            if raw_out.exists() and raw_out.is_dir():
+                raise ValueError(f"Output path {raw_out} is a directory; expected a *.blueprint.json file path.")
+            bp_path = raw_out.resolve()
+            report_path = bp_path.parent / "import-report.txt"
+        else:
+            if raw_out.exists() and raw_out.is_file():
+                raise ValueError(f"Output directory {raw_out} is an existing file.")
+            out_dir = raw_out.resolve()
+            bp_path = out_dir / f"{safe_slug}.blueprint.json"
+            report_path = out_dir / "import-report.txt"
+
+    if source_path is not None:
+        src_resolved = source_path.resolve()
+        if bp_path == src_resolved or report_path == src_resolved:
+            raise ValueError(f"Refusing to overwrite the source file: {src_resolved}")
+
+    if bp_path.exists() and not overwrite:
+        raise FileExistsError(f"Output blueprint already exists: {bp_path}. Pass --overwrite to replace it.")
+    return bp_path, report_path
+
+
+def resolve_figma_token(
+    *,
+    token_env: str = "FIGMA_TOKEN",
+    token_stdin: bool = False,
+    explicit_token: str | None = None,
+    stdin_stream: TextIO | None = None,
+) -> str:
+    """Resolve a Figma personal access token from stdin, explicit caller value, or env var."""
+    if token_stdin and explicit_token is not None and str(explicit_token).strip():
+        raise ValueError("Specify either --token-stdin or an explicit token, not both.")
+    if token_stdin:
+        stream = stdin_stream if stdin_stream is not None else sys.stdin
+        token = stream.read().strip()
+        if not token:
+            raise ValueError("No Figma personal access token received on stdin.")
+        return token
+    if explicit_token is not None and str(explicit_token).strip():
+        return str(explicit_token).strip()
+    env_name = str(token_env or "FIGMA_TOKEN").strip() or "FIGMA_TOKEN"
+    token = os.environ.get(env_name, "").strip()
+    if not token:
+        raise ValueError(
+            f"Figma personal access token not found in environment variable {env_name!r}; "
+            f"set {env_name} or pass --token-stdin."
+        )
+    return token
+
+
+def stage_imported_blueprint(
+    bp: dict[str, Any],
+    report: list[str],
+    *,
+    out: str | Path | None = None,
+    source_path: Path | None = None,
+    overwrite: bool = False,
+) -> tuple[Path, Path]:
+    """Write a staged ``*.blueprint.json`` and ``import-report.txt`` safely."""
+    bp_path, report_path = resolve_import_output_paths(
+        out,
+        slug=str((bp.get("meta") or {}).get("slug") or "import"),
+        source_path=source_path,
+        overwrite=overwrite,
+    )
+    bp_path.parent.mkdir(parents=True, exist_ok=True)
+    save_json(bp_path, bp)
+    report_path.write_text("\n".join(str(line) for line in report) + "\n", encoding="utf-8")
+    return bp_path, report_path
+
+
+def import_local_file(
+    file: str | Path,
+    *,
+    out: str | Path | None = None,
+    workspace_dir: str | Path | None = None,
+    extract_corporate_theme: bool = True,
+    theme: str | Path | None = None,
+    include_reference: bool = False,
+    save_source: bool = False,
+    figma_json: bool = False,
+    figma_only: bool = False,
+    overwrite: bool = False,
+    write_output: bool = True,
+) -> dict[str, Any]:
+    """Import a local document or Figma file with optional staging and references."""
+    from .figma import import_figma_file
+    from .reference import add_source_references, reference_report_lines
+
+    source_path = Path(file).expanduser().resolve()
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Source file not found: {source_path}")
+    data = source_path.read_bytes()
+    ext = source_path.suffix.lower()
+
+    if write_output and out is not None and Path(out).expanduser().suffix.lower() == ".json":
+        resolve_import_output_paths(
+            out,
+            slug=slugify(source_path.stem, default="import"),
+            source_path=source_path,
+            overwrite=overwrite,
+        )
+
+    ws_path = Path(workspace_dir or "workspace").expanduser().resolve()
+    imports_dir = ws_path / "imports"
+    is_figma_ext = ext in {".fig", ".svg"} or (ext == ".json" and (figma_json or figma_only))
+    if figma_only and not is_figma_ext:
+        raise ValueError(f"Unsupported Figma file extension {ext!r}. Expected .fig, .svg, or .json.")
+    if ext == ".json" and not is_figma_ext:
+        raise ValueError("JSON import requires --figma-json, or use `figma import` for a Figma export.")
+
+    saved_source: dict[str, Any] | None = None
+    if is_figma_ext:
+        if save_source:
+            raise ValueError("--save-source is only supported for tabular files (.csv, .xlsx, .xltx).")
+        if write_output:
+            bp, report = import_figma_file(
+                source_path.name,
+                data,
+                include_reference=False,
+            )
+            bp_path, report_path = resolve_import_output_paths(
+                out,
+                slug=str((bp.get("meta") or {}).get("slug") or "import"),
+                source_path=source_path,
+                overwrite=overwrite,
+            )
+            if include_reference:
+                bp, report = import_figma_file(
+                    source_path.name,
+                    data,
+                    include_reference=True,
+                    imports_dir=imports_dir,
+                    workspace_dir=ws_path,
+                )
+        else:
+            bp_path = report_path = None
+            bp, report = import_figma_file(
+                source_path.name,
+                data,
+                include_reference=include_reference,
+                imports_dir=imports_dir if include_reference else None,
+                workspace_dir=ws_path if include_reference else None,
+            )
+        route_format = "figma-json" if ext == ".json" else ext.lstrip(".")
+    else:
+        if save_source and ext not in SAVE_SOURCE_EXTS:
+            raise ValueError(f"--save-source is only supported for tabular files (.csv, .xlsx, .xltx), not {ext!r}.")
+        bp, report = import_document(
+            source_path.name,
+            data,
+            extract_corporate_theme=(extract_corporate_theme and theme is None),
+        )
+        if write_output:
+            bp_path, report_path = resolve_import_output_paths(
+                out,
+                slug=str((bp.get("meta") or {}).get("slug") or "import"),
+                source_path=source_path,
+                overwrite=overwrite,
+            )
+        else:
+            bp_path = report_path = None
+        if include_reference:
+            fidelity = add_source_references(
+                bp,
+                source_path.name,
+                data,
+                imports_dir=imports_dir,
+                workspace_dir=ws_path,
+            )
+            report.extend(reference_report_lines(fidelity))
+        if save_source:
+            saved_source = save_import_source(imports_dir, bp["meta"]["slug"], source_path.name, data)
+            ds_info = append_saved_source_pipeline(bp, saved_source, source_path.name)
+            report.append(
+                f"Saved Data Flow source: {saved_source['path']} "
+                f"({saved_source['kind']}, {saved_source['rows']} row(s), dataset {ds_info['datasetName']!r})."
+            )
+        route_format = ext.lstrip(".")
+
+    if theme is not None:
+        theme_path = Path(theme).expanduser().resolve()
+        bp["theme"] = load_theme(theme_path)
+        report.append(f"Applied theme override from {theme_path}.")
+    elif is_figma_ext and not extract_corporate_theme:
+        bp["theme"] = default_theme()
+        report.append("Theme extraction disabled; using Blueprint Default theme.")
+
+    if write_output:
+        assert bp_path is not None and report_path is not None
+        bp_path.parent.mkdir(parents=True, exist_ok=True)
+        save_json(bp_path, bp)
+        report_path.write_text("\n".join(str(line) for line in report) + "\n", encoding="utf-8")
+
+    return {
+        "blueprint": bp,
+        "report": report,
+        "source": str(source_path),
+        "format": route_format,
+        "counts": count_blueprint_elements(bp),
+        "fidelity": bp.get("importFidelity"),
+        "savedSource": saved_source,
+        "blueprintPath": str(bp_path) if bp_path is not None else None,
+        "reportPath": str(report_path) if report_path is not None else None,
+    }
+
+
+def import_figma_remote(
+    url_or_key: str,
+    token: str,
+    *,
+    out: str | Path | None = None,
+    workspace_dir: str | Path | None = None,
+    theme: str | Path | None = None,
+    extract_corporate_theme: bool = True,
+    include_reference: bool = False,
+    overwrite: bool = False,
+    write_output: bool = True,
+) -> dict[str, Any]:
+    """Import a Figma file by URL/key with optional staging and source references."""
+    from .figma import figma_api_import, parse_figma_file_key
+
+    file_key = parse_figma_file_key(url_or_key)
+    if write_output and out is not None and Path(out).expanduser().suffix.lower() == ".json":
+        resolve_import_output_paths(out, slug=file_key, overwrite=overwrite)
+
+    ws_path = Path(workspace_dir or "workspace").expanduser().resolve()
+    imports_dir = ws_path / "imports"
+    bp, report = figma_api_import(
+        url_or_key,
+        token,
+        include_reference=include_reference,
+        imports_dir=imports_dir if include_reference else None,
+        workspace_dir=ws_path if include_reference else None,
+    )
+
+    if theme is not None:
+        theme_path = Path(theme).expanduser().resolve()
+        bp["theme"] = load_theme(theme_path)
+        report.append(f"Applied theme override from {theme_path}.")
+    elif not extract_corporate_theme:
+        bp["theme"] = default_theme()
+        report.append("Theme extraction disabled; using Blueprint Default theme.")
+
+    bp_path = report_path = None
+    if write_output:
+        bp_path, report_path = stage_imported_blueprint(
+            bp,
+            report,
+            out=out,
+            overwrite=overwrite,
+        )
+
+    return {
+        "blueprint": bp,
+        "report": report,
+        "source": file_key,
+        "format": "figma-url",
+        "counts": count_blueprint_elements(bp),
+        "fidelity": bp.get("importFidelity"),
+        "savedSource": None,
+        "blueprintPath": str(bp_path) if bp_path is not None else None,
+        "reportPath": str(report_path) if report_path is not None else None,
+    }
