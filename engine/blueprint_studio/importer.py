@@ -1400,7 +1400,7 @@ def _pdf_chart_regions(
 
     regions: list[dict[str, Any]] = []
     for component in components.values():
-        if len(component) < 3:
+        if len(component) < 2:
             continue
         left = min(rec["left"] for rec in component)
         bottom = min(rec["bottom"] for rec in component)
@@ -1411,7 +1411,7 @@ def _pdf_chart_regions(
         if width < 80 or height < 60 or area < 2000 or area > page_area * 0.75:
             continue
         has_shape = any(rec["w"] >= 30 and rec["h"] >= 30 for rec in component)
-        if not has_shape and len(component) < 10:
+        if not has_shape and len(component) < 3:
             continue
         if table_bounds:
             skip = False

@@ -8,6 +8,8 @@ import re
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from blueprint_studio.bind import apply_bindings
 from blueprint_studio.bundle import build_bundle_zip
 from blueprint_studio.model import ALL_FORMATS, load_blueprint
@@ -17,6 +19,58 @@ from blueprint_studio.render.markdown import render_markdown
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_BP = REPO_ROOT / "examples" / "workforce.blueprint.json"
+
+
+def test_pdf_embeds_century_new_gothic(tmp_path: Path):
+    from blueprint_studio.fonts import custom_font_available
+    from blueprint_studio.model import normalize_blueprint
+    from blueprint_studio.render.pdf import render_pdf
+
+    if not custom_font_available("CenturyNewGothic-Book"):
+        pytest.skip("Century New Gothic / URW Gothic font is not available")
+
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "Font Test", "slug": "font_test"},
+            "pages": [
+                {
+                    "id": "p1",
+                    "name": "Page 1",
+                    "nodes": [
+                        {
+                            "id": "f1",
+                            "type": "frame",
+                            "name": "Page 1",
+                            "x": 0,
+                            "y": 0,
+                            "w": 816,
+                            "h": 1056,
+                            "role": "page",
+                            "children": [
+                                {
+                                    "id": "t1",
+                                    "type": "text",
+                                    "name": "Title",
+                                    "x": 60,
+                                    "y": 60,
+                                    "w": 600,
+                                    "h": 80,
+                                    "text": "Century New Gothic test",
+                                    "fontFamily": "Century New Gothic",
+                                    "fontSize": 32,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    out = render_pdf(bp, tmp_path / "font.pdf")
+    data = out.read_bytes()
+    assert b"/FontFile2" in data
+    assert b"/Subtype /TrueType" in data
+    assert b"CenturyNewGothic-Book" in data
 
 
 def test_render_all_formats_and_reopen(tmp_path: Path):

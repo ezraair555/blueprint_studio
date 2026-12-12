@@ -206,6 +206,45 @@ def test_pdf_form_xobject_text_uses_pypdfium2_extraction() -> None:
     assert any("pypdfium2" in line for line in report)
 
 
+def test_pdf_form_xobject_paths_become_chart_image() -> None:
+    pytest.importorskip("pypdfium2")
+
+    def _form_path_pdf_bytes() -> bytes:
+        objects = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: (
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                b"/Resources << /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R >>"
+            ),
+            4: b"<< /Length 16 >>\nstream\nq /Fm0 Do Q\nendstream",
+            5: (
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+                b"/Resources << >> /Length 80 >>\nstream\n"
+                b"0.5 0.5 0.5 RG 2 w 100 500 300 200 re S 100 500 m 400 700 l S\nendstream"
+            ),
+        }
+        out = bytearray(b"%PDF-1.4\n")
+        offsets: dict[int, int] = {}
+        for number in sorted(objects):
+            offsets[number] = len(out)
+            out += f"{number} 0 obj\n".encode() + objects[number] + b"\nendobj\n"
+        xref = len(out)
+        out += f"xref\n0 {max(objects) + 1}\n".encode() + b"0000000000 65535 f \n"
+        for number in sorted(objects):
+            out += f"{offsets[number]:010d} 00000 n \n".encode()
+        out += (
+            f"trailer\n<< /Size {max(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n"
+        ).encode()
+        return bytes(out)
+
+    bp, _ = import_document("form-path.pdf", _form_path_pdf_bytes())
+    images = [n for pg in bp["pages"] for frame in pg["nodes"] for n in frame.get("children", []) if n["type"] == "image"]
+    assert len(images) == 1
+    assert images[0]["name"].startswith("Chart")
+
+
 def test_pdf_tables_and_vector_charts_become_objects() -> None:
     pytest.importorskip("pypdfium2")
     matplotlib = pytest.importorskip("matplotlib")

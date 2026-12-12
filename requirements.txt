@@ -11,5 +11,6 @@ cairosvg>=2.7.0
 PyYAML>=6.0.0
 requests>=2.31.0
 beautifulsoup4>=4.12.0
+fonttools>=4.40.0
 
 zstandard>=0.22.0

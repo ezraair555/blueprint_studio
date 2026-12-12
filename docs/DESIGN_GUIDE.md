@@ -85,6 +85,8 @@ with font family, size, bold, italic, underline, and left/center/right alignment
 same controls remain available in the right **Design → Typography** section.
 The font library includes **Century New Gothic**; on Linux it uses the
 metric-compatible **URW Gothic** fallback when the exact font is not installed.
+PDF exports embed the resolved TrueType/OpenType font when available; other
+formats keep the family name and rely on the viewer's font substitution.
 
 ![Contextual text formatting toolbar](screenshots/text-formatting.png)
 
