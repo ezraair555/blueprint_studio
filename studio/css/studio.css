@@ -1,4 +1,29 @@
 /* Blueprint Studio — Figma-style UI */
+/* Century New Gothic with a local URW Gothic fallback for Linux. */
+@font-face {
+  font-family: 'Century New Gothic';
+  src: local('Century New Gothic'), local('URWGothic-Book');
+  font-style: normal;
+  font-weight: 400;
+}
+@font-face {
+  font-family: 'Century New Gothic';
+  src: local('Century New Gothic Bold'), local('URWGothic-Demi');
+  font-style: normal;
+  font-weight: 700;
+}
+@font-face {
+  font-family: 'Century New Gothic';
+  src: local('Century New Gothic Italic'), local('URWGothic-BookOblique');
+  font-style: italic;
+  font-weight: 400;
+}
+@font-face {
+  font-family: 'Century New Gothic';
+  src: local('Century New Gothic Bold Italic'), local('URWGothic-DemiOblique');
+  font-style: italic;
+  font-weight: 700;
+}
 :root {
   --canvas: #1e1e1e;
   --panel: #2c2c2c;

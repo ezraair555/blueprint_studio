@@ -440,8 +440,12 @@ def test_studio_font_library_includes_century_new_gothic():
     textbar_js = (STUDIO_DIR / "js" / "textbar.js").read_text(encoding="utf-8")
     panels_js = (STUDIO_DIR / "js" / "panels.js").read_text(encoding="utf-8")
     core_js = (STUDIO_DIR / "js" / "core.js").read_text(encoding="utf-8")
+    studio_css = (STUDIO_DIR / "css" / "studio.css").read_text(encoding="utf-8")
     assert "Century New Gothic" in textbar_js
     assert "Century New Gothic" in panels_js
+    assert "@font-face" in studio_css
+    assert "local('URWGothic-Book')" in studio_css
+    assert "local('URWGothic-Demi')" in studio_css
     assert "URW Gothic" in core_js
     assert "Century Gothic" in core_js
 
