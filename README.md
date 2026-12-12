@@ -189,3 +189,4 @@ PYTHONPATH=engine python -m pytest engine/tests -q
 | Group / Ungroup / Component | `Ctrl+G` / `Ctrl+Shift+G` / `Ctrl+Alt+K` |
 | Bring Front / Send Back | `]` / `[` |
 | Nudge 1px / 10px | Arrow keys / `Shift` + Arrows |
+| Hard refresh Studio (bypass cache) | `Ctrl+Shift+B` |

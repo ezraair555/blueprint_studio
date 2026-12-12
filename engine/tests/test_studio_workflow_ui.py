@@ -436,6 +436,16 @@ def test_importer_appends_summary_and_fidelity_warnings(tmp_path: Path):
     assert "unsupported/approximated" in pdf_report[-1]
 
 
+def test_studio_hard_refresh_shortcut_and_cache_busting():
+    app_js = (STUDIO_DIR / "js" / "app.js").read_text(encoding="utf-8")
+    assert "A.hardReload" in app_js
+    assert "Ctrl+Shift+B" in app_js
+    assert "_bp_reload" in app_js
+    assert "caches.delete" in app_js
+    assert "e.ctrlKey || e.metaKey" in app_js
+    assert "e.shiftKey" in app_js
+
+
 def test_studio_ui_contains_workflow_import_flow_and_theme_token_hooks():
     bp_js = (STUDIO_DIR / "js" / "blueprint.js").read_text(encoding="utf-8")
     app_js = (STUDIO_DIR / "js" / "app.js").read_text(encoding="utf-8")

@@ -106,7 +106,8 @@
       ['Zoom in / out / 100%', 'Ctrl + / - / 0'], ['Zoom to fit / selection', 'Shift+1 / Shift+2'],
       ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z'], ['Copy / Paste / Duplicate', 'Ctrl+C / V / D'],
       ['Group / Ungroup', 'Ctrl+G / Ctrl+Shift+G'], ['Create Component', 'Ctrl+Alt+K'],
-      ['Bring to front / Send to back', '] / ['], ['Nudge 1px / 10px', 'Arrows / Shift+Arrows']
+      ['Bring to front / Send to back', '] / ['], ['Nudge 1px / 10px', 'Arrows / Shift+Arrows'],
+      ['Hard refresh Studio', 'Ctrl+Shift+B']
     ];
     BP.modal({
       title: 'Keyboard Shortcuts',
@@ -344,6 +345,23 @@
     });
   }
 
+  /** Reload the Studio from disk, clearing browser caches and preserving the auth query. */
+  A.hardReload = function () {
+    const reload = () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set('_bp_reload', String(Date.now()));
+      window.location.replace(url.toString());
+    };
+    if (window.caches && caches.keys) {
+      caches.keys()
+        .then(keys => Promise.all(keys.map(key => caches.delete(key))))
+        .catch(() => {})
+        .then(reload);
+    } else {
+      reload();
+    }
+  };
+
   function initTopbar() {
     const nameInp = document.getElementById('project-name');
     const syncName = () => { nameInp.value = BP.state.doc.meta.name || 'Untitled Blueprint'; };
@@ -423,6 +441,11 @@
     };
 
     window.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key).toLowerCase() === 'b') {
+        e.preventDefault();
+        A.hardReload();
+        return;
+      }
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       if (e.key === '?') openShortcutsModal();

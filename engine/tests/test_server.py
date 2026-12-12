@@ -61,6 +61,12 @@ def test_server_endpoints_smoke(tmp_path: Path):
         assert health["capabilities"]["pdf"] is True
         assert health["capabilities"]["duckdb"] is True
 
+        # Static Studio assets must never be served from a stale browser cache.
+        st, raw, headers = _req(base_url, "/js/app.js", token=token)
+        assert st == 200
+        assert headers.get("Cache-Control") == "no-store"
+        assert b"A.hardReload" in raw
+
         bp = load_blueprint(EXAMPLE_BP)
 
         # 2. /api/generate

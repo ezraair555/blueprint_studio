@@ -78,6 +78,7 @@ Use the toolbar or keyboard shortcuts:
 | Create component | `Ctrl+Alt+K` |
 | Bring front / send back | `]` / `[` |
 | Nudge 1 px / 10 px | Arrow keys / `Shift` + arrows |
+| Hard refresh Studio (bypass cache) | `Ctrl+Shift+B` |
 
 When a text-capable layer is selected, a contextual **Text** toolbar appears beside it
 with font family, size, bold, italic, underline, and left/center/right alignment. The

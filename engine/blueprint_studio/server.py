@@ -339,7 +339,11 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
             ctype = "application/json; charset=utf-8"
         elif ctype and ctype.startswith("text/"):
             ctype = f"{ctype}; charset=utf-8"
-        self._send_bytes(target.read_bytes(), ctype or "application/octet-stream")
+        self._send_bytes(
+            target.read_bytes(),
+            ctype or "application/octet-stream",
+            extra_headers={"Cache-Control": "no-store"},
+        )
 
     # ------------------------------------------------------------------
     # HTTP Methods
