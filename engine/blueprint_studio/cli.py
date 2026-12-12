@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 
 from . import __version__
+from .agent import _validate_loaded
 from .bind import apply_bindings
 from .bundle import build_bundle_dir, build_bundle_zip
+from .importer import import_figma_remote, import_local_file, resolve_figma_token
 from .model import ALL_FORMATS, load_blueprint, load_theme, save_json
 from .pipeline.codegen import generate_pipeline_code
 from .pipeline.runner import run_pipeline
@@ -149,6 +152,221 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     return agent_main(args.agent_args)
 
 
+def _format_import_result(
+    action: str,
+    res: dict[str, object],
+    *,
+    workspace_dir: str | None,
+    as_json: bool,
+    pretty: bool,
+) -> int:
+    bp = res["blueprint"]
+    bp_path = res.get("blueprintPath")
+    ws_path = Path(workspace_dir or "workspace").expanduser().resolve()
+    validation = _validate_loaded(bp, Path(str(bp_path)) if bp_path else None, base_dir=ws_path)
+    payload = {
+        "ok": bool(validation["ok"]),
+        "action": action,
+        "source": res["source"],
+        "format": res["format"],
+        "blueprintPath": bp_path,
+        "reportPath": res.get("reportPath"),
+        "counts": res["counts"],
+        "report": res["report"],
+        "fidelity": res.get("fidelity"),
+        "savedSource": res.get("savedSource"),
+        "validation": validation,
+    }
+    if not validation["ok"]:
+        payload["error"] = {
+            "type": "ValidationError",
+            "message": "Imported blueprint failed validation.",
+            "details": validation,
+        }
+    if as_json or pretty:
+        print(json.dumps(payload, indent=2 if pretty else None, ensure_ascii=False))
+        return 0 if payload["ok"] else 1
+
+    print(f"Imported {res['source']} ({res['format']}) -> {bp_path}")
+    print(f"Import report -> {res.get('reportPath')}")
+    for line in res["report"]:
+        print(f"  - {line}")
+    if res.get("savedSource"):
+        src_info = res["savedSource"]
+        print(f"  - Data Flow source: {src_info['path']} ({src_info['kind']}, {src_info['rows']} row(s))")
+    if validation["ok"]:
+        print(f"Validation: ok ({len(validation['warnings'])} warning(s))")
+    else:
+        print(f"Validation: failed ({len(validation['errors'])} error(s))", file=sys.stderr)
+        for err in validation["errors"]:
+            print(f"  ! {err['code']}: {err['message']}", file=sys.stderr)
+    return 0 if validation["ok"] else 1
+
+
+def _cmd_import(args: argparse.Namespace) -> int:
+    as_json = bool(args.json or args.pretty)
+    try:
+        res = import_local_file(
+            args.file,
+            out=args.out,
+            workspace_dir=args.workspace,
+            extract_corporate_theme=bool(args.extract_theme),
+            theme=args.theme,
+            include_reference=bool(args.reference),
+            save_source=bool(args.save_source),
+            figma_json=bool(args.figma_json),
+            overwrite=bool(args.overwrite),
+            write_output=True,
+        )
+        return _format_import_result(
+            "import",
+            res,
+            workspace_dir=args.workspace,
+            as_json=as_json,
+            pretty=bool(args.pretty),
+        )
+    except Exception as exc:
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "action": "import",
+                        "error": {"type": exc.__class__.__name__, "message": str(exc)},
+                    },
+                    indent=2 if args.pretty else None,
+                    ensure_ascii=False,
+                )
+            )
+            return 1
+        raise
+
+
+def _cmd_figma_import(args: argparse.Namespace) -> int:
+    as_json = bool(args.json or args.pretty)
+    try:
+        res = import_local_file(
+            args.file,
+            out=args.out,
+            workspace_dir=args.workspace,
+            extract_corporate_theme=bool(args.extract_theme),
+            theme=args.theme,
+            include_reference=bool(args.reference),
+            figma_only=True,
+            overwrite=bool(args.overwrite),
+            write_output=True,
+        )
+        return _format_import_result(
+            "figma import",
+            res,
+            workspace_dir=args.workspace,
+            as_json=as_json,
+            pretty=bool(args.pretty),
+        )
+    except Exception as exc:
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "action": "figma import",
+                        "error": {"type": exc.__class__.__name__, "message": str(exc)},
+                    },
+                    indent=2 if args.pretty else None,
+                    ensure_ascii=False,
+                )
+            )
+            return 1
+        raise
+
+
+def _cmd_figma_url(args: argparse.Namespace) -> int:
+    as_json = bool(args.json or args.pretty)
+    try:
+        token = resolve_figma_token(
+            token_env=args.token_env,
+            token_stdin=bool(args.token_stdin),
+        )
+        res = import_figma_remote(
+            args.url,
+            token,
+            out=args.out,
+            workspace_dir=args.workspace,
+            theme=args.theme,
+            extract_corporate_theme=bool(args.extract_theme),
+            include_reference=bool(args.reference),
+            overwrite=bool(args.overwrite),
+            write_output=True,
+        )
+        return _format_import_result(
+            "figma url",
+            res,
+            workspace_dir=args.workspace,
+            as_json=as_json,
+            pretty=bool(args.pretty),
+        )
+    except Exception as exc:
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "action": "figma url",
+                        "error": {"type": exc.__class__.__name__, "message": str(exc)},
+                    },
+                    indent=2 if args.pretty else None,
+                    ensure_ascii=False,
+                )
+            )
+            return 1
+        raise
+
+
+def _add_import_output_flags(parser: argparse.ArgumentParser, *, ref_help: str) -> None:
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="Output directory or *.blueprint.json file (default: work/import/<slug>/<slug>.blueprint.json)",
+    )
+    parser.add_argument(
+        "--workspace",
+        default="workspace",
+        help="Workspace directory for _references/ and saved Data Flow sources (default: workspace)",
+    )
+    parser.add_argument(
+        "--extract-theme",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Extract starter corporate theme from the source (default: enabled)",
+    )
+    parser.add_argument(
+        "--theme",
+        default=None,
+        help="Optional theme.json override to apply instead of extracting a theme",
+    )
+    parser.add_argument(
+        "--reference",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=ref_help,
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Allow overwriting an existing output *.blueprint.json",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit one machine-readable JSON object on stdout",
+    )
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        help="Pretty-print JSON output (implies --json)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m blueprint_studio",
@@ -209,6 +427,105 @@ def build_parser() -> argparse.ArgumentParser:
     p_pipe.add_argument("--code-only", action="store_true", help="Only print/write generated pipeline.py")
     p_pipe.add_argument("--out", default=None, help="Write generated pipeline.py to file")
     p_pipe.set_defaults(func=_cmd_pipeline)
+
+    # import
+    p_imp = sub.add_parser(
+        "import",
+        help="Import a local document or Figma file into a staged blueprint",
+        description=(
+            "Import a local document (.pptx, .potx, .docx, .dotx, .xlsx, .xltx, .csv, "
+            ".html, .htm, .pdf) or Figma file (.fig, .svg) into a staged "
+            "*.blueprint.json and import-report.txt. For a Figma-exported .json file, "
+            "pass --figma-json or use `figma import`."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  python -m blueprint_studio import deck.pptx --reference\n"
+            "  python -m blueprint_studio import budget.xlsx --save-source --out work/import/budget --json\n"
+            "  python -m blueprint_studio import design.fig --reference --workspace workspace\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_imp.add_argument("file", help="Path to local document or Figma file")
+    _add_import_output_flags(
+        p_imp,
+        ref_help=(
+            "Attach non-exported source-reference images and fidelity diff under --workspace "
+            "(default: disabled; pass --reference to enable)"
+        ),
+    )
+    p_imp.add_argument(
+        "--save-source",
+        action="store_true",
+        help="Save raw CSV/XLSX source under <workspace>/imports/<slug>/ and wire Extract + Publish",
+    )
+    p_imp.add_argument(
+        "--figma-json",
+        action="store_true",
+        help="Treat a .json file explicitly as a Figma REST/decoded export",
+    )
+    p_imp.set_defaults(func=_cmd_import)
+
+    # figma
+    p_figma = sub.add_parser(
+        "figma",
+        help="Import Figma designs from local files (.fig/.svg/.json) or Figma URLs",
+        description=(
+            "Import local Figma files offline or fetch a Figma file by URL/key using a "
+            "personal access token from FIGMA_TOKEN or stdin."
+        ),
+    )
+    fsub = p_figma.add_subparsers(dest="figma_cmd", required=True)
+
+    p_fi = fsub.add_parser(
+        "import",
+        help="Import a local .fig, .svg, or Figma-exported .json file (offline)",
+        epilog=(
+            "Examples:\n"
+            "  python -m blueprint_studio figma import design.fig --reference\n"
+            "  python -m blueprint_studio figma import artboard.svg --out work/import/artboard --json\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_fi.add_argument("file", help="Path to local .fig, .svg, or Figma-exported .json")
+    _add_import_output_flags(
+        p_fi,
+        ref_help=(
+            "Attach single-frame .fig/.svg source reference and fidelity diff under --workspace "
+            "(default: disabled; pass --reference to enable)"
+        ),
+    )
+    p_fi.set_defaults(func=_cmd_figma_import)
+
+    p_fu = fsub.add_parser(
+        "url",
+        help="Import a Figma file by URL/key (token from FIGMA_TOKEN env var or --token-stdin)",
+        epilog=(
+            "Examples:\n"
+            "  FIGMA_TOKEN=figd_... python -m blueprint_studio figma url https://www.figma.com/design/<key>/Name --reference\n"
+            "  printf '%s' \"$FIGMA_TOKEN\" | python -m blueprint_studio figma url <key> --token-stdin --json\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_fu.add_argument("url", help="Figma file URL or file key")
+    p_fu.add_argument(
+        "--token-env",
+        default="FIGMA_TOKEN",
+        help="Environment variable containing the Figma personal access token (default: FIGMA_TOKEN)",
+    )
+    p_fu.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="Read the Figma personal access token from stdin instead of an environment variable",
+    )
+    _add_import_output_flags(
+        p_fu,
+        ref_help=(
+            "Attach per-frame Figma API source renders and fidelity diff under --workspace "
+            "(default: disabled; pass --reference to enable)"
+        ),
+    )
+    p_fu.set_defaults(func=_cmd_figma_url)
 
     # agent
     p_agent = sub.add_parser(

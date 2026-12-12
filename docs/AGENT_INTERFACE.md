@@ -54,8 +54,9 @@ PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent build \
 | `ai_prompts` | `agent ai-prompts <blueprint>` | Collect all `aiText.enabled` prompts in deterministic document order |
 | `ai_apply` | `agent ai-apply <blueprint> --answers FILE [--out FILE]` | Apply AI answers to existing `aiText.enabled` nodes without mutating layout geometry or prompts |
 | `workflow_verify` | `agent workflow-verify <dir>` | Verify `workflow_manifest.json` and/or `output/run_manifest.json` SHA-256 digests |
-| `figma_import` | `agent figma-import <file>` | Import a local `.fig`, `.svg`, or Figma-exported `.json` |
-| `figma_url` | `agent figma-url <url> --token …` | Import a Figma file by URL/key; token is never stored |
+| `import` | `agent import <file> [--out DIR] [--reference]` | Import a local document (`.pptx/.docx/.xlsx/.csv/.html/.pdf`) or Figma (`.fig/.svg`; add `--figma-json` for a Figma-exported `.json`) |
+| `figma_import` | `agent figma-import <file> [--out DIR] [--reference]` | Import a local `.fig`, `.svg`, or Figma-exported `.json` |
+| `figma_url` | `agent figma-url <url> [--token-stdin \| --token-env FIGMA_TOKEN]` | Import a Figma file by URL/key (reads `FIGMA_TOKEN` or stdin; token is never stored) |
 | `metrics_validate` | `agent metrics-validate <blueprint>` | Validate metric definitions and dataset columns |
 | `metrics_compute` | `agent metrics-compute <blueprint>` | Compute certified metrics with lineage |
 | `qa` | `agent qa <blueprint>` | Run structural, data, narrative, accessibility, and output QA |

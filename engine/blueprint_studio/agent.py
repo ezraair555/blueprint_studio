@@ -34,8 +34,8 @@ from . import SCHEMA_ID, __version__
 from .bind import apply_bindings
 from .blocks import insert_block, list_blocks, save_block
 from .bundle import build_bundle_dir, build_bundle_zip
-from .figma import figma_api_import, import_figma_file
 from .governance import GovernanceError, build_checklist, build_tasks, load_constitution
+from .importer import import_figma_remote, import_local_file, resolve_figma_token
 from .model import (
     ALL_FORMATS,
     PRESETS,
@@ -46,13 +46,13 @@ from .model import (
     normalize_blueprint,
     save_json,
 )
-from .library import capture_scenario, compare_scenarios, list_scenarios, list_templates, load_template, save_template
-from .metrics import compute_metrics, normalize_metrics, validate_metrics
+from .library import capture_scenario, compare_scenarios, list_templates, load_template, save_template
+from .metrics import compute_metrics, validate_metrics
 from .pipeline.runner import dryrun_pipeline, preview_datasets
 from .pipeline.runner import run_pipeline as execute_pipeline
 from .qa import run_document_qa
 from .render import render_format
-from .review import list_versions, restore_version, set_review_status, snapshot_blueprint
+from .review import list_versions, set_review_status, snapshot_blueprint
 from .theme.extract import extract_theme_from_paths
 from .theme.markdown import render_theme_markdown
 from .workflow import (
@@ -91,6 +91,7 @@ ACTION_NAMES = (
     "ai_prompts",
     "ai_apply",
     "workflow_verify",
+    "import",
     "figma_import",
     "figma_url",
     "metrics_validate",
@@ -431,6 +432,7 @@ def describe() -> dict[str, Any]:
             "ai_prompts": "Collect all aiText.enabled writing prompts from a blueprint in document order.",
             "ai_apply": "Apply AI answers to existing aiText.enabled nodes without mutating layout or prompts.",
             "workflow_verify": "Verify workflow_manifest.json and/or run_manifest.json SHA-256 digests.",
+            "import": "Import a local document or Figma file (.pptx/.docx/.xlsx/.csv/.html/.pdf/.fig/.svg/.json) into an editable blueprint.",
             "figma_import": "Import a local .fig, .svg, or Figma-exported .json file into a blueprint.",
             "figma_url": "Import a Figma file by URL/key using a personal access token.",
             "metrics_validate": "Validate certified metric definitions and dataset columns.",
@@ -469,7 +471,7 @@ def manifest() -> dict[str, Any]:
                 "run_pipeline": {"type": "boolean", "default": True},
                 "preview_rows": {"type": "integer", "default": 10},
                 "files": {"type": "array", "items": {"type": "string"}},
-                "name": {"type": "string"},
+                "name": {"type": "string", "description": "Theme, scenario, or template name."},
                 "zip": {"type": "boolean", "default": False},
                 "studio_projects": {"type": "string", "description": "Optional Studio projects directory for save."},
                 "constitution": {"type": "string", "description": "Optional path to a workspace constitution.md."},
@@ -478,9 +480,14 @@ def manifest() -> dict[str, Any]:
                 "ai_answers": {"type": "object", "description": "Optional AI answers payload or path for workflow_run."},
                 "path": {"type": "string", "description": "Workflow directory or manifest path for workflow_verify."},
                 "base_dir": {"type": "string", "description": "Optional base directory for relative data/assets in workflow_run."},
-                "file": {"type": "string", "description": "Local .fig/.svg/.json file for figma_import."},
+                "file": {"type": "string", "description": "Local document or Figma file for import / figma_import."},
                 "url": {"type": "string", "description": "Figma file URL or key for figma_url."},
-                "token": {"type": "string", "description": "Figma personal access token for figma_url (never logged)."},
+                "token": {"type": "string", "description": "Optional Figma personal access token for figma_url (prefer FIGMA_TOKEN env or --token-stdin; never logged)."},
+                "include_reference": {"type": "boolean", "default": False, "description": "Attach local source-reference images and fidelity report."},
+                "extract_theme": {"type": "boolean", "default": True, "description": "Extract corporate theme from imported document."},
+                "save_source": {"type": "boolean", "default": False, "description": "Save CSV/XLSX source into workspace/imports and wire Extract+Publish."},
+                "figma_json": {"type": "boolean", "default": False, "description": "Treat .json input as a Figma export."},
+                "overwrite": {"type": "boolean", "default": False, "description": "Allow replacing an existing staged blueprint."},
                 "workspace_dir": {"type": "string", "description": "Workspace directory for versions/snapshots."},
                 "message": {"type": "string", "description": "Version message."},
                 "author": {"type": "string", "description": "Version author."},
@@ -488,7 +495,6 @@ def manifest() -> dict[str, Any]:
                 "status": {"type": "string", "enum": ["draft", "in_review", "approved"]},
                 "reviewer": {"type": "string", "description": "Reviewer name."},
                 "note": {"type": "string", "description": "Review note."},
-                "name": {"type": "string", "description": "Scenario or template name."},
                 "description": {"type": "string", "description": "Template description."},
                 "frame": {"type": "object", "description": "Frame object for template_save."},
                 "template_id": {"type": "string", "description": "Template id."},
@@ -964,37 +970,168 @@ def workflow_verify(path: str | Path) -> dict[str, Any]:
         return _error("workflow_verify", exc)
 
 
-def figma_import(file: str | Path, *, token: str | None = None) -> dict[str, Any]:
-    """Import a local Figma ``.fig``, ``.svg``, or exported ``.json`` file."""
+def import_file(
+    file: str | Path,
+    *,
+    out: str | Path | None = None,
+    workspace_dir: str | Path | None = None,
+    extract_theme: bool = True,
+    theme: str | Path | None = None,
+    include_reference: bool = False,
+    save_source: bool = False,
+    figma_json: bool = False,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Import a local document or Figma file into an editable Blueprint."""
     try:
-        path = Path(file).expanduser().resolve()
-        data = path.read_bytes()
-        bp, report = import_figma_file(path.name, data, token=token)
-        return {
-            "ok": True,
+        res = import_local_file(
+            file,
+            out=out,
+            workspace_dir=workspace_dir,
+            extract_corporate_theme=extract_theme,
+            theme=theme,
+            include_reference=include_reference,
+            save_source=save_source,
+            figma_json=figma_json,
+            overwrite=overwrite,
+            write_output=(out is not None),
+        )
+        bp = res["blueprint"]
+        ws_path = Path(workspace_dir or "workspace").expanduser().resolve()
+        validation = _validate_loaded(bp, Path(res["blueprintPath"]) if res["blueprintPath"] else None, base_dir=ws_path)
+        payload: dict[str, Any] = {
+            "ok": bool(validation["ok"]),
+            "action": "import",
+            "source": res["source"],
+            "format": res["format"],
+            "blueprintPath": res["blueprintPath"],
+            "reportPath": res["reportPath"],
+            "report": res["report"],
+            "counts": res["counts"],
+            "fidelity": res["fidelity"],
+            "savedSource": res["savedSource"],
+            "validation": validation,
+        }
+        if not validation["ok"]:
+            payload["error"] = {
+                "type": "ValidationError",
+                "message": "Imported blueprint failed validation.",
+                "details": validation,
+            }
+        if out is None:
+            payload["blueprint"] = bp
+        return payload
+    except Exception as exc:
+        return _error("import", exc)
+
+
+def figma_import(
+    file: str | Path,
+    *,
+    token: str | None = None,
+    out: str | Path | None = None,
+    workspace_dir: str | Path | None = None,
+    include_reference: bool = False,
+    theme: str | Path | None = None,
+    extract_theme: bool = True,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Import a local Figma ``.fig``, ``.svg``, or exported ``.json`` file."""
+    del token  # Never persist or log caller tokens.
+    try:
+        res = import_local_file(
+            file,
+            out=out,
+            workspace_dir=workspace_dir,
+            extract_corporate_theme=extract_theme,
+            theme=theme,
+            include_reference=include_reference,
+            figma_only=True,
+            overwrite=overwrite,
+            write_output=(out is not None),
+        )
+        bp = res["blueprint"]
+        ws_path = Path(workspace_dir or "workspace").expanduser().resolve()
+        validation = _validate_loaded(bp, Path(res["blueprintPath"]) if res["blueprintPath"] else None, base_dir=ws_path)
+        payload: dict[str, Any] = {
+            "ok": bool(validation["ok"]),
             "action": "figma_import",
             "blueprint": bp,
-            "report": report,
-            "source": str(path),
+            "report": res["report"],
+            "source": res["source"],
+            "format": res["format"],
+            "counts": res["counts"],
+            "fidelity": res["fidelity"],
+            "validation": validation,
         }
+        if not validation["ok"]:
+            payload["error"] = {
+                "type": "ValidationError",
+                "message": "Imported Figma blueprint failed validation.",
+                "details": validation,
+            }
+        if out is not None:
+            payload["blueprintPath"] = res["blueprintPath"]
+            payload["reportPath"] = res["reportPath"]
+        return payload
     except Exception as exc:
         return _error("figma_import", exc)
 
 
-def figma_url(url: str, token: str) -> dict[str, Any]:
+def figma_url(
+    url: str,
+    token: str | None = None,
+    *,
+    token_env: str = "FIGMA_TOKEN",
+    token_stdin: bool = False,
+    out: str | Path | None = None,
+    workspace_dir: str | Path | None = None,
+    include_reference: bool = True,
+    theme: str | Path | None = None,
+    extract_theme: bool = True,
+    overwrite: bool = False,
+) -> dict[str, Any]:
     """Import a Figma file by URL/key using a personal access token."""
     try:
-        bp, report = figma_api_import(url, token)
-        return {"ok": True, "action": "figma_url", "blueprint": bp, "report": report}
-    except Exception as exc:
-        return _error("figma_url", exc)
-
-
-def figma_url(url: str, token: str) -> dict[str, Any]:
-    """Import a Figma file by URL/key using a personal access token."""
-    try:
-        bp, report = figma_api_import(url, token)
-        return {"ok": True, "action": "figma_url", "blueprint": bp, "report": report}
+        resolved_token = resolve_figma_token(
+            token_env=token_env,
+            token_stdin=token_stdin,
+            explicit_token=token,
+        )
+        res = import_figma_remote(
+            url,
+            resolved_token,
+            out=out,
+            workspace_dir=workspace_dir,
+            theme=theme,
+            extract_corporate_theme=extract_theme,
+            include_reference=bool(include_reference and (workspace_dir is not None or out is not None)),
+            overwrite=overwrite,
+            write_output=(out is not None),
+        )
+        bp = res["blueprint"]
+        ws_path = Path(workspace_dir or "workspace").expanduser().resolve()
+        validation = _validate_loaded(bp, Path(res["blueprintPath"]) if res["blueprintPath"] else None, base_dir=ws_path)
+        payload: dict[str, Any] = {
+            "ok": bool(validation["ok"]),
+            "action": "figma_url",
+            "blueprint": bp,
+            "report": res["report"],
+            "source": res["source"],
+            "counts": res["counts"],
+            "fidelity": res["fidelity"],
+            "validation": validation,
+        }
+        if not validation["ok"]:
+            payload["error"] = {
+                "type": "ValidationError",
+                "message": "Imported Figma blueprint failed validation.",
+                "details": validation,
+            }
+        if out is not None:
+            payload["blueprintPath"] = res["blueprintPath"]
+            payload["reportPath"] = res["reportPath"]
+        return payload
     except Exception as exc:
         return _error("figma_url", exc)
 
@@ -1248,10 +1385,42 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
             )
         if action == "workflow_verify":
             return workflow_verify(kwargs["path"])
+        if action == "import":
+            return import_file(
+                kwargs["file"],
+                out=kwargs.get("out"),
+                workspace_dir=kwargs.get("workspace_dir"),
+                extract_theme=bool(kwargs.get("extract_theme", True)),
+                theme=kwargs.get("theme"),
+                include_reference=bool(kwargs.get("include_reference", False)),
+                save_source=bool(kwargs.get("save_source", False)),
+                figma_json=bool(kwargs.get("figma_json", False)),
+                overwrite=bool(kwargs.get("overwrite", False)),
+            )
         if action == "figma_import":
-            return figma_import(kwargs["file"], token=kwargs.get("token"))
+            return figma_import(
+                kwargs["file"],
+                token=kwargs.get("token"),
+                out=kwargs.get("out"),
+                workspace_dir=kwargs.get("workspace_dir"),
+                include_reference=bool(kwargs.get("include_reference", False)),
+                theme=kwargs.get("theme"),
+                extract_theme=bool(kwargs.get("extract_theme", True)),
+                overwrite=bool(kwargs.get("overwrite", False)),
+            )
         if action == "figma_url":
-            return figma_url(kwargs["url"], kwargs["token"])
+            return figma_url(
+                kwargs["url"],
+                kwargs.get("token"),
+                token_env=str(kwargs.get("token_env") or "FIGMA_TOKEN"),
+                token_stdin=bool(kwargs.get("token_stdin", False)),
+                out=kwargs.get("out"),
+                workspace_dir=kwargs.get("workspace_dir"),
+                include_reference=bool(kwargs.get("include_reference", True)),
+                theme=kwargs.get("theme"),
+                extract_theme=bool(kwargs.get("extract_theme", True)),
+                overwrite=bool(kwargs.get("overwrite", False)),
+            )
         if action == "metrics_validate":
             return metrics_validate(kwargs["blueprint"], params=kwargs.get("params"))
         if action == "metrics_compute":
@@ -1456,6 +1625,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_wv.add_argument("path", help="Workflow directory or manifest JSON path")
 
+    p_imp = sub.add_parser(
+        "import",
+        parents=[common],
+        help="Import a local document (.pptx/.docx/.xlsx/.csv/.html/.pdf) or Figma (.fig/.svg/.json) file.",
+    )
+    p_imp.add_argument("file", help="Path to source file")
+    p_imp.add_argument("--out", default=None, help="Optional output directory or *.blueprint.json file path")
+    p_imp.add_argument("--workspace", default="workspace", help="Workspace directory for references and saved sources")
+    p_imp.add_argument(
+        "--extract-theme",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Extract corporate theme from the source document (default: enabled)",
+    )
+    p_imp.add_argument("--theme", default=None, help="Optional theme.json override")
+    p_imp.add_argument(
+        "--reference",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Attach local source-reference images and fidelity diff under --workspace (default: disabled)",
+    )
+    p_imp.add_argument("--save-source", action="store_true", help="Save CSV/XLSX source under workspace/imports and wire Data Flow")
+    p_imp.add_argument("--figma-json", action="store_true", help="Treat .json input explicitly as Figma REST/decoded JSON")
+    p_imp.add_argument("--overwrite", action="store_true", help="Allow overwriting an existing output blueprint")
+
     p_fi = sub.add_parser(
         "figma-import",
         aliases=["figma_import"],
@@ -1463,16 +1657,50 @@ def build_parser() -> argparse.ArgumentParser:
         help="Import a local .fig/.svg/.json Figma design.",
     )
     p_fi.add_argument("file", help="Path to .fig, .svg, or Figma-exported .json")
-    p_fi.add_argument("--token", default=None, help="Optional Figma token (not stored)")
+    p_fi.add_argument("--out", default=None, help="Optional output directory or *.blueprint.json file path")
+    p_fi.add_argument("--workspace", default="workspace", help="Workspace directory for source references")
+    p_fi.add_argument(
+        "--reference",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Attach single-frame .fig/.svg source reference and fidelity diff (default: disabled)",
+    )
+    p_fi.add_argument("--theme", default=None, help="Optional theme.json override")
+    p_fi.add_argument(
+        "--extract-theme",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Derive theme from Figma colors/fonts (default: enabled)",
+    )
+    p_fi.add_argument("--overwrite", action="store_true", help="Allow overwriting an existing output blueprint")
+    p_fi.add_argument("--token", default=None, help="Optional Figma token (ignored for local files; not stored)")
 
     p_fu = sub.add_parser(
         "figma-url",
         aliases=["figma_url"],
         parents=[common],
-        help="Import a Figma file by URL/key with a personal access token.",
+        help="Import a Figma file by URL/key (token from FIGMA_TOKEN env var or --token-stdin).",
     )
     p_fu.add_argument("url", help="Figma file URL or key")
-    p_fu.add_argument("--token", required=True, help="Figma personal access token")
+    p_fu.add_argument("--token-env", default="FIGMA_TOKEN", help="Environment variable holding Figma token (default: FIGMA_TOKEN)")
+    p_fu.add_argument("--token-stdin", action="store_true", help="Read Figma token from stdin")
+    p_fu.add_argument("--token", default=None, help="Deprecated literal token fallback (prefer FIGMA_TOKEN env or --token-stdin)")
+    p_fu.add_argument("--out", default=None, help="Optional output directory or *.blueprint.json file path")
+    p_fu.add_argument("--workspace", default="workspace", help="Workspace directory for per-frame source references")
+    p_fu.add_argument(
+        "--reference",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Attach per-frame Figma source renders and fidelity diff under --workspace (default: disabled)",
+    )
+    p_fu.add_argument("--theme", default=None, help="Optional theme.json override")
+    p_fu.add_argument(
+        "--extract-theme",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Derive theme from Figma colors/fonts (default: enabled)",
+    )
+    p_fu.add_argument("--overwrite", action="store_true", help="Allow overwriting an existing output blueprint")
 
     p_mv = sub.add_parser("metrics-validate", aliases=["metrics_validate"], parents=[common], help="Validate metric definitions.")
     p_mv.add_argument("blueprint", help="Path to *.blueprint.json")
@@ -1621,10 +1849,45 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = run("ai_apply", blueprint=args.blueprint, answers=args.answers, out=args.out)
         elif action in {"workflow-verify", "workflow_verify"}:
             result = run("workflow_verify", path=args.path)
+        elif action == "import":
+            result = run(
+                "import",
+                file=args.file,
+                out=args.out,
+                workspace_dir=args.workspace,
+                extract_theme=args.extract_theme,
+                theme=args.theme,
+                include_reference=args.reference,
+                save_source=args.save_source,
+                figma_json=args.figma_json,
+                overwrite=args.overwrite,
+            )
         elif action in {"figma-import", "figma_import"}:
-            result = run("figma_import", file=args.file, token=args.token)
+            result = run(
+                "figma_import",
+                file=args.file,
+                token=args.token,
+                out=args.out,
+                workspace_dir=args.workspace,
+                include_reference=args.reference,
+                theme=args.theme,
+                extract_theme=args.extract_theme,
+                overwrite=args.overwrite,
+            )
         elif action in {"figma-url", "figma_url"}:
-            result = run("figma_url", url=args.url, token=args.token)
+            result = run(
+                "figma_url",
+                url=args.url,
+                token=args.token,
+                token_env=args.token_env,
+                token_stdin=args.token_stdin,
+                out=args.out,
+                workspace_dir=args.workspace,
+                include_reference=args.reference,
+                theme=args.theme,
+                extract_theme=args.extract_theme,
+                overwrite=args.overwrite,
+            )
         elif action in {"metrics-validate", "metrics_validate"}:
             result = run("metrics_validate", blueprint=args.blueprint, params=_params_from_items(args.param))
         elif action in {"metrics-compute", "metrics_compute"}:

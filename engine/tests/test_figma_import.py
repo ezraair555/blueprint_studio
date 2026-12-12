@@ -185,9 +185,10 @@ def _req(base_url: str, path: str, payload: dict | None = None, token: str | Non
     if payload is not None:
         data = json.dumps(payload).encode()
         headers["Content-Type"] = "application/json"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(base_url + path, data=data, headers=headers, method="POST" if data else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with opener.open(req, timeout=30) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         return exc.code, json.loads(exc.read())
@@ -491,3 +492,45 @@ def test_figma_asset_url_validation_and_no_token_header(monkeypatch):
     blob = figma._download_figma_asset("https://s3-alpha-sig.figma.com/x.png")
     assert blob.startswith(b"\x89PNG")
     assert not any(key.lower() == "x-figma-token" for key in seen["headers"])
+
+
+def test_fig_include_reference_false_and_blueprint_json_rejected(tmp_path: Path) -> None:
+    raw = (FIXTURES / "vector.fig").read_bytes()
+    imports_dir = tmp_path / "imports"
+    imports_dir.mkdir()
+    bp, _ = import_figma_file(
+        "vector.fig",
+        raw,
+        include_reference=False,
+        imports_dir=imports_dir,
+        workspace_dir=tmp_path,
+    )
+    assert bp.get("importFidelity") is None
+    assert bp["pages"][0]["nodes"][0].get("reference") is None
+
+    with pytest.raises(FigmaImportError, match="Blueprint Studio document"):
+        import_figma_file(
+            "existing.json",
+            json.dumps({"schema": "blueprint-studio/2", "pages": []}).encode("utf-8"),
+        )
+
+
+def test_server_fig_import_respects_include_reference_false(tmp_path: Path) -> None:
+    srv = create_server(host="127.0.0.1", port=0, workspace_dir=tmp_path / "workspace")
+    port = srv.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        raw = (FIXTURES / "vector.fig").read_bytes()
+        payload = {
+            "name": "vector.fig",
+            "data": base64.b64encode(raw).decode("ascii"),
+            "includeReference": False,
+        }
+        status, body = _req(base, "/api/import", payload, token=srv.auth_token)
+        assert status == 200
+        assert "fidelity" not in body
+        assert body["blueprint"]["pages"][0]["nodes"][0].get("reference") is None
+    finally:
+        srv.shutdown()
+        srv.server_close()

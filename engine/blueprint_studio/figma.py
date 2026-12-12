@@ -152,7 +152,6 @@ _UNSUPPORTED_NODE_TYPES = frozenset(
 
 class FigmaImportError(ValueError):
     """Raised when a Figma file, SVG, or API response cannot be decoded or imported."""
-    """Raised when a Figma file, SVG, or API response cannot be decoded or imported."""
 
 
 # ---------------------------------------------------------------------------
@@ -3327,6 +3326,7 @@ def import_figma_file(
     data: bytes,
     *,
     token: str | None = None,
+    include_reference: bool = True,
     imports_dir: Path | None = None,
     workspace_dir: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
@@ -3335,7 +3335,7 @@ def import_figma_file(
     ``.fig`` vector nodes are rendered from their local geometry when
     CairoSVG is available. Single-frame local files can also carry a
     source-reference thumbnail/render when the caller supplies workspace
-    directories.
+    directories and ``include_reference=True``.
     """
     del token  # Never persist or log caller tokens.
 
@@ -3345,8 +3345,9 @@ def import_figma_file(
         image_bytes: bytes | None,
         *,
         engine: str,
+        missing_note: str | None = None,
     ) -> None:
-        if not image_bytes or imports_dir is None or workspace_dir is None:
+        if not include_reference or imports_dir is None or workspace_dir is None:
             return
         from .reference import attach_frame_references, reference_report_lines
 
@@ -3355,6 +3356,10 @@ def import_figma_file(
             rep.append(
                 "Local file preview is file-level; use Figma URL import for per-frame references."
             )
+            return
+        if not image_bytes:
+            if missing_note:
+                rep.append(missing_note)
             return
         summary = attach_frame_references(
             bp,
@@ -3384,15 +3389,22 @@ def import_figma_file(
             rep,
             _extract_fig_thumbnail(data),
             engine="Figma .fig thumbnail",
+            missing_note="Source reference: no embedded thumbnail found in .fig file.",
         )
         return bp, rep
     if ext == ".svg":
         bp, rep = import_figma_svg(filename, data)
         frames = [frame for _, frame in iter_all_frames(bp)]
         svg_png = None
-        if len(frames) == 1:
+        if include_reference and imports_dir is not None and workspace_dir is not None and len(frames) == 1:
             svg_png = _svg_to_png(data, float(frames[0]["w"]), float(frames[0]["h"]))
-        _attach_local_reference(bp, rep, svg_png, engine="Figma SVG render")
+        _attach_local_reference(
+            bp,
+            rep,
+            svg_png,
+            engine="Figma SVG render",
+            missing_note="Source reference: SVG preview could not be rendered (install cairosvg for reference images).",
+        )
         return bp, rep
     if ext == ".json":
         if len(data) > MAX_API_RESPONSE_BYTES:
@@ -3401,6 +3413,13 @@ def import_figma_file(
             doc = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise FigmaImportError(f"Invalid Figma JSON file: {exc}") from exc
+        if isinstance(doc, dict) and str(doc.get("schema") or "").startswith("blueprint-studio/"):
+            raise FigmaImportError("Input JSON is already a Blueprint Studio document, not a Figma export.")
         doc_name = str(doc.get("name") or stem) if isinstance(doc, dict) else stem
-        return figma_to_blueprint(doc, name=doc_name, source_label=filename)
+        bp, rep = figma_to_blueprint(doc, name=doc_name, source_label=filename)
+        if include_reference and imports_dir is not None and workspace_dir is not None:
+            rep.append(
+                "Source reference: not available for local Figma JSON; use Figma URL import for per-frame references."
+            )
+        return bp, rep
     raise FigmaImportError(f"Unsupported Figma file extension {ext!r}. Expected .fig, .svg, or .json.")

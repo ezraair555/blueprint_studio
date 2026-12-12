@@ -48,12 +48,23 @@ different fidelity and privacy characteristics.
    and converts it. The token is never written to the blueprint, logs, or
    workflow manifests.
 
-For a CLI-driven import:
+For a CLI-driven import (reads `FIGMA_TOKEN` from the environment or `--token-stdin`, never as a required CLI literal):
 
 ```bash
-PYTHONPATH=engine python -m blueprint_studio.agent figma-url \
+PYTHONPATH=engine python -m blueprint_studio figma url \
   "https://www.figma.com/design/<key>/My-File" \
-  --token "$FIGMA_TOKEN" --pretty
+  --reference --json
+
+# Or pass the token via stdin:
+printf '%s\n' "$FIGMA_TOKEN" | PYTHONPATH=engine python -m blueprint_studio figma url \
+  "https://www.figma.com/design/<key>/My-File" \
+  --token-stdin --reference --json
+```
+
+For local `.fig`, `.svg`, or Figma-exported `.json` files:
+
+```bash
+PYTHONPATH=engine python -m blueprint_studio figma import path/to/design.fig --reference --json
 ```
 
 ## Local `.fig` and `.svg` import

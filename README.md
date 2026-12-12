@@ -76,6 +76,7 @@ New to Blueprint Studio? Start with the guided path:
 - **[Figma Import](docs/FIGMA_IMPORT.md)** — start from a `.fig`, `.svg`, or Figma URL and continue in Design, Data Flow, Themes, and Blueprint & Build.
 - **[Trust, Metrics & QA](docs/TRUST_AND_QA.md)** — certified metrics, lineage, evidence-bound narratives, document QA, review history, scenarios, and templates.
 - **[Import & Editing Fidelity](docs/IMPORT_EDITING.md)** — format-by-format matrix of what imports cleanly, what is approximated, and how to save tabular uploads as Data Flow sources.
+- **[Agent import skills](.agents/skills/README.md)** — portable PPTX-first skills for PPTX, Word, HTML, PDF, Figma, and XLSX imports, with staging, fidelity, and validation checks.
 - **[Design Guide](docs/DESIGN_GUIDE.md)** — frames, layers, KPI cards, tables, charts, components, and themes.
 - **[Python Workflow Guide](docs/PYTHON_WORKFLOW_GUIDE.md)** — build and bind an Extract → Transform → Quality → Load → Publish pipeline.
 - **[AI Blueprint Guide](docs/AI_BLUEPRINT_GUIDE.md)** — prepare `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, and `pipeline.py` for an AI or developer handoff.
@@ -135,6 +136,13 @@ python -m blueprint_studio theme extract sample_deck.pptx sample_report.docx --n
 
 # Generate standalone pipeline.py and run it
 python -m blueprint_studio pipeline examples/workforce.blueprint.json --param report_month=2026-12
+
+# Import a local document or Figma file into a staged blueprint (add --reference for source/diff images)
+python -m blueprint_studio import path/to/deck.pptx --reference --out work/import/deck
+
+# Import a local .fig/.svg or Figma URL (reads FIGMA_TOKEN env var or --token-stdin)
+python -m blueprint_studio figma import path/to/design.fig --reference
+python -m blueprint_studio figma url "https://www.figma.com/design/<key>/My-File" --reference
 
 # Export a self-contained runnable bundle folder
 python -m blueprint_studio generate examples/workforce.blueprint.json --out dist/bundle

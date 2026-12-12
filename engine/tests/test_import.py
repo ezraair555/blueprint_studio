@@ -162,3 +162,65 @@ def test_import_api_endpoint(tmp_path: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_scanned_pdf_and_truncation_warnings_are_truthful(tmp_path: Path) -> None:
+    from blueprint_studio.importer import _patch_ooxml_template, save_import_source
+
+    # Scanned / image-only PDF with a /Page object and no BT..ET text streams
+    scanned_pdf = (
+        b"%PDF-1.4\n"
+        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+        b"2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n"
+        b"3 0 obj<</Type/Page/MediaBox[0 0 612 792]>>endobj\n"
+        b"trailer<</Root 1 0 R>>\n%%EOF"
+    )
+    bp_pdf, rep_pdf = import_document("scanned.pdf", scanned_pdf)
+    assert bp_pdf["pages"][0]["nodes"][0]["children"] == []
+    assert any("no extractable text streams" in line.lower() for line in rep_pdf)
+    assert not any("0 unsupported/approximated item(s)" in line for line in rep_pdf)
+
+    # DOCX table > 30 body rows reports truncation explicitly
+    doc = Document()
+    t = doc.add_table(rows=33, cols=2)
+    t.cell(0, 0).text, t.cell(0, 1).text = "Key", "Val"
+    for r in range(1, 33):
+        t.cell(r, 0).text, t.cell(r, 1).text = f"R{r}", str(r)
+    buf_d = io.BytesIO()
+    doc.save(buf_d)
+    _, rep_docx = import_document("long.docx", buf_d.getvalue())
+    assert any("truncated to 30" in line for line in rep_docx)
+
+    # XLSX > 30 body rows and > 3 sheets reports both truncation and dataset cap
+    wb = Workbook()
+    for i in range(4):
+        ws = wb.active if i == 0 else wb.create_sheet(f"Sheet{i+1}")
+        if i == 0:
+            ws.title = "Sheet1"
+        ws.append(["A", "B"])
+        for r in range(34):
+            ws.append([f"x{r}", r])
+    buf_x = io.BytesIO()
+    wb.save(buf_x)
+    _, rep_xlsx = import_document("wide.xlsx", buf_x.getvalue())
+    assert any("preview truncated to 30 body rows" in line for line in rep_xlsx)
+    assert any("starter ELT dataset" in line for line in rep_xlsx)
+
+    # HTML external image and > 30 row table warn explicitly
+    rows_html = "".join(f"<tr><td>{i}</td></tr>" for i in range(34))
+    html = f"<html><body><img src='https://example.com/a.png'/><table><tr><th>N</th></tr>{rows_html}</table></body></html>".encode()
+    _, rep_html = import_document("ext.html", html)
+    assert any("External/non-inline HTML image" in line for line in rep_html)
+    assert any("HTML table truncated to 30" in line for line in rep_html)
+
+    # save_import_source handles .xltx template content-type cleanly
+    xltx_bytes = _patch_ooxml_template(
+        buf_x.getvalue(),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+    )
+    imports_dir = tmp_path / "imports"
+    imports_dir.mkdir()
+    saved = save_import_source(imports_dir, "tmpl", "template.xltx", xltx_bytes)
+    assert saved["kind"] == "excel"
+    assert saved["rows"] == 34

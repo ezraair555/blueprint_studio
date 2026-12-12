@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import csv
-import io
 import json
 import mimetypes
 import re
@@ -24,7 +22,7 @@ from .bind import apply_bindings
 from .blocks import insert_block, list_blocks, save_block
 from .bundle import build_bundle_zip, generate_artifacts
 from .figma import FigmaImportError, figma_api_import, import_figma_file
-from .importer import import_document
+from .importer import SAVE_SOURCE_EXTS as _SAVE_SOURCE_EXTS, import_document, save_import_source
 from .library import (
     capture_scenario,
     compare_scenarios,
@@ -94,8 +92,6 @@ _DISALLOWED_IMPORT_PATH_KEYS = frozenset(
         "base_dir",
     }
 )
-_SAVE_SOURCE_EXTS = frozenset({".csv", ".xlsx", ".xltx", ".xls"})
-
 AUTH_COOKIE_NAME = "bp_studio_token"
 MAX_BODY_BYTES = 25 * 1024 * 1024
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -155,55 +151,7 @@ def _safe_child(base: Path, *parts: str) -> Path | None:
 
 def _save_import_source(imports_dir: Path, slug: str, filename: str, raw: bytes) -> dict[str, Any]:
     """Save an uploaded CSV/Excel file safely under ``workspace/imports/<slug>/<safe-file>``."""
-    ext = Path(filename).suffix.lower()
-    if ext not in _SAVE_SOURCE_EXTS:
-        raise ValueError(f"Unsupported data source extension: {ext!r}")
-    imp_slug = slugify(slug, default="import")
-    safe_stem = slugify(Path(filename).stem, default="data")
-    imp_dir = _safe_child(imports_dir, imp_slug)
-    if imp_dir is None or imp_dir == imports_dir.resolve():
-        raise ValueError("Invalid import slug.")
-    imp_dir.mkdir(parents=True, exist_ok=True)
-
-    candidate_name = f"{safe_stem}{ext}"
-    target = _safe_child(imp_dir, candidate_name)
-    suffix = 2
-    while target is not None and target.exists():
-        candidate_name = f"{safe_stem}_{suffix}{ext}"
-        target = _safe_child(imp_dir, candidate_name)
-        suffix += 1
-    if target is None or imports_dir.resolve() not in target.resolve().parents:
-        raise ValueError("Invalid import source path.")
-    target.write_bytes(raw)
-
-    kind = "csv" if ext == ".csv" else "excel"
-    row_count = 0
-    if kind == "csv":
-        rows = list(csv.reader(io.StringIO(raw.decode("utf-8", errors="replace"))))
-        non_empty = [r for r in rows if any(str(c).strip() for c in r)]
-        row_count = max(0, len(non_empty) - 1)
-    else:
-        try:
-            import zipfile
-
-            import openpyxl
-
-            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
-            ws = wb.active
-            if ws is not None:
-                non_empty_rows = sum(
-                    1 for row in ws.iter_rows(values_only=True) if any(v is not None and str(v).strip() != "" for v in row)
-                )
-                row_count = max(0, non_empty_rows - 1)
-            wb.close()
-        except (ImportError, OSError, ValueError, KeyError, zipfile.BadZipFile):
-            row_count = 0
-
-    return {
-        "path": f"imports/{imp_slug}/{candidate_name}",
-        "kind": kind,
-        "rows": row_count,
-    }
+    return save_import_source(imports_dir, slug, filename, raw)
 
 
 class BlueprintStudioServer(ThreadingHTTPServer):
@@ -1158,6 +1106,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     bp, report = import_figma_file(
                         name,
                         raw,
+                        include_reference=bool(body.get("includeReference", True)),
                         imports_dir=self.server.imports_dir,
                         workspace_dir=self.server.workspace_dir,
                     )
