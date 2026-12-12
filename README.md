@@ -76,6 +76,7 @@ New to Blueprint Studio? Start with the guided path:
 - **[Figma Import](docs/FIGMA_IMPORT.md)** — start from a `.fig`, `.svg`, or Figma URL and continue in Design, Data Flow, Themes, and Blueprint & Build.
 - **[Trust, Metrics & QA](docs/TRUST_AND_QA.md)** — certified metrics, lineage, evidence-bound narratives, document QA, review history, scenarios, and templates.
 - **[Import & Editing Fidelity](docs/IMPORT_EDITING.md)** — format-by-format matrix of what imports cleanly, what is approximated, and how to save tabular uploads as Data Flow sources.
+- **[Agent import skills](.agents/skills/README.md)** — portable PPTX-first skills for PPTX, Word, HTML, PDF, Figma, and XLSX imports, with staging, fidelity, and validation checks.
 - **[Design Guide](docs/DESIGN_GUIDE.md)** — frames, layers, KPI cards, tables, charts, components, and themes.
 - **[Python Workflow Guide](docs/PYTHON_WORKFLOW_GUIDE.md)** — build and bind an Extract → Transform → Quality → Load → Publish pipeline.
 - **[AI Blueprint Guide](docs/AI_BLUEPRINT_GUIDE.md)** — prepare `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, and `pipeline.py` for an AI or developer handoff.
