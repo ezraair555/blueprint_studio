@@ -151,6 +151,70 @@ def _render_chart_png(node: dict[str, Any], theme: dict[str, Any], width_in: flo
         ax.set_xticklabels(cats, color=txt_col, fontsize=8.5)
         ax.grid(axis="y", color=border, linestyle="--", linewidth=0.6)
         ax.set_axisbelow(True)
+    elif chart_type == "waterfall":
+        raw0 = (series[0].get("values") or []) if series else []
+        pos_col = resolve_color("token:success", theme, fallback="#10AC84") or "#10AC84"
+        neg_col = resolve_color("token:danger", theme, fallback="#EE5253") or "#EE5253"
+        tot_col = _scol(0, series[0]) if series else (resolve_color("token:primary", theme, fallback="#1F3A93") or "#1F3A93")
+        running = 0.0
+        ends: list[float] = []
+        for ci, cname in enumerate(cats):
+            v = float(raw0[ci] or 0) if ci < len(raw0) else 0.0
+            cname_l = str(cname or "").strip().lower()
+            is_total = ci == 0 or (
+                ci == len(cats) - 1
+                and cname_l.startswith(("total", "net", "end", "ending", "final", "summary", "balance"))
+            )
+            if is_total:
+                target = running if (ci > 0 and v == 0.0 and running != 0.0) else v
+                bottom, height, col = min(0.0, target), abs(target), tot_col
+                running = target
+            else:
+                start = running
+                end = running + v
+                bottom, height = min(start, end), abs(v)
+                col = pos_col if v >= 0 else neg_col
+                running = end
+            ends.append(running)
+            ax.bar([ci], [max(0.01, height)], bottom=[bottom], width=0.56, color=col)
+            if ci > 0:
+                ax.plot([ci - 1 + 0.28, ci - 0.28], [ends[ci - 1], ends[ci - 1]], color=muted, linestyle="--", linewidth=0.8)
+        ax.axhline(0, color=border, linewidth=0.8)
+        ax.set_xticks(xs)
+        ax.set_xticklabels(cats, color=txt_col, fontsize=8.5)
+        ax.grid(axis="y", color=border, linestyle="--", linewidth=0.6)
+        ax.set_axisbelow(True)
+    elif chart_type == "combo":
+        col_idxs: list[int] = []
+        line_idxs: list[int] = []
+        for si, ser in enumerate(series):
+            st_type = str(ser.get("chartType") or "").lower()
+            if st_type == "line":
+                line_idxs.append(si)
+            elif st_type == "column":
+                col_idxs.append(si)
+            elif len(series) == 1 or si < len(series) - 1:
+                col_idxs.append(si)
+            else:
+                line_idxs.append(si)
+        if len(series) == 1:
+            line_idxs.append(0)
+        bw = 0.68 / max(1, len(col_idxs))
+        for bi, si in enumerate(col_idxs):
+            ser = series[si]
+            vals = [float(v or 0) for v in (ser.get("values") or [])][: len(cats)]
+            pos = [i + (bi - (len(col_idxs) - 1) / 2.0) * bw for i in xs]
+            ax.bar(pos, vals, width=bw * 0.9, label=str(ser.get("name") or f"Series {si + 1}"), color=_scol(si, ser))
+        for si in line_idxs:
+            ser = series[si]
+            vals = [float(v or 0) for v in (ser.get("values") or [])][: len(cats)]
+            col = (resolve_color("token:accent3", theme) or palette[1 % len(palette)]) if len(series) == 1 else _scol(si, ser)
+            lbl = None if (len(series) == 1 and si == 0) else str(ser.get("name") or f"Series {si + 1}")
+            ax.plot(xs, vals, marker="o", linewidth=2.2, label=lbl, color=col)
+        ax.set_xticks(xs)
+        ax.set_xticklabels(cats, color=txt_col, fontsize=8.5)
+        ax.grid(axis="y", color=border, linestyle="--", linewidth=0.6)
+        ax.set_axisbelow(True)
     else:
         for si, ser in enumerate(series):
             vals = [float(v or 0) for v in (ser.get("values") or [])][: len(cats)]
@@ -169,7 +233,7 @@ def _render_chart_png(node: dict[str, Any], theme: dict[str, Any], width_in: flo
         for spine in ("left", "bottom"):
             ax.spines[spine].set_color(border)
         ax.tick_params(colors=muted, labelsize=8)
-        if node.get("showLegend", True) and len(series) >= 1:
+        if node.get("showLegend", True) and chart_type != "waterfall" and len(series) >= 1:
             ax.legend(frameon=False, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=min(4, len(series)))
 
     title = str(node.get("text") or "")

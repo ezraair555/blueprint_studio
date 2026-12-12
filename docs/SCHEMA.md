@@ -106,7 +106,7 @@ Resolution order for text styling: explicit node value (non-null) → theme `typ
 | `image` | `src` (data URL or path relative to project), `fit`: `cover|contain|fill` |
 | `icon` | `icon` (library key), `src` (rendered PNG data URL for exports), `color`, `iconStroke` (1–6) |
 | `kpi` | `text` = value, `sub` = label, `delta` (e.g. "+3.2%"), `trend`: `up|down|flat` |
-| `chart` | `text` = title, `chartType`: `bar|column|line|area|pie|doughnut`, `data`: `{ "categories": [..], "series": [ { "name": "", "values": [..], "color": null } ] }`, `showLegend`, `showValues` |
+| `chart` | `text` = title, `chartType`: `bar|column|line|area|pie|doughnut|waterfall|combo`, `data`: `{ "categories": [..], "series": [ { "name": "", "values": [..], "color": null } ] }`, `showLegend`, `showValues` |
 | `table` | `text` = title, `columns`: [str], `rows`: [[..]], `headerFill`, `headerColor`, `zebra` (bool), `fontSize` |
 | `note` | sticky note / comment. NEVER rendered into documents; listed in markdown only |
 | `group` | `children`: [Node] — children keep **frame-local** coordinates; group x/y/w/h = children bounds |

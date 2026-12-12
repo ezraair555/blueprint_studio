@@ -533,8 +533,13 @@
         <div class="field"><label>Title</label><input class="inp" data-k="text" value="${U.esc(n.text || '')}" /></div>
         <div class="field"><label>Chart type</label>
           <select class="inp" data-k="chartType">
-            ${['column', 'bar', 'line', 'area', 'pie', 'doughnut'].map(t => `<option value="${t}" ${(n.chartType || 'column') === t ? 'selected' : ''}>${t}</option>`).join('')}
+            ${['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'waterfall', 'combo'].map(t => `<option value="${t}" ${(n.chartType || 'column') === t ? 'selected' : ''}>${t}</option>`).join('')}
           </select>
+          ${(n.chartType === 'waterfall' || n.chartType === 'combo')
+            ? `<div class="hint" style="margin-top:4px">${n.chartType === 'waterfall'
+                ? 'Series 1 plots running bridge steps (last bar named Total/Net anchors at 0).'
+                : 'Earlier series render as columns; the final series overlays as a line.'}</div>`
+            : ''}
         </div>
         <label class="check"><input type="checkbox" data-b="showLegend" ${n.showLegend !== false ? 'checked' : ''} /> Show legend</label>
         <label class="check"><input type="checkbox" data-b="showValues" ${n.showValues ? 'checked' : ''} /> Show data values</label>

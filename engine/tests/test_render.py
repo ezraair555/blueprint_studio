@@ -268,3 +268,77 @@ def test_icon_layer_renders_as_image(tmp_path: Path):
         assert path.exists() and path.stat().st_size > 200
 
     assert src in (out_dir / "workforce_brief.html").read_text(encoding="utf-8")
+
+
+def test_waterfall_and_combo_charts_render_across_formats(tmp_path: Path):
+    from blueprint_studio.model import normalize_blueprint
+
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "Chart Types", "slug": "chart_types"},
+            "pages": [
+                {
+                    "id": "p1",
+                    "name": "Charts",
+                    "nodes": [
+                        {
+                            "id": "f1",
+                            "type": "frame",
+                            "name": "Slide 1",
+                            "role": "slide",
+                            "preset": "slide-16x9",
+                            "children": [
+                                {
+                                    "id": "wf1",
+                                    "type": "chart",
+                                    "name": "Bridge",
+                                    "x": 40,
+                                    "y": 60,
+                                    "w": 560,
+                                    "h": 340,
+                                    "text": "Cash Bridge",
+                                    "chartType": "waterfall",
+                                    "showLegend": True,
+                                    "showValues": True,
+                                    "data": {
+                                        "categories": ["Start", "Sales", "Costs", "Total"],
+                                        "series": [{"name": "Bridge", "values": [100, 40, -25, 115]}],
+                                    },
+                                },
+                                {
+                                    "id": "cb1",
+                                    "type": "chart",
+                                    "name": "Combo",
+                                    "x": 640,
+                                    "y": 60,
+                                    "w": 560,
+                                    "h": 340,
+                                    "text": "Revenue vs Margin",
+                                    "chartType": "combo",
+                                    "showLegend": True,
+                                    "showValues": True,
+                                    "data": {
+                                        "categories": ["Q1", "Q2", "Q3", "Q4"],
+                                        "series": [
+                                            {"name": "Revenue", "values": [120, 145, 160, 190]},
+                                            {"name": "Target", "values": [110, 140, 155, 180]},
+                                        ],
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    out_dir = tmp_path / "charts"
+    for fmt in ("html", "pdf", "pptx", "docx", "xlsx"):
+        path = render_format(fmt, bp, out_dir)
+        assert path.exists() and path.stat().st_size > 200
+    html_text = (out_dir / "chart_types.html").read_text(encoding="utf-8")
+    assert "Cash Bridge" in html_text
+    assert "Revenue vs Margin" in html_text
+    assert "Increase" in html_text
+    assert "Decrease" in html_text
+    assert "<polyline" in html_text
