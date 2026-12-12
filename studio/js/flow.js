@@ -815,7 +815,7 @@
     const c = n.config || {};
     return '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">' +
       '<label class="check"><input type="checkbox" data-cb="clean_names" ' + (c.clean_names ? 'checked' : '') + ' /> <span><code>clean_names</code> (snake_case column names)</span></label>' +
-      '<button type="button" class="btn block sm" style="margin-top:6px" data-apply-clean-all>Apply clean_names to all extract cards</button>' +
+      '<button type="button" class="btn block" style="margin-top:8px" data-apply-clean-all>Apply clean_names to all extract cards</button>' +
       '</div>';
   }
 
