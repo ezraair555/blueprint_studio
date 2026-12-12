@@ -6,6 +6,21 @@ Because every source format has different internal primitives, the importer is i
 
 ---
 
+## Source Reference & Fidelity
+
+PDF and Office imports are also rendered locally with LibreOffice into page images. The images are attached to imported frames as a non-exported reference layer:
+
+- **Blueprint** shows only the editable Canvas nodes.
+- **Original** shows the source page exactly as LibreOffice rendered it.
+- **Overlay** blends the source reference over the editable result.
+- **Diff** shows a red-highlight difference between the source and the imported Blueprint's PDF render.
+
+Each compared frame stores `reference.fidelity.score` (0–100), mean pixel delta, and changed-pixel percentage. `importFidelity` on the blueprint summarizes the source hash, renderer version, page count, average score, and warnings. Reference/diff images live under `workspace/imports/_references/` and are excluded from exports.
+
+LibreOffice is a local consistency reference, not a perfect Microsoft Office renderer. Install the original document's fonts for best results; if exact Office fidelity is required, use an Office-exported PDF as the source reference. Reference failures never block the editable import.
+
+---
+
 ## Format-by-Format Fidelity Matrix
 
 | Source Format | Becomes Editable | Approximated | Not Preserved |

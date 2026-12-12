@@ -9,13 +9,14 @@ different fidelity and privacy characteristics.
 
 | Input | Fidelity | Network | Best for |
 |---|---|---|---|
-| **Figma URL + personal access token** | Highest available; uses Figma's REST document tree | Required; token sent only to `api.figma.com` via the local engine | Editable production work |
-| **`.fig` upload** | Best effort; decoded locally with the pure-Python Kiwi decoder | None | Offline handoff and quick starts |
+| **Figma URL + personal access token** | Highest available; editable tree plus downloaded image fills, rendered vector fallbacks, and source-reference/diff pages | Required; token sent only to `api.figma.com` via the local engine | Editable production work |
+| **`.fig` upload** | Best effort; decoded locally with vector-geometry rendering, embedded images, and single-frame thumbnail reference | None | Offline handoff and quick starts |
 | **`.svg` upload** | Basic shapes and text are editable; complex paths become vector images | None | Simple frames, icons, and illustrations |
 
 ### What becomes editable
 
 - Pages/canvases and top-level frames
+- Image fills on frames and basic shapes (Figma URL imports download them from Figma's image CDN)
 - Rectangles, rounded rectangles, ellipses, lines, and basic SVG shapes
 - Text characters, font family, size, weight, italic, and alignment
 - Solid fills, strokes, opacity, visibility, corner radius, and rotation
@@ -25,10 +26,13 @@ different fidelity and privacy characteristics.
 ### What is approximated
 
 - Figma vectors, boolean operations, stars, polygons, and complex SVG paths are
-  preserved as visible placeholders or embedded vector images. Their original
-  type is recorded in `intent`; they are not silently dropped.
-- Image paints and unresolved image references become image placeholders with
-  a warning. Re-link the image from the Design inspector.
+  rendered as high-fidelity PNG fallbacks when local vector geometry or the
+  Figma image API is available, or preserved as visible placeholders/embedded
+  vector images when it is not. Their original type is recorded in `intent`;
+  they are not silently dropped.
+- Image fills are downloaded and embedded for Figma URL imports, or extracted
+  from a local `.fig` archive. Missing images become placeholders with a
+  warning, never broken paths.
 - Auto-layout is imported as fixed geometry, not as a live constraint system.
 - Components/instances become frames/groups; variants, prototyping, variables,
   blend modes, effects, and constraints are not live Blueprint Studio objects.
@@ -63,6 +67,23 @@ The `.fig` decoder supports raw `fig-kiwi` streams and ZIP containers with
 input, and rejects malformed archives. Very large files and unsupported node
 types are reported rather than causing silent data loss.
 
+For vector artwork, the local decoder reads Figma's pre-baked
+`fillGeometry`/`strokeGeometry` command blobs and editable
+`vectorNetworkBlob` paths, including style overrides for multicolor vectors.
+When CairoSVG is available, those paths are rasterized into PNG fallbacks so
+illustrations remain visible in the canvas and in exports. A single-frame
+`.fig` file also uses its embedded `thumbnail.png` as a source-reference image
+with a fidelity/diff report. Multi-frame files keep the thumbnail as a
+file-level preview because it cannot be mapped reliably to each frame.
+
+## Source reference and fidelity
+
+Figma URL imports also render each top-level frame through Figma's image API.
+The frame's Design inspector then offers **Blueprint / Original / Overlay /
+Diff** views, with a fidelity score and red-highlight diff against the editable
+Blueprint render. Reference images are stored under
+`workspace/imports/_references/` and are excluded from exports.
+
 ## After import
 
 1. Review the import report and replace any placeholders.
@@ -81,6 +102,9 @@ types are reported rather than causing silent data loss.
 
 - `.fig` and `.svg` imports are local-only.
 - Figma URL imports contact only `api.figma.com`; redirects are rejected.
+- Image fills and fallback/reference renders are downloaded read-only from
+  Figma's HTTPS image CDN/S3 hosts. The `X-Figma-Token` header is never sent to
+  those hosts, and signed URLs are not stored in the blueprint.
 - Tokens are never persisted, returned, or logged.
 - Imported files are subject to the same size limits, path containment, and
   authenticated API rules as other Blueprint Studio imports.

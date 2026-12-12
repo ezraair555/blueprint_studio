@@ -296,14 +296,25 @@
         const bg = T.color(n.fill, theme);
         const sel = S.ui.selection.includes(n.id);
         const grid = S.ui.showGrid ? `<div class="frame-grid" style="background-size:${gridStep}px ${gridStep}px"></div>` : '';
-        const logo = (theme.logo && theme.logo.src) ? R.logoHtml(theme.logo, n) : '';
-        const kids = (n.children || []).map(c => R.nodeHtml(c, theme, 0, 0)).join('');
+        const requestedMode = S.ui.referenceMode || 'blueprint';
+        const ref = n.reference && n.reference.src ? n.reference : null;
+        const mode = ref ? (requestedMode === 'diff' && !ref.diffSrc ? 'blueprint' : requestedMode) : 'blueprint';
+        let refHtml = '';
+        if (ref && mode !== 'blueprint') {
+          const refSrc = mode === 'diff' && ref.diffSrc ? ref.diffSrc : ref.src;
+          const refUrl = /^(https?:|data:)/.test(refSrc) ? refSrc : (S.engine.base || '') + refSrc;
+          const refOpacity = mode === 'overlay' ? Math.max(0, Math.min(1, Number(S.ui.referenceOpacity ?? 0.5))) : 1;
+          refHtml = `<img class="frame-reference" src="${U.esc(refUrl)}" style="opacity:${refOpacity}" alt="Source reference" />`;
+        }
+        const hideKids = !!ref && (mode === 'original' || mode === 'diff');
+        const logo = !hideKids && theme.logo && theme.logo.src ? R.logoHtml(theme.logo, n) : '';
+        const kids = hideKids ? '' : (n.children || []).map(c => R.nodeHtml(c, theme, 0, 0)).join('');
         const inv = 1 / Math.max(0.25, z);
         return `<div class="frame-wrap" data-frame="${U.esc(n.id)}" style="left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px">
           <div class="frame-label${sel ? ' sel' : ''}" data-frame-label="${U.esc(n.id)}" style="transform:scale(${inv});font-size:12px">
             <span>${U.esc(n.name)}</span><span class="role">${U.esc(n.role || '')}</span>
           </div>
-          <div class="frame-body${n.clip !== false ? ' clip' : ''}" data-id="${U.esc(n.id)}" style="background:${bg}">${kids}${logo}${grid}</div>
+          <div class="frame-body${n.clip !== false ? ' clip' : ''}" data-id="${U.esc(n.id)}" style="background:${bg}">${refHtml}${kids}${logo}${grid}</div>
         </div>`;
       }
       return R.nodeHtml(n, theme, 0, 0);

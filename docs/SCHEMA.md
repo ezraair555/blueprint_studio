@@ -29,7 +29,8 @@ This is the single contract between the **Studio** (browser UI in `studio/`) and
   "outputs": {
     "pdf":  { "enabled": true }, "pptx": { "enabled": true }, "docx": { "enabled": true },
     "xlsx": { "enabled": true }, "html": { "enabled": true }, "markdown": { "enabled": true }
-  }
+  },
+  "importFidelity": { /* optional source-reference summary; see §1.1 */ }
 }
 ```
 
@@ -46,8 +47,23 @@ Loose (non-frame) top-level nodes are design scraps and are NOT exported.
   "preset": "slide-16x9|slide-4x3|letter|letter-landscape|a4|a4-landscape|web|mobile|sheet|custom",
   "clip": true, "notes": "speaker / designer notes",
   "export": { "pdf": true, "pptx": true, "docx": true, "html": true, "xlsx": true },
-  "children": [ /* Node */ ] }
+  "children": [ /* Node */ ],
+  "reference": { /* optional, non-exported source-render metadata */
+    "kind": "source-render", "src": "/import-files/_references/.../source-001.png",
+    "path": "imports/_references/.../source-001.png", "page": 1,
+    "width": 1600, "height": 900, "engine": "LibreOffice 26.8.3.1",
+    "sourceSha256": "...", "diffSrc": "/import-files/.../diff-001.png",
+    "fidelity": { "score": 94.8, "meanDelta": 13.0, "changedPct": 6.2 }
+  } }
 ```
+
+`reference` is optional metadata added by PDF/Office imports when a local source
+render is available. It is ignored by all export renderers; it powers the
+Design-mode Blueprint/Original/Overlay/Diff view and the `importFidelity`
+summary. Reference image assets are served from the authenticated
+`/import-files/` route. Figma frames also carry a top-level `sourceId` with the
+original Figma node id for reference/fidelity mapping. Single-frame `.fig`
+files can attach the embedded thumbnail as a reference.
 
 Presets (w×h px): slide-16x9 1280×720 · slide-4x3 960×720 · letter 816×1056 ·
 letter-landscape 1056×816 · a4 794×1123 · a4-landscape 1123×794 · web 1440×900 ·
