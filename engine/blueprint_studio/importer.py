@@ -1035,6 +1035,136 @@ def _parse_pdf_stream_texts(stream: bytes, page_h_pt: float) -> list[dict[str, A
     return items
 
 
+def _import_pdf_with_pdfium(
+    filename: str,
+    data: bytes,
+    report: list[str],
+    stats: dict[str, int] | None = None,
+) -> list[dict[str, Any]] | None:
+    """Extract positioned PDF text objects with pypdfium2.
+
+    The pure-Python fallback only sees literal text in page content streams. It
+    misses text inside Form XObjects, complex font encodings, and many modern
+    exporter PDFs. PDFium handles those structures and is already required for
+    source-reference rendering, so prefer it whenever it is available.
+    """
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return None
+
+    _stats = stats if stats is not None else {}
+    try:
+        pdf = pdfium.PdfDocument(data)
+    except Exception:
+        return None
+
+    frames: list[dict[str, Any]] = []
+    total_nodes = 0
+    empty_pages: list[int] = []
+    try:
+        text_type = int(getattr(pdfium.raw, "FPDF_PAGEOBJ_TEXT", 1))
+        for idx in range(len(pdf)):
+            page = pdf[idx]
+            pw_pt, ph_pt = page.get_size()
+            pw = max(320, round(float(pw_pt) * PT_TO_PX))
+            ph = max(240, round(float(ph_pt) * PT_TO_PX))
+            frame = _make_frame(
+                name=f"Page {idx + 1}",
+                x=idx * (pw + 80),
+                y=0,
+                w=pw,
+                h=ph,
+                role="page" if ph >= pw else "slide",
+                preset="letter" if abs(pw - 816) < 25 else "custom",
+            )
+            page_nodes = 0
+            try:
+                textpage = page.get_textpage()
+                objects = page.get_objects(
+                    filter=[text_type],
+                    max_depth=15,
+                    textpage=textpage,
+                )
+                for obj in objects:
+                    try:
+                        text = str(obj.extract() or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+                        if not text:
+                            continue
+                        left, bottom, right, top = (float(v) for v in obj.get_bounds())
+                        size_pt = abs(float(obj.get_font_size() or 0))
+                    except Exception:
+                        continue
+                    x_px = max(0, round(left * PT_TO_PX))
+                    y_px = max(0, round((float(ph_pt) - top) * PT_TO_PX))
+                    w_px = max(24, round((right - left) * PT_TO_PX))
+                    h_px = max(18, round((top - bottom) * PT_TO_PX))
+                    if x_px >= pw or y_px >= ph:
+                        continue
+                    w_px = min(w_px, pw - x_px)
+                    h_px = min(h_px, ph - y_px)
+                    font_size = max(8, min(96, round(size_pt * PT_TO_PX) if size_pt > 0 else round(h_px * 0.8)))
+                    font_name = ""
+                    bold = False
+                    try:
+                        font = obj.get_font()
+                        if font is not None:
+                            font_name = str(font.get_base_name() or "")
+                            weight = int(font.get_weight() or 0)
+                            lowered = font_name.lower()
+                            bold = weight >= 600 or any(token in lowered for token in ("bold", "black", "heavy"))
+                    except Exception:
+                        pass
+                    frame["children"].append(
+                        _base_node(
+                            "text",
+                            name=text.splitlines()[0][:28],
+                            x=x_px,
+                            y=y_px,
+                            w=w_px,
+                            h=h_px,
+                            text=text,
+                            fontFamily=font_name or None,
+                            fontSize=font_size,
+                            fontWeight=700 if bold else 400,
+                            color="token:text",
+                        )
+                    )
+                    page_nodes += 1
+                    total_nodes += 1
+            except Exception as exc:
+                report.append(f"Warning: pypdfium2 could not read page {idx + 1}: {exc}")
+            if page_nodes == 0:
+                empty_pages.append(idx + 1)
+            frames.append(frame)
+    finally:
+        close = getattr(pdf, "close", None)
+        if callable(close):
+            close()
+
+    if not frames:
+        return None
+    report.append(
+        f"Imported PDF: {len(frames)} page(s), {total_nodes} positioned text layer(s) "
+        "using pypdfium2 text objects."
+    )
+    if total_nodes == 0:
+        _stats["approximated"] = _stats.get("approximated", 0) + len(frames)
+        report.append(
+            "Warning: PDF had no extractable text streams or text objects on any page (may be scanned images); "
+            "route through OCR or rebuild manually."
+        )
+    elif empty_pages:
+        _stats["approximated"] = _stats.get("approximated", 0) + len(empty_pages)
+        joined = ", ".join(str(p) for p in empty_pages)
+        report.append(f"Warning: PDF page(s) {joined} had no extractable text.")
+    report.append(
+        "Warning (PDF fidelity): pypdfium2 extracts text objects and positions; vector drawings, "
+        "embedded images, table cell structure, annotations, and scanned pages are not rebuilt as editable objects."
+    )
+    return [{"id": _uid("pg"), "name": Path(filename).stem, "nodes": frames}]
+
+
 def _import_pdf(
     filename: str,
     data: bytes,
@@ -1042,7 +1172,10 @@ def _import_pdf(
     stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     _stats = stats if stats is not None else {}
-    # Parse PDF objects to map Pages -> MediaBox & Contents streams
+    pdfium_frames = _import_pdf_with_pdfium(filename, data, report, stats)
+    if pdfium_frames is not None:
+        return pdfium_frames
+    # Fallback: parse PDF objects to map Pages -> MediaBox & Contents streams
     obj_map: dict[int, bytes] = {}
     for m in re.finditer(rb"(\d+)\s+\d+\s+obj\b(.*?)\bendobj", data, flags=re.S):
         obj_map[int(m.group(1))] = m.group(2)

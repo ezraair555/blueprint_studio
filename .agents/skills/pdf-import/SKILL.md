@@ -5,9 +5,11 @@ description: Import text-based PDF pages into editable Blueprint Studio page or 
 
 # PDF import
 
-Extract editable text from PDF content streams and retain a rendered source
+Extract editable text from PDF text objects and retain a rendered source
 page for comparison. PDF is a fixed-layout format; the importer does not
-reconstruct its drawing or table semantics.
+reconstruct its drawing or table semantics. Text extraction uses
+`pypdfium2` (PDFium) first, with a legacy content-stream parser only as a
+fallback.
 
 ## Use when
 
@@ -17,24 +19,28 @@ reconstruct its drawing or table semantics.
 
 For scanned/image-only PDFs, OCR first and import the OCR-produced text-based
 PDF or rebuild the layout. Do not represent a blank frame as a successful
-import. Encrypted PDFs and CID/ToUnicode/custom-encoded fonts may not extract
-correctly.
+import. Encrypted PDFs and fonts PDFium cannot decode may still fail.
 
 ## Editable output and limits
 
-Editable: one frame per PDF page matching `/MediaBox`, role `page` or `slide`
-based on aspect ratio, and positioned text layers with font size/basic bold
-from uncompressed or `FlateDecode` `BT ... ET` streams.
+Editable: one frame per PDF page matching the PDF page size, role `page` or
+`slide` based on aspect ratio, and positioned text objects with font family,
+font size, and basic bold detection. PDFium recursively reads text in Form
+XObjects, so modern exporter PDFs that hide text from a raw content-stream
+parser are supported.
 
 Not preserved: vector drawings, embedded images, table cell structure, charts,
-annotations/form fields, complex font encodings, encryption, and scanned/OCR
-content. Table cells commonly appear as independent text runs. Widths/heights
-are estimated from font size and character count.
+annotations/form fields, encryption, and scanned/OCR content. Table cells
+commonly appear as independent text runs. Widths/heights come from PDFium's
+text-object bounds; complex layouts still need manual cleanup.
 
 ## Workflow
 
 1. Preflight for extractable text. If every page produces a blank frame or a
-   "no extractable text" warning, stop and report the OCR requirement.
+   "no extractable text streams or text objects" warning, stop and report the
+   OCR requirement. A report mentioning only the legacy `Pure-Python`
+   content-stream warning means `pypdfium2` was unavailable or failed; install
+   it before falling back to manual rebuild.
 2. Import from the repository root. The CLI supports `--reference` for
    `pypdfium2` source rendering and fidelity comparison in one command:
 
@@ -99,6 +105,8 @@ are estimated from font size and character count.
 
 - `agent validate` returns `ok: true` with the expected frame count.
 - No blank frame is presented as successfully imported scanned content.
+- The report confirms `pypdfium2 text objects` for born-digital PDFs (or the
+  legacy fallback is explicitly identified).
 - Extracted reading order and encoding are usable; garbled text is reported.
 - Reference pages and compared frames match, or the cap/gap is disclosed.
 - PDF proof page count/size and extracted text match expectations.
@@ -106,8 +114,9 @@ are estimated from font size and character count.
 ## Output contract
 
 Return staged blueprint path, page/frame roles and sizes, extracted text node
-count, scanned/encoding warnings, reference/fidelity coverage, validation and
-PDF proof evidence, and table/image/manual rebuild work.
+count, extraction engine (pypdfium2 or legacy fallback), scanned/encoding
+warnings, reference/fidelity coverage, validation and PDF proof evidence, and
+table/image/manual rebuild work.
 
 See [smart-import](../smart-import/SKILL.md) for common staging/re-import rules
 and the [fidelity matrix](../../../docs/IMPORT_EDITING.md) for PDF limits.
