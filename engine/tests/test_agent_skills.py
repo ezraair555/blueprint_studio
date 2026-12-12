@@ -17,6 +17,7 @@ EXPECTED = {
     "pdf-import",
     "figma-import",
     "xlsx-import",
+    "slide-dataflow-infer",
 }
 
 

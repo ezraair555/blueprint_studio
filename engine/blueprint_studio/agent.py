@@ -33,6 +33,7 @@ from typing import Any, Iterable, Sequence
 from . import SCHEMA_ID, __version__
 from .bind import apply_bindings
 from .blocks import insert_block, list_blocks, save_block
+from .dataflow_infer import infer_dataflow as _infer_dataflow
 from .bundle import build_bundle_dir, build_bundle_zip
 from .governance import GovernanceError, build_checklist, build_tasks, load_constitution
 from .importer import import_figma_remote, import_local_file, resolve_figma_token
@@ -431,6 +432,7 @@ def describe() -> dict[str, Any]:
             "workflow_run": "Run a workflow (optional AI answers, pipeline, binding, render) and emit run_manifest.json.",
             "ai_prompts": "Collect all aiText.enabled writing prompts from a blueprint in document order.",
             "ai_apply": "Apply AI answers to existing aiText.enabled nodes without mutating layout or prompts.",
+            "infer_dataflow": "Infer Data Flow extract/publish nodes from slide charts, tables, KPIs, and numbers and link bindings/metrics.",
             "workflow_verify": "Verify workflow_manifest.json and/or run_manifest.json SHA-256 digests.",
             "import": "Import a local document or Figma file (.pptx/.docx/.xlsx/.csv/.html/.pdf/.fig/.svg/.json) into an editable blueprint.",
             "figma_import": "Import a local .fig, .svg, or Figma-exported .json file into a blueprint.",
@@ -1306,6 +1308,39 @@ def template_load(workspace_dir: str | Path, template_id: str) -> dict[str, Any]
         return _error("template_load", exc)
 
 
+def infer_dataflow(
+    source: str | Path | dict[str, Any],
+    *,
+    out: str | Path | None = None,
+    base_dir: str | Path | None = None,
+    overwrite: bool = False,
+    link_metrics: bool = True,
+) -> dict[str, Any]:
+    """Infer Data Flow nodes/edges and bind slide charts, tables, KPIs, and numbers."""
+    try:
+        bp, bp_path = _load_source(source)
+        eff_base = Path(base_dir).expanduser().resolve() if base_dir is not None else _base_dir(bp_path)
+        updated, report = _infer_dataflow(
+            bp,
+            base_dir=eff_base,
+            overwrite=overwrite,
+            link_metrics=link_metrics,
+        )
+        if out is not None:
+            out_path = Path(out).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            save_json(out_path, updated)
+        return {
+            "ok": True,
+            "action": "infer_dataflow",
+            "blueprint": updated,
+            "report": report,
+            "out": str(Path(out).expanduser().resolve()) if out is not None else None,
+        }
+    except Exception as exc:
+        return _error("infer_dataflow", exc)
+
+
 def run(action: str, **kwargs: Any) -> dict[str, Any]:
     """Dispatch a single agent action and return a structured result."""
     try:
@@ -1489,6 +1524,14 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 kwargs["workspace_dir"],
                 after=kwargs.get("after"),
                 base_dir=kwargs.get("base_dir") or (path.parent if path else None),
+            )
+        if action == "infer_dataflow":
+            return infer_dataflow(
+                kwargs["blueprint"],
+                out=kwargs.get("out"),
+                base_dir=kwargs.get("base_dir"),
+                overwrite=bool(kwargs.get("overwrite", False)),
+                link_metrics=bool(kwargs.get("link_metrics", True)),
             )
         raise ValueError(f"Unknown action {action!r}; expected one of {', '.join(ACTION_NAMES)}")
     except KeyError as exc:
@@ -1775,6 +1818,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_bins.add_argument("--after", default=None, help="Existing node id to wire the block's input from")
     p_bins.add_argument("--base-dir", default=None, help="Base directory for relative data paths")
     p_bins.add_argument("--out", default=None, help="Write the updated blueprint here")
+
+    p_inf = sub.add_parser("infer-dataflow", aliases=["infer_dataflow"], parents=[common], help="Infer Data Flow items and bindings from slide charts, tables, KPIs, and numbers.")
+    p_inf.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_inf.add_argument("--out", default=None, help="Write the updated blueprint here")
+    p_inf.add_argument("--base-dir", default=None, help="Base directory containing data/ files")
+    p_inf.add_argument("--overwrite", action="store_true", help="Replace existing bind links")
+    p_inf.add_argument("--no-metrics", action="store_true", help="Skip adding certified metrics for slide text numbers")
+    p_inf.set_defaults(action="infer_dataflow")
     return parser
 
 
@@ -1966,6 +2017,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 Path(args.out).write_text(
                     json.dumps(result.pop("blueprint"), indent=2) + "\n", encoding="utf-8"
                 )
+        elif action in {"infer-dataflow", "infer_dataflow"}:
+            result = run(
+                "infer_dataflow",
+                blueprint=args.blueprint,
+                out=args.out,
+                base_dir=args.base_dir,
+                overwrite=bool(args.overwrite),
+                link_metrics=not bool(args.no_metrics),
+            )
+            if result.get("ok") and not args.out and result.get("blueprint"):
+                result.pop("blueprint", None)
+            elif result.get("ok") and args.out:
+                result.pop("blueprint", None)
         else:  # pragma: no cover - argparse enforces choices
             raise ValueError(f"Unknown action {action!r}")
     except Exception as exc:

@@ -22,6 +22,12 @@ follow in the requested order:
 not yet known or when an import needs the common staging, validation, and
 handoff contract.
 
+## Data Flow & Binding Skills
+
+- [slide-dataflow-infer](slide-dataflow-infer/SKILL.md) — Infer Data Flow nodes
+  (`extract`, `transform`, `publish`) from charts, tables, KPIs, and numbers on
+  slides/pages and link (`bind` and `metrics`) slide layers to those datasets.
+
 ## Shared conventions
 
 - Prefer the first-class CLI (`PYTHONPATH=engine python -m blueprint_studio import <file> [--reference] [--save-source] [--json]` or `figma import|url`) or the underlying Python API.
