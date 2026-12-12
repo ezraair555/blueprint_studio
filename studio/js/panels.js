@@ -878,7 +878,11 @@
         <div class="section-head"><span>Enabled Formats</span></div>
         ${['pdf', 'pptx', 'docx', 'xlsx', 'html', 'markdown'].map(fmt => `
           <label class="check"><input type="checkbox" data-out="${fmt}" ${out[fmt] && out[fmt].enabled ? 'checked' : ''} /> <b>${fmt.toUpperCase()}</b></label>`).join('')}
+        ${(BP.state.projectFolder && BP.state.projectFolder.name)
+          ? `<div class="hint" style="margin-top:8px">Build destination: <code>${U.esc(BP.state.projectFolder.name)}/output/</code></div>`
+          : ''}
         <button class="btn primary block" id="e-build" style="margin-top:10px">${BP.icon('play', true)}Build all enabled</button>
+        <button class="btn block" id="e-dl-folder" style="margin-top:6px">${BP.icon('folder', true)}Download outputs to folder…</button>
         <button class="btn block" id="e-bundle" style="margin-top:6px">${BP.icon('download', true)}Download standalone .zip</button>
       </div>
       <div class="section">
@@ -891,6 +895,8 @@
     box.querySelectorAll('[data-out]').forEach(el => el.onchange = () => { out[el.dataset.out] = { enabled: el.checked }; BP.commit('Outputs'); });
     box.querySelector('#e-build').onclick = () => { BP.app.switchWorkspace('blueprint'); BP.blueprint.renderOutputs(); };
     box.querySelector('#e-bundle').onclick = () => BP.blueprint.downloadBundle();
+    const eFolder = box.querySelector('#e-dl-folder');
+    if (eFolder) eFolder.onclick = () => BP.blueprint.downloadOutputsToFolder();
   }
 
   // ---------------------------------------------------------------- modal editors (table, chart, image)

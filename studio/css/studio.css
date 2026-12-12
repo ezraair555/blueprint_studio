@@ -105,6 +105,13 @@ svg.i.sm { width: 13px; height: 13px; }
 .build-progress-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width .22s ease; }
 .build-progress.error .build-progress-fill { background: var(--danger); }
 .build-progress-label { font-size: 9px; line-height: 1.1; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+.folder-pill { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border-2); background: var(--panel-2); color: var(--text-2); font-size: 11px; max-width: 170px; white-space: nowrap; }
+.folder-pill:hover { background: var(--panel-3); color: var(--text); }
+.folder-pill .lbl { overflow: hidden; text-overflow: ellipsis; }
+.data-file-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; max-height: 140px; overflow-y: auto; }
+.data-file-btn { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 11px; text-align: left; }
+.data-file-btn:hover { border-color: var(--accent); background: var(--panel-3); }
+.data-file-btn .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; font-family: var(--mono); font-size: 10.5px; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: var(--radius); border: 1px solid var(--border-2); background: var(--panel-2); color: var(--text); font-weight: 500; white-space: nowrap; }
 .btn:hover { background: var(--panel-3); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }

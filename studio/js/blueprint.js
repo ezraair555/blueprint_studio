@@ -190,6 +190,15 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
       };
       lastQa = res.qa || null;
       lastMetrics = res.metrics || null;
+      if (BP.folders && BP.state.projectFolder && BP.state.projectFolder.handle && BP.state.projectFolder.saveOutputsToFolder) {
+        if (BP.buildProgress) BP.buildProgress.update(94, 'Saving to output/…');
+        try {
+          const savedOut = await BP.folders.saveOutputsToProjectOutput(res.outputs || []);
+          if (savedOut.saved) lastBuild.log.push(`[folder] Saved ${savedOut.saved} file(s) to ${savedOut.folderName}/`);
+        } catch (ferr) {
+          lastBuild.log.push(`[folder] Warning: ${ferr.message}`);
+        }
+      }
       B.renderLeft();
       if (BP.buildProgress) BP.buildProgress.finish(`Built ${(res.outputs || []).length} file(s)`);
       BP.toast(`Workflow built ${(res.outputs || []).length} output file(s)`);
@@ -295,6 +304,15 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
       lastBuild = res;
       lastQa = res.qa || null;
       lastMetrics = res.metrics || null;
+      if (BP.folders && BP.state.projectFolder && BP.state.projectFolder.handle && BP.state.projectFolder.saveOutputsToFolder) {
+        if (BP.buildProgress) BP.buildProgress.update(94, 'Saving to output/…');
+        try {
+          const savedOut = await BP.folders.saveOutputsToProjectOutput(res.outputs || []);
+          if (savedOut.saved) res.log.push(`[folder] Saved ${savedOut.saved} file(s) to ${savedOut.folderName}/`);
+        } catch (ferr) {
+          res.log.push(`[folder] Warning: ${ferr.message}`);
+        }
+      }
       B.renderLeft();
       if (BP.buildProgress) BP.buildProgress.finish(`Built ${(res.outputs || []).length} file(s)`);
       BP.toast(`Built ${(res.outputs || []).length} output file(s)`);
@@ -305,6 +323,16 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
       if (btn) btn.disabled = false;
       if (topBtn) topBtn.disabled = false;
     }
+  };
+
+  B.downloadOutputsToFolder = async function (opts) {
+    if (!BP.folders) return;
+    const outs = (lastBuild && lastBuild.outputs) || [];
+    if (!outs.length) {
+      BP.toast('Build outputs first before saving to a folder', true);
+      return;
+    }
+    return await BP.folders.downloadOutputsToFolder(outs, opts);
   };
 
   B.downloadBundle = async function () {
@@ -551,14 +579,20 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
       ['html', 'HTML (Standalone)'],
       ['markdown', 'BLUEPRINT.md']
     ];
+    const pf = BP.state.projectFolder || {};
+    const destHtml = pf.name
+      ? `<div class="hint" style="margin-bottom:6px">Build destination: <code>${U.esc(pf.name)}/output/</code></div>
+         <label class="check" style="margin-bottom:8px"><input type="checkbox" id="bp-save-out-folder" ${pf.saveOutputsToFolder !== false ? 'checked' : ''} /> Save built outputs to <code>output/</code></label>`
+      : '';
     const outsHtml = lastBuild && lastBuild.outputs ? `
       <div class="out-list" style="margin-top:10px">
-        ${lastBuild.outputs.map(o => `<div class="out">
+        ${lastBuild.outputs.map((o, idx) => `<div class="out">
           <span class="badge">${U.esc(o.format)}</span>
           ${o.url
             ? `<a class="grow" href="${U.esc(BP.state.engine.base + o.url)}" target="_blank" download="${U.esc(o.file)}">${U.esc(o.file)}</a>`
             : `<span class="grow mono">${U.esc(o.file || o.path || '')}</span>`}
           <span class="muted mono">${Math.max(1, Math.round((o.bytes || 0) / 1024))} KB</span>
+          ${o.url ? `<button class="icon-btn" data-dl-one="${idx}" title="Save ${U.esc(o.file)} to folder">${BP.icon('folder', true)}</button>` : ''}
         </div>`).join('')}
       </div>
       ${lastBuild.log && lastBuild.log.length ? `<pre class="log" style="margin-top:8px">${U.esc(lastBuild.log.join('\n'))}</pre>` : ''}
@@ -574,9 +608,11 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
           }).join('')}
         </div>
         <label class="check" style="margin-bottom:8px"><input type="checkbox" id="bp-run-pipe" checked /> Run ELT pipeline &amp; apply bindings</label>
+        ${destHtml}
         <div class="row">
           <button class="btn primary grow" id="bp-btn-build">${BP.icon('play', true)}Build Selected</button>
-          <button class="btn" id="bp-btn-zip" title="Download standalone runnable .zip">${BP.icon('download', true)}.ZIP Bundle</button>
+          <button class="btn" id="bp-btn-dl-folder" title="Download built outputs to a folder">${BP.icon('folder', true)}To Folder…</button>
+          <button class="btn" id="bp-btn-zip" title="Download standalone runnable .zip">${BP.icon('download', true)}.ZIP</button>
         </div>
         ${outsHtml}
       </div>
@@ -664,6 +700,18 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     box.querySelectorAll('[data-bo]').forEach(el => el.onchange = () => { d.outputs[el.dataset.bo] = { enabled: el.checked }; BP.commit('Outputs'); });
     box.querySelector('#bp-btn-build').onclick = B.renderOutputs;
     box.querySelector('#bp-btn-zip').onclick = B.downloadBundle;
+    const dlFolderBtn = box.querySelector('#bp-btn-dl-folder');
+    if (dlFolderBtn) dlFolderBtn.onclick = () => B.downloadOutputsToFolder();
+    const saveOutChk = box.querySelector('#bp-save-out-folder');
+    if (saveOutChk) saveOutChk.onchange = () => {
+      if (BP.state.projectFolder) BP.state.projectFolder.saveOutputsToFolder = saveOutChk.checked;
+    };
+    box.querySelectorAll('[data-dl-one]').forEach(btn => {
+      btn.onclick = () => {
+        const out = lastBuild && lastBuild.outputs && lastBuild.outputs[Number(btn.dataset.dlOne)];
+        if (out && BP.folders) BP.folders.downloadSingleToFolder(out);
+      };
+    });
     box.querySelector('#bp-btn-wf-prepare').onclick = B.prepareWorkflow;
     box.querySelector('#bp-btn-wf-run').onclick = B.runWorkflow;
     box.querySelector('#bp-btn-ai-prompts').onclick = B.exportAiPrompts;
@@ -763,5 +811,6 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     document.getElementById('btn-bp-regen').onclick = () => { B.generateFiles(); BP.toast('Regenerated blueprint files'); };
     document.getElementById('btn-bp-copy').onclick = () => U.copy(files[activeFile] || '', activeFile);
     document.getElementById('btn-bp-dl').onclick = () => U.download(files[activeFile] || '', activeFile);
+    BP.on('projectFolder', () => { if (BP.state.ui.ws === 'blueprint') B.renderLeft(); });
   };
 })();

@@ -725,22 +725,110 @@
     return hits;
   }
 
+  function dataFilesPickerHtml(currentPath, targetKey, exts) {
+    const pf = BP.state.projectFolder || {};
+    const files = (pf.dataFiles || []).filter(f => !exts || exts.some(ext => f.toLowerCase().endsWith(ext)));
+    if (!files.length) return '';
+    return `<div class="field"><label>Project <code>data/</code> files</label>
+      <select class="inp mono" data-pick-data="${U.esc(targetKey)}">
+        <option value="">— Choose from data/ folder —</option>
+        ${files.map(f => `<option value="${U.esc(f)}" ${currentPath === f ? 'selected' : ''}>${U.esc(f)}</option>`).join('')}
+      </select></div>`;
+  }
+
+  function opForDataFile(relPath) {
+    const lower = String(relPath || '').toLowerCase();
+    if (lower.endsWith('.parquet')) return 'parquet';
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) return 'excel';
+    if (lower.endsWith('.json')) return 'json';
+    if (lower.endsWith('.duckdb') || lower.endsWith('.db')) return 'duckdb';
+    return 'csv';
+  }
+
+  F.renderDataFiles = function () {
+    const box = document.getElementById('flow-data-section');
+    if (!box) return;
+    const pf = BP.state.projectFolder || {};
+    const files = pf.dataFiles || [];
+    const folderLabel = pf.name ? `<code>${U.esc(pf.name)}/data</code>` : '<code>data/</code>';
+    box.innerHTML = `
+      <div class="section-head">
+        <span>Data Folder (${files.length})</span>
+        <div class="row" style="gap:4px">
+          <button class="btn sm" id="flow-rescan-data" title="Rescan data/ workflow files">${BP.icon('refresh', true)}</button>
+          <button class="btn sm" id="flow-open-folder" title="Open Project Folder">${BP.icon('folder', true)}</button>
+        </div>
+      </div>
+      ${files.length
+        ? `<div class="hint">Click a file from ${folderLabel} to use in Data Flow:</div>
+           <div class="data-file-list">${files.map(f => `<button class="data-file-btn" data-use-data="${U.esc(f)}" title="Use ${U.esc(f)}"><span class="name">${U.esc(f)}</span><span>+</span></button>`).join('')}</div>`
+        : `<div class="hint">No files found in ${folderLabel}. Open a Project Folder with a <code>data/</code> subfolder.</div>`}
+    `;
+    const rescanBtn = box.querySelector('#flow-rescan-data');
+    if (rescanBtn) rescanBtn.onclick = () => BP.folders && BP.folders.rescanDataFolder();
+    const openBtn = box.querySelector('#flow-open-folder');
+    if (openBtn) openBtn.onclick = () => BP.folders && BP.folders.openProjectFolder();
+    box.querySelectorAll('[data-use-data]').forEach(btn => {
+      btn.onclick = () => {
+        const rel = btn.dataset.useData;
+        const p = ensurePipeline();
+        const sel = (p.nodes || []).find(n => n.id === BP.state.ui.flowSel && n.kind === 'extract' && ['csv', 'parquet', 'excel', 'json', 'duckdb'].includes(n.op));
+        if (sel) {
+          sel.config = sel.config || {};
+          if (sel.op === 'duckdb') sel.config.database = rel;
+          else sel.config.path = rel;
+          BP.commit('Use data folder file');
+          F.render();
+          BP.toast(`Updated ${sel.name} → ${rel}`);
+          return;
+        }
+        const op = opForDataFile(rel);
+        const def = PALETTE.find(x => x.kind === 'extract' && x.op === op);
+        const baseName = rel.split('/').pop().replace(/\.[^.]+$/, '');
+        const cfg = def ? Object.assign({}, def.def()) : {};
+        if (op === 'duckdb') cfg.database = rel;
+        else cfg.path = rel;
+        const x = 60 + ((p.nodes || []).length % 3) * 30;
+        const y = 70 + ((p.nodes || []).length % 6) * 84;
+        const node = {
+          id: U.uid('fn'),
+          kind: 'extract',
+          op,
+          name: U.ident(baseName || op),
+          x,
+          y,
+          note: '',
+          config: cfg
+        };
+        p.nodes.push(node);
+        setFlowSelection([node.id], node.id);
+        BP.commit('Add extract from data folder');
+        F.render();
+        BP.toast(`Added extract node for ${rel}`);
+      };
+    });
+  };
+
   function configFieldsHtml(n) {
     const c = (n.config = n.config || {});
     if (n.op === 'csv') {
-      return `<div class="field"><label>CSV path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.csv" /></div>
+      return dataFilesPickerHtml(c.path || '', 'path', ['.csv', '.tsv']) +
+        `<div class="field"><label>CSV path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.csv" /></div>
         <div class="grid2"><div class="field"><label>Delimiter</label><input class="inp mono" data-ck="delimiter" value="${U.esc(c.delimiter || ',')}" /></div>
         <label class="check" style="margin-top:16px"><input type="checkbox" data-cb="header" ${c.header !== false ? 'checked' : ''} /> Header row</label></div>`;
     }
     if (n.op === 'parquet' || n.op === 'json' || n.op === 'write_csv' || n.op === 'write_parquet' || n.op === 'write_excel') {
-      return `<div class="field"><label>File path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="out/result" /></div>`;
+      const pickHtml = n.kind === 'extract' ? dataFilesPickerHtml(c.path || '', 'path', n.op === 'parquet' ? ['.parquet'] : ['.json']) : '';
+      return pickHtml + `<div class="field"><label>File path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="out/result" /></div>`;
     }
     if (n.op === 'excel') {
-      return `<div class="field"><label>Workbook path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.xlsx" /></div>
+      return dataFilesPickerHtml(c.path || '', 'path', ['.xlsx', '.xls']) +
+        `<div class="field"><label>Workbook path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.xlsx" /></div>
         <div class="field"><label>Sheet name (blank = first sheet)</label><input class="inp" data-ck="sheet" value="${U.esc(c.sheet || '')}" placeholder="Sheet1" /></div>`;
     }
     if (n.op === 'duckdb') {
-      return `<div class="field"><label>DuckDB database path</label><input class="inp mono" data-ck="database" value="${U.esc(c.database || '')}" placeholder="data/warehouse.duckdb" /></div>
+      return dataFilesPickerHtml(c.database || '', 'database', ['.duckdb', '.db']) +
+        `<div class="field"><label>DuckDB database path</label><input class="inp mono" data-ck="database" value="${U.esc(c.database || '')}" placeholder="data/warehouse.duckdb" /></div>
         <div class="field"><label>Table (used when query is blank)</label><input class="inp mono" data-ck="table" value="${U.esc(c.table || '')}" placeholder="my_table" /></div>
         <div class="field"><label>SQL query (optional)</label><textarea class="inp mono" rows="5" data-ck="query" placeholder="SELECT * FROM my_table WHERE ...">${U.esc(c.query || '')}</textarea></div>
         <div class="hint">The file is opened read-only. Paths are relative to the blueprint workspace.</div>`;
@@ -846,6 +934,16 @@
       const cardText = document.querySelector(`#flow-nodes [data-fbody="${CSS.escape(n.id)}"] .fbt`);
       if (cardText) cardText.textContent = summaryText(n);
     };
+    root.querySelectorAll('[data-pick-data]').forEach(el => {
+      el.onchange = () => {
+        if (!el.value) return;
+        c[el.dataset.pickData] = el.value;
+        BP.commit('Select data file');
+        F.renderNodes();
+        F.renderInspector();
+        F.refreshCode();
+      };
+    });
     root.querySelectorAll('[data-ck]').forEach(el => {
       el.oninput = () => { c[el.dataset.ck] = el.value; updateCardBadge(); };
       el.onchange = () => { c[el.dataset.ck] = el.value; BP.commit('Flow config'); F.renderNodes(); F.refreshCode(); };
@@ -1239,6 +1337,7 @@
   };
 
   F.render = function () {
+    F.renderDataFiles();
     F.renderNodes();
     F.renderEdges();
     F.renderInspector();
@@ -1327,5 +1426,7 @@
       document.getElementById('flow-drawer').classList.toggle('collapsed');
     };
     BP.on('doc', () => { if (BP.state.ui.ws === 'flow') F.render(); });
+    BP.on('projectFolder', () => { F.renderDataFiles(); if (BP.state.ui.ws === 'flow') F.renderInspector(); });
+    F.renderDataFiles();
   };
 })();

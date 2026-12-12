@@ -185,6 +185,42 @@ def test_server_endpoints_smoke(tmp_path: Path):
         st, zraw, headers = _req(base_url, "/api/bundle", {"blueprint": bp}, token=token)
         assert st == 200
         assert zraw[:2] == b"PK"
+
+        # 8. Project folder static assets & data/ sync endpoints
+        st, fld_js, headers = _req(base_url, "/js/folders.js", token=token)
+        assert st == 200
+        assert headers.get("Cache-Control") == "no-store"
+        assert b"BP.folders" in fld_js
+        assert b"id=\"project-folder-pill\"" in idx_raw
+        assert b"id=\"flow-data-section\"" in idx_raw
+
+        csv_b64 = base64.b64encode(b"region,sales\nEast,420\nWest,580\n").decode("ascii")
+        st, raw, _ = _req(
+            base_url,
+            "/api/project-folder/sync-data",
+            {"files": [{"path": "data/sales.csv", "data": csv_b64}]},
+            token=token,
+        )
+        assert st == 200
+        sync_out = json.loads(raw)
+        assert "data/sales.csv" in sync_out["synced"]
+        assert "data/sales.csv" in sync_out["dataFiles"]
+
+        st, raw, _ = _req(base_url, "/api/project-folder/data-files", token=token)
+        assert st == 200
+        assert "data/sales.csv" in json.loads(raw)["dataFiles"]
+
+        # Path traversal in sync-data must be rejected
+        try:
+            _req(
+                base_url,
+                "/api/project-folder/sync-data",
+                {"files": [{"path": "../escape.csv", "data": csv_b64}]},
+                token=token,
+            )
+            raise AssertionError("Expected traversal rejection")
+        except Exception as exc:
+            assert "400" in str(exc) or "403" in str(exc)
     finally:
         srv.shutdown()
         srv.server_close()

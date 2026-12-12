@@ -17,6 +17,7 @@
     <button class="menu-btn" id="btn-edit-menu" title="Edit menu"><span>Edit</span><span data-icon="chevron-down" data-sm></span></button>
     <button class="btn sm" id="btn-import-doc" title="Upload an existing PDF, PPTX, DOCX, XLSX, CSV or HTML file to start designing"><span data-icon="upload" data-sm></span>Import File</button>
     <input id="project-name" spellcheck="false" title="Project name" />
+    <button class="folder-pill hidden" id="project-folder-pill" title="Active project folder — click to manage"><span data-icon="folder" data-sm></span><span class="lbl"></span></button>
 
     <nav class="ws-tabs" aria-label="Workspaces">
       <button class="ws-tab" data-ws="flow"><span data-icon="git-branch"></span>Data Flow</button>
@@ -87,6 +88,7 @@
     <!-- ================= DATA FLOW (ELT) ================= -->
     <section class="ws hidden" id="ws-flow">
       <aside class="panel left">
+        <div class="section" id="flow-data-section"></div>
         <div class="section"><div class="section-head"><span>ELT Nodes</span></div><div class="hint">Click to add. Drag from a node's right port to another node's left port to connect. Edges run in creation order (first = left input).</div></div>
         <div class="section grow scroll" id="flow-palette"></div>
       </aside>
@@ -175,9 +177,11 @@
 
   <div id="toasts"></div>
   <input type="file" id="open-file-input" accept=".json" class="hidden" />
+  <input type="file" id="open-folder-input" webkitdirectory directory multiple class="hidden" />
   <input type="file" id="image-file-input" accept="image/*" class="hidden" />
 
   <script src="js/core.js"></script>
+  <script src="js/folders.js"></script>
   <script src="js/render.js"></script>
   <script src="js/canvas.js"></script>
   <script src="js/textbar.js"></script>
