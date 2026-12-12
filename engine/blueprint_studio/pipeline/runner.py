@@ -280,6 +280,30 @@ def _sql_ident(value: str) -> str:
     return '"' + str(value).replace('"', '""') + '"'
 
 
+def _clean_col_name(name: Any) -> str:
+    raw = str(name if name is not None else "").strip()
+    raw = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw)
+    raw = re.sub(r"[^a-zA-Z0-9]+", "_", raw).strip("_").lower()
+    if not raw:
+        return "col"
+    if raw[0].isdigit():
+        return "col_" + raw
+    return raw
+
+
+def _apply_clean_names(df: Any) -> Any:
+    seen: dict[str, int] = {}
+    cleaned: list[str] = []
+    for col in df.columns:
+        base = _clean_col_name(col)
+        count = seen.get(base, 0) + 1
+        seen[base] = count
+        cleaned.append(base if count == 1 else f"{base}_{count}")
+    out = df.copy()
+    out.columns = cleaned
+    return out
+
+
 def _contain_path(raw: str, base_dir: Path) -> Path:
     raw_str = "" if raw is None else str(raw).strip()
     if not raw_str or "\x00" in raw_str:
@@ -432,7 +456,14 @@ def dryrun_pipeline(
                 ident = _sql_ident(rel_name)
                 if sql is not None:
                     clean_sql = sql.strip().rstrip(";").strip()
-                    con.execute(f"CREATE OR REPLACE TEMP TABLE {ident} AS SELECT * FROM ({clean_sql}) LIMIT 0")
+                    if kind == "extract" and bool(cfg.get("clean_names")):
+                        df = con.execute(f"SELECT * FROM ({clean_sql}) LIMIT 0").df()
+                        df = _apply_clean_names(df)
+                        con.register("__dryrun_tmp", df)
+                        con.execute(f"CREATE OR REPLACE TEMP TABLE {ident} AS SELECT * FROM __dryrun_tmp LIMIT 0")
+                        con.unregister("__dryrun_tmp")
+                    else:
+                        con.execute(f"CREATE OR REPLACE TEMP TABLE {ident} AS SELECT * FROM ({clean_sql}) LIMIT 0")
                 elif kind == "extract" and op == "inline":
                     cols = [str(c) for c in (cfg.get("columns") or [])]
                     rows = cfg.get("rows") or []
@@ -441,6 +472,8 @@ def dryrun_pipeline(
                         df = pd.DataFrame(sample, columns=cols).iloc[0:0]
                     else:
                         df = pd.DataFrame({c: pd.Series(dtype="object") for c in cols})
+                    if bool(cfg.get("clean_names")):
+                        df = _apply_clean_names(df)
                     con.register("__dryrun_tmp", df)
                     con.execute(f"CREATE OR REPLACE TEMP TABLE {ident} AS SELECT * FROM __dryrun_tmp LIMIT 0")
                     con.unregister("__dryrun_tmp")
@@ -451,6 +484,8 @@ def dryrun_pipeline(
                         sheet if sheet not in (None, "") else 0
                     )
                     df = pd.read_excel(path, sheet_name=sheet_arg, nrows=0)
+                    if bool(cfg.get("clean_names")):
+                        df = _apply_clean_names(df)
                     con.register("__dryrun_tmp", df)
                     con.execute(f"CREATE OR REPLACE TEMP TABLE {ident} AS SELECT * FROM __dryrun_tmp LIMIT 0")
                     con.unregister("__dryrun_tmp")
@@ -471,6 +506,8 @@ def dryrun_pipeline(
                         df = source_con.execute(f"SELECT * FROM ({q}) LIMIT 0").df()
                     finally:
                         source_con.close()
+                    if bool(cfg.get("clean_names")):
+                        df = _apply_clean_names(df)
                     con.register("__dryrun_tmp", df)
                     con.execute(f"CREATE OR REPLACE TEMP TABLE {ident} AS SELECT * FROM __dryrun_tmp LIMIT 0")
                     con.unregister("__dryrun_tmp")

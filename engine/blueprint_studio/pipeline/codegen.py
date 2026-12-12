@@ -120,6 +120,8 @@ def _emit_node_function(
         lines.append(f"    header = {header!r}")
         lines.append("    sql = f\"SELECT * FROM read_csv_auto({_sql_str(str(path))}, delim={_sql_str(delim)}, header={'true' if header else 'false'})\"")
         lines.append("    df = con.execute(sql).df()")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read CSV {{path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -127,6 +129,8 @@ def _emit_node_function(
         path = cfg.get("path", "")
         lines.append(f"    path = _resolve_input_path(_sub({_py_repr(path)}, params), base_dir, allow_glob=True)")
         lines.append("    df = con.execute(f\"SELECT * FROM read_parquet({_sql_str(str(path))})\").df()")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read Parquet {{path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -139,6 +143,8 @@ def _emit_node_function(
         else:
             lines.append(f"    sheet = {sheet if sheet not in (None, '') else 0!r}")
         lines.append("    df = pd.read_excel(path, sheet_name=sheet)")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read Excel {{path}} sheet={{sheet}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -146,6 +152,8 @@ def _emit_node_function(
         path = cfg.get("path", "")
         lines.append(f"    path = _resolve_input_path(_sub({_py_repr(path)}, params), base_dir)")
         lines.append("    df = con.execute(f\"SELECT * FROM read_json_auto({_sql_str(str(path))})\").df()")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read JSON {{path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -167,6 +175,8 @@ def _emit_node_function(
         lines.append("        df = source_con.execute(query).df()")
         lines.append("    finally:")
         lines.append("        source_con.close()")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read DuckDB {{db_path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -180,6 +190,8 @@ def _emit_node_function(
         lines.append("    engine = sqlalchemy.create_engine(conn_str)")
         lines.append("    with engine.connect() as db_conn:")
         lines.append("        df = pd.read_sql(sqlalchemy.text(query), db_conn)")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] sql_db query ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -193,6 +205,8 @@ def _emit_node_function(
         lines.append("    if isinstance(records, dict):")
         lines.append("        records = [records]")
         lines.append("    df = pd.DataFrame(records or [])")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] http_json {{url}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -203,6 +217,8 @@ def _emit_node_function(
         lines.append(f"    raw_rows = {_py_repr(rows)}")
         lines.append("    rows = [[_sub(cell, params) if isinstance(cell, str) else cell for cell in r] for r in raw_rows]")
         lines.append("    df = pd.DataFrame(rows, columns=columns)")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] inline data ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -523,6 +539,30 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "        else:",
         "            return None",
         "    return cur",
+        "",
+        "",
+        "def _clean_col_name(name: Any) -> str:",
+        "    raw = str(name if name is not None else '').strip()",
+        "    raw = re.sub(r'([a-z0-9])([A-Z])', r'\\1_\\2', raw)",
+        "    raw = re.sub(r'[^a-zA-Z0-9]+', '_', raw).strip('_').lower()",
+        "    if not raw:",
+        "        return 'col'",
+        "    if raw[0].isdigit():",
+        "        return 'col_' + raw",
+        "    return raw",
+        "",
+        "",
+        "def _apply_clean_names(df: pd.DataFrame) -> pd.DataFrame:",
+        "    seen: dict[str, int] = {}",
+        "    cleaned: list[str] = []",
+        "    for col in df.columns:",
+        "        base = _clean_col_name(col)",
+        "        count = seen.get(base, 0) + 1",
+        "        seen[base] = count",
+        "        cleaned.append(base if count == 1 else f'{base}_{count}')",
+        "    out = df.copy()",
+        "    out.columns = cleaned",
+        "    return out",
         "",
         "",
         "def _validate_df(",

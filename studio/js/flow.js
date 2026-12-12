@@ -83,18 +83,19 @@
 
   function summaryText(n) {
     const c = n.config || {};
-    if (c.path) return c.path;
-    if (c.database) return c.database + (c.table ? ' · ' + c.table : '');
-    if (c.table) return c.table;
-    if (c.url) return c.url;
+    const suffix = n.kind === 'extract' && c.clean_names ? ' · clean_names' : '';
+    if (c.path) return c.path + suffix;
+    if (c.database) return c.database + (c.table ? ' · ' + c.table : '') + suffix;
+    if (c.table) return c.table + suffix;
+    if (c.url) return c.url + suffix;
     if (c.where) return 'WHERE ' + c.where;
     if (c.groupBy) return 'BY ' + c.groupBy;
     if (c.on) return (c.how || 'left').toUpperCase() + ' ON ' + c.on;
-    if (c.sql) return c.sql.replace(/\s+/g, ' ').slice(0, 40);
+    if (c.sql) return c.sql.replace(/\s+/g, ' ').slice(0, 40) + suffix;
     if (n.op === 'validate') return `${(c.rules || []).length} rule(s) · ${c.onFail || 'warn'}`;
-    if (n.op === 'inline') return `${(c.rows || []).length} rows`;
+    if (n.op === 'inline') return `${(c.rows || []).length} rows${suffix}`;
     if (n.op === 'dataset') return 'Bound dataset';
-    return n.note || n.op;
+    return (n.note || n.op) + suffix;
   }
 
   F.mermaid = function () {
@@ -809,7 +810,20 @@
     });
   };
 
+  function extractCleanNamesHtml(n) {
+    if (!n || n.kind !== 'extract') return '';
+    const c = n.config || {};
+    return '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">' +
+      '<label class="check"><input type="checkbox" data-cb="clean_names" ' + (c.clean_names ? 'checked' : '') + ' /> <span><code>clean_names</code> (snake_case column names)</span></label>' +
+      '<button type="button" class="btn block sm" style="margin-top:6px" data-apply-clean-all>Apply clean_names to all extract cards</button>' +
+      '</div>';
+  }
+
   function configFieldsHtml(n) {
+    return _configFieldsInnerHtml(n) + extractCleanNamesHtml(n);
+  }
+
+  function _configFieldsInnerHtml(n) {
     const c = (n.config = n.config || {});
     if (n.op === 'csv') {
       return dataFilesPickerHtml(c.path || '', 'path', ['.csv', '.tsv']) +
@@ -949,8 +963,26 @@
       el.onchange = () => { c[el.dataset.ck] = el.value; BP.commit('Flow config'); F.renderNodes(); F.refreshCode(); };
     });
     root.querySelectorAll('[data-cb]').forEach(el => {
-      el.onchange = () => { c[el.dataset.cb] = el.checked; BP.commit('Flow config'); F.refreshCode(); };
+      el.onchange = () => { c[el.dataset.cb] = el.checked; BP.commit('Flow config'); F.renderNodes(); F.refreshCode(); };
     });
+    const applyCleanAll = root.querySelector('[data-apply-clean-all]');
+    if (applyCleanAll) applyCleanAll.onclick = () => {
+      const p = pipe();
+      let count = 0;
+      (p.nodes || []).forEach(node => {
+        if (node.kind === 'extract') {
+          node.config = node.config || {};
+          node.config.clean_names = true;
+          count++;
+        }
+      });
+      BP.commit('Apply clean_names to all extract cards');
+      F.renderNodes();
+      F.renderInspector();
+      F.refreshCode();
+      if (onRerender) onRerender();
+      BP.toast('Enabled clean_names on ' + count + ' extract card(s)');
+    };
     const addRule = root.querySelector('[data-add-rule]');
     if (addRule) addRule.onclick = () => { (c.rules = c.rules || []).push({ column: '', check: 'not_null', arg: '' }); BP.commit('Add rule'); F.renderNodes(); F.refreshCode(); onRerender(); };
     root.querySelectorAll('[data-rc]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.rc)].column = el.value; BP.commit('Rule'); F.refreshCode(); });
