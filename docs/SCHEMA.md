@@ -239,6 +239,7 @@ nodes in **edge order** (first edge = left/primary input). Any string config val
 | transform | `select` | `columns` (e.g. `"a, b AS c"`) |
 | transform | `join` | `how` (`inner|left|right|full`), `on` (e.g. `"l.id = r.id"`; first input aliased `l`, second `r`) |
 | transform | `aggregate` | `groupBy`, `measures` (e.g. `"COUNT(*) AS headcount, AVG(tenure) AS avg_tenure"`) |
+| transform | `group_by` | `groupBy`, `summaries` (`[{fn, column, alias}]`), `sortDescBy` |
 | transform | `dedupe` | `keys` (comma list, blank = all columns) |
 | transform | `python` | `code` defining `def transform(df, params): return df` (pandas) |
 | quality | `validate` | `rules`: [ { "column", "check": `not_null|unique|range|regex|accepted`, "arg" } ], `onFail`: `warn|fail` |

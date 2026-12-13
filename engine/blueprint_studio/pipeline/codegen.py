@@ -25,6 +25,53 @@ def _safe_ident(name: str, fallback: str = "node") -> str:
     return s.lower()
 
 
+_GROUP_BY_ALLOWED_FNS = frozenset(
+    {"count", "count_distinct", "sum", "avg", "mean", "min", "max", "median", "first", "last"}
+)
+
+
+def build_group_by_sql(cfg: dict[str, Any], in_name: str, sub_fn: Any) -> str:
+    group_by = sub_fn(str(cfg.get("groupBy") or "")).strip()
+    raw_summaries = cfg.get("summaries") or []
+    agg_exprs: list[str] = []
+    for idx, item in enumerate(raw_summaries):
+        if not isinstance(item, dict):
+            continue
+        fn = str(item.get("fn") or "count").strip().lower()
+        if fn not in _GROUP_BY_ALLOWED_FNS:
+            raise ValueError(f"Unsupported group_by summary function {fn!r}")
+        col = sub_fn(str(item.get("column") or "")).strip()
+        alias = sub_fn(str(item.get("alias") or "")).strip()
+        if not alias:
+            base = "n" if (fn == "count" and not col) else f"{fn}_{col or idx + 1}"
+            alias = re.sub(r"[^A-Za-z0-9_]+", "_", base).strip("_") or f"col_{idx + 1}"
+        if fn == "count":
+            expr = "COUNT(*)" if (not col or col in ("*", "(all rows)")) else f"COUNT({col})"
+        elif fn == "count_distinct":
+            if not col or col == "(all rows)":
+                raise ValueError("count_distinct summary requires a column name")
+            expr = f"COUNT(DISTINCT {col})"
+        else:
+            if not col or col in ("*", "(all rows)"):
+                raise ValueError(f"{fn} summary requires a column name")
+            sql_fn = "AVG" if fn == "mean" else fn.upper()
+            expr = f"{sql_fn}({col})"
+        ident = '"' + alias.replace('"', '""') + '"'
+        agg_exprs.append(f"{expr} AS {ident}")
+    if not agg_exprs:
+        agg_exprs = ["COUNT(*) AS n"]
+    select_cols = ([group_by] if group_by else []) + agg_exprs
+    sql = f"SELECT {', '.join(select_cols)} FROM {in_name}"
+    if group_by:
+        sql += f" GROUP BY {group_by}"
+    sort_desc = sub_fn(str(cfg.get("sortDescBy") or "")).strip()
+    if sort_desc:
+        sql += f" ORDER BY {sort_desc} DESC"
+    elif group_by:
+        sql += f" ORDER BY {group_by}"
+    return sql
+
+
 def topological_sort(
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
@@ -282,6 +329,15 @@ def _emit_node_function(
         lines.append(f"    log.append(f'[{name}] aggregate ({{len(df)}} rows)')")
         lines.append("    return df")
 
+    elif kind == "transform" and op == "group_by":
+        if not in_names:
+            raise ValueError(f"Group By node {name!r} requires an upstream input")
+        lines.append(f"    cfg_gb = {_py_repr(cfg)}")
+        lines.append(f"    sql = _build_group_by_sql(cfg_gb, {in_names[0]!r}, params)")
+        lines.append("    df = con.execute(sql).df()")
+        lines.append(f"    log.append(f'[{name}] group_by ({{len(df)}} rows)')")
+        lines.append("    return df")
+
     elif kind == "transform" and op == "dedupe":
         if not in_names:
             raise ValueError(f"Dedupe node {name!r} requires an upstream input")
@@ -477,6 +533,48 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "def _sql_str(value: str) -> str:",
         "    \"\"\"Quote a string literal safely for DuckDB SQL.\"\"\"",
         "    return \"'\" + str(value).replace(\"'\", \"''\") + \"'\"",
+        "",
+        "",
+        "def _build_group_by_sql(cfg: dict[str, Any], in_name: str, params: dict[str, Any]) -> str:",
+        "    group_by = _sub(cfg.get('groupBy') or '', params).strip()",
+        "    raw_summaries = cfg.get('summaries') or []",
+        "    agg_exprs: list[str] = []",
+        "    for idx, item in enumerate(raw_summaries):",
+        "        if not isinstance(item, dict):",
+        "            continue",
+        "        fn = str(item.get('fn') or 'count').strip().lower()",
+        "        col = _sub(item.get('column') or '', params).strip()",
+        "        alias = _sub(item.get('alias') or '', params).strip()",
+        "        if not alias:",
+        "            base = 'n' if (fn == 'count' and not col) else f'{fn}_{col or idx + 1}'",
+        "            alias = re.sub(r'[^A-Za-z0-9_]+', '_', base).strip('_') or f'col_{idx + 1}'",
+        "        if fn == 'count':",
+        "            expr = 'COUNT(*)' if (not col or col in ('*', '(all rows)')) else f'COUNT({col})'",
+        "        elif fn == 'count_distinct':",
+        "            if not col or col == '(all rows)':",
+        "                raise ValueError('count_distinct summary requires a column name')",
+        "            expr = f'COUNT(DISTINCT {col})'",
+        "        elif fn in ('sum', 'avg', 'mean', 'min', 'max', 'median', 'first', 'last'):",
+        "            if not col or col in ('*', '(all rows)'):",
+        "                raise ValueError(f'{fn} summary requires a column name')",
+        "            sql_fn = 'AVG' if fn == 'mean' else fn.upper()",
+        "            expr = f'{sql_fn}({col})'",
+        "        else:",
+        "            raise ValueError(f'Unsupported group_by summary function {fn!r}')",
+        "        ident = '\"' + alias.replace('\"', '\"\"') + '\"'",
+        "        agg_exprs.append(f'{expr} AS {ident}')",
+        "    if not agg_exprs:",
+        "        agg_exprs = ['COUNT(*) AS n']",
+        "    select_cols = ([group_by] if group_by else []) + agg_exprs",
+        "    sql = f'SELECT {\', \'.join(select_cols)} FROM {in_name}'",
+        "    if group_by:",
+        "        sql += f' GROUP BY {group_by}'",
+        "    sort_desc = _sub(cfg.get('sortDescBy') or '', params).strip()",
+        "    if sort_desc:",
+        "        sql += f' ORDER BY {sort_desc} DESC'",
+        "    elif group_by:",
+        "        sql += f' ORDER BY {group_by}'",
+        "    return sql",
         "",
         "",
         "def _contain_path(raw: str, base_dir: Path) -> Path:",

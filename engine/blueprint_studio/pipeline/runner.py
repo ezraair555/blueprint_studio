@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .codegen import _safe_ident, generate_pipeline_code, topological_sort
+from .codegen import _safe_ident, build_group_by_sql, generate_pipeline_code, topological_sort
 
 
 @dataclass
@@ -385,6 +385,10 @@ def _build_node_sql(
         if group_by:
             return f"SELECT {group_by}, {measures} FROM {in_names[0]} GROUP BY {group_by} ORDER BY {group_by}"
         return f"SELECT {measures} FROM {in_names[0]}"
+    if kind == "transform" and op == "group_by":
+        if not in_names:
+            raise ValueError(f"Group By node {rel_name!r} requires an upstream input")
+        return build_group_by_sql(cfg, in_names[0], lambda s: _sub_param(s, params))
     if kind == "transform" and op == "dedupe":
         if not in_names:
             raise ValueError(f"Dedupe node {rel_name!r} requires an upstream input")

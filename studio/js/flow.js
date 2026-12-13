@@ -29,6 +29,7 @@
     { kind: 'transform', op: 'select',    label: 'Select cols',icon: 'columns',  def: () => ({ columns: '*' }) },
     { kind: 'transform', op: 'join',      label: 'Join',       icon: 'merge',    def: () => ({ how: 'left', on: 'l.id = r.id' }) },
     { kind: 'transform', op: 'aggregate', label: 'Aggregate',  icon: 'sigma',    def: () => ({ groupBy: 'category', measures: 'COUNT(*) AS n, SUM(value) AS total' }) },
+    { kind: 'transform', op: 'group_by',  label: 'Group By',   icon: 'group',    def: () => ({ groupBy: '', summaries: [{ fn: 'count', column: '', alias: 'n' }], sortDescBy: '' }) },
     { kind: 'transform', op: 'dedupe',    label: 'Deduplicate',icon: 'copy-x',   def: () => ({ keys: 'id' }) },
     { kind: 'transform', op: 'python',    label: 'Python fn',  icon: 'file-code',def: () => ({ code: 'def transform(df, params):\n    return df\n' }) },
     // Quality
@@ -88,6 +89,11 @@
     if (c.database) return c.database + (c.table ? ' · ' + c.table : '') + suffix;
     if (c.table) return c.table + suffix;
     if (c.url) return c.url + suffix;
+    if (n.op === 'group_by') {
+      const gb = String(c.groupBy || '').trim();
+      const sc = Array.isArray(c.summaries) ? c.summaries.length : 0;
+      return (gb ? 'BY ' + gb : 'ALL ROWS') + (sc ? ' · ' + sc + (sc === 1 ? ' summary' : ' summaries') : '');
+    }
     if (c.where) return 'WHERE ' + c.where;
     if (c.groupBy) return 'BY ' + c.groupBy;
     if (c.on) return (c.how || 'left').toUpperCase() + ' ON ' + c.on;
@@ -147,7 +153,28 @@
       else if (n.op === 'inline') body.push(`    df = pd.DataFrame(${JSON.stringify(c.rows || [])}, columns=${JSON.stringify(c.columns || [])})`);
       else if (n.op === 'sql') body.push(`    sql = _sub(${JSON.stringify(c.sql || 'SELECT * FROM {{input}}')}, params).replace("{{input}}", ${JSON.stringify(ins[0] || '')})\n    df = con.execute(sql).df()`);
       else if (n.op === 'filter') body.push(`    df = con.execute(f"SELECT * FROM ${ins[0] || 'src'} WHERE {_sub(${JSON.stringify(c.where || '1=1')}, params)}").df()`);
+      else if (n.op === 'join') {
+        const how = String(c.how || 'left').toUpperCase();
+        body.push(`    on_clause = _sub(${JSON.stringify(c.on || 'TRUE')}, params)\n    df = con.execute(f"SELECT * FROM ${ins[0] || 'left_src'} AS l ${how} JOIN ${ins[1] || 'right_src'} AS r ON {on_clause}").df()`);
+      }
       else if (n.op === 'aggregate') body.push(`    df = con.execute("SELECT ${c.groupBy ? c.groupBy + ', ' : ''}${c.measures || 'COUNT(*) AS n'} FROM ${ins[0] || 'src'}${c.groupBy ? ' GROUP BY ' + c.groupBy : ''}").df()`);
+      else if (n.op === 'group_by') {
+        const gb = String(c.groupBy || '').trim();
+        const sums = (Array.isArray(c.summaries) ? c.summaries : []).map(s => {
+          const fn = String((s && s.fn) || 'count').toLowerCase();
+          const col = String((s && s.column) || '').trim();
+          const alias = String((s && s.alias) || '').trim() || (fn === 'count' && !col ? 'n' : `${fn}_${col || 'all'}`.replace(/[^A-Za-z0-9_]+/g, '_'));
+          let expr = 'COUNT(*)';
+          if (fn === 'count') expr = (!col || col === '*' || col === '(all rows)') ? 'COUNT(*)' : `COUNT(${col})`;
+          else if (fn === 'count_distinct') expr = `COUNT(DISTINCT ${col || '*'})`;
+          else if (['sum', 'avg', 'min', 'max', 'median', 'first', 'last'].includes(fn)) expr = `${fn.toUpperCase()}(${col || '*'})`;
+          return `${expr} AS ${alias}`;
+        });
+        const sel = [...(gb ? [gb] : []), ...(sums.length ? sums : ['COUNT(*) AS n'])].join(', ');
+        const sortCol = String(c.sortDescBy || '').trim();
+        const orderBy = sortCol ? ` ORDER BY ${sortCol} DESC` : (gb ? ` ORDER BY ${gb}` : '');
+        body.push(`    df = con.execute(${JSON.stringify(`SELECT ${sel} FROM ${ins[0] || 'src'}${gb ? ' GROUP BY ' + gb : ''}${orderBy}`)}).df()`);
+      }
       else if (n.op === 'dataset') body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}].copy()`);
       else if (n.op === 'write_csv') body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}]\n    out = Path(_sub(${JSON.stringify(c.path || 'out.csv')}, params)); out.parent.mkdir(parents=True, exist_ok=True); df.to_csv(out, index=False)`);
       else body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}].copy()  # op: ${n.op} (connect Python engine for full codegen)`);
@@ -876,6 +903,20 @@
       return `<div class="field"><label>GROUP BY columns (comma-separated)</label><input class="inp mono" data-ck="groupBy" value="${U.esc(c.groupBy || '')}" placeholder="division, month" /></div>
         <div class="field"><label>Measures (SQL aggregate expressions)</label><textarea class="inp mono" rows="4" data-ck="measures" placeholder="COUNT(*) AS headcount, AVG(score) AS avg_score">${U.esc(c.measures || '')}</textarea></div>`;
     }
+    if (n.op === 'group_by') {
+      const summaries = Array.isArray(c.summaries) ? c.summaries : (c.summaries = [{ fn: 'count', column: '', alias: 'n' }]);
+      const fns = ['count', 'count_distinct', 'sum', 'avg', 'min', 'max', 'median', 'first', 'last'];
+      return `<div class="field"><label>Group by columns (comma-separated)</label><input class="inp mono" data-ck="groupBy" value="${U.esc(c.groupBy || '')}" placeholder="management_level, month" /></div>
+        <div class="section-head" style="margin-top:8px"><span>Summaries (${summaries.length})</span><button class="btn sm" type="button" data-add-summary>+ Summary</button></div>
+        ${summaries.map((s, i) => `<div class="row" style="gap:6px;align-items:center;margin-bottom:6px">
+          <select class="inp" data-sf="${i}" style="flex:0 0 135px">${fns.map(fn => `<option value="${fn}" ${(s.fn || 'count') === fn ? 'selected' : ''}>${fn}</option>`).join('')}</select>
+          <input class="inp mono" data-sc="${i}" value="${U.esc(s.column || '')}" placeholder="(all rows)" style="flex:1 1 0;min-width:90px" />
+          <span class="muted" style="font-size:11px;flex:0 0 auto">as</span>
+          <input class="inp mono" data-sa="${i}" value="${U.esc(s.alias || '')}" placeholder="n" style="flex:0 0 110px" />
+          <button class="icon-btn" type="button" data-sd="${i}" title="Remove summary">${BP.icon('x', true)}</button>
+        </div>`).join('')}
+        <div class="field" style="margin-top:8px"><label>Sort descending by (optional output column)</label><input class="inp mono" data-ck="sortDescBy" value="${U.esc(c.sortDescBy || '')}" placeholder="n" /></div>`;
+    }
     if (n.op === 'dedupe') {
       return `<div class="field"><label>Key columns (comma list, blank = all columns)</label><input class="inp mono" data-ck="keys" value="${U.esc(c.keys || '')}" /></div>`;
     }
@@ -989,6 +1030,24 @@
     root.querySelectorAll('[data-rk]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.rk)].check = el.value; BP.commit('Rule'); F.refreshCode(); });
     root.querySelectorAll('[data-ra]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.ra)].arg = el.value; BP.commit('Rule'); F.refreshCode(); });
     root.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => { c.rules.splice(Number(b.dataset.rd), 1); BP.commit('Delete rule'); F.renderNodes(); F.refreshCode(); onRerender(); });
+    const addSummary = root.querySelector('[data-add-summary]');
+    if (addSummary) addSummary.onclick = () => {
+      (c.summaries = Array.isArray(c.summaries) ? c.summaries : []).push({ fn: 'count', column: '', alias: 'n' });
+      BP.commit('Add summary'); F.renderNodes(); F.refreshCode(); if (onRerender) onRerender();
+    };
+    root.querySelectorAll('[data-sf]').forEach(el => el.onchange = () => { c.summaries[Number(el.dataset.sf)].fn = el.value; BP.commit('Summary'); F.renderNodes(); F.refreshCode(); });
+    root.querySelectorAll('[data-sc]').forEach(el => {
+      el.oninput = () => { c.summaries[Number(el.dataset.sc)].column = el.value; updateCardBadge(); };
+      el.onchange = () => { c.summaries[Number(el.dataset.sc)].column = el.value; BP.commit('Summary'); F.renderNodes(); F.refreshCode(); };
+    });
+    root.querySelectorAll('[data-sa]').forEach(el => {
+      el.oninput = () => { c.summaries[Number(el.dataset.sa)].alias = el.value; updateCardBadge(); };
+      el.onchange = () => { c.summaries[Number(el.dataset.sa)].alias = el.value; BP.commit('Summary'); F.renderNodes(); F.refreshCode(); };
+    });
+    root.querySelectorAll('[data-sd]').forEach(b => b.onclick = () => {
+      c.summaries.splice(Number(b.dataset.sd), 1);
+      BP.commit('Remove summary'); F.renderNodes(); F.refreshCode(); if (onRerender) onRerender();
+    });
     const edInline = root.querySelector('[data-edit-inline]');
     if (edInline) edInline.onclick = () => openInlineEditor(n);
     root.querySelectorAll('[data-bind-layer]').forEach(b => b.onclick = () => {
@@ -1417,7 +1476,9 @@
         { label: 'Excel sheet', icon: 'sheet', action: () => addNodeAt('excel', wx, wy) },
         { label: 'DuckDB SQL', icon: 'code', action: () => addNodeAt('sql', wx, wy) },
         { label: 'Filter rows', icon: 'filter', action: () => addNodeAt('filter', wx, wy) },
+        { label: 'Join', icon: 'merge', action: () => addNodeAt('join', wx, wy) },
         { label: 'Aggregate', icon: 'sigma', action: () => addNodeAt('aggregate', wx, wy) },
+        { label: 'Group By', icon: 'group', action: () => addNodeAt('group_by', wx, wy) },
         { label: 'Validate', icon: 'shield', action: () => addNodeAt('validate', wx, wy) },
         { label: 'Publish dataset', icon: 'link', action: () => addNodeAt('dataset', wx, wy) },
         { label: 'Write CSV', icon: 'save', action: () => addNodeAt('write_csv', wx, wy) },

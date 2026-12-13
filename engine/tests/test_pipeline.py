@@ -187,3 +187,96 @@ def test_pipeline_additional_ops_parquet_python_join_dedupe(tmp_path: Path):
     assert len(df) == 2
     assert sorted(df["val2"].tolist()) == [20, 40]
     assert (tmp_path / "out" / "test.parquet").exists()
+
+
+def test_pipeline_join_and_group_by_transform_ops(tmp_path: Path):
+    import importlib.util
+    from blueprint_studio.pipeline.codegen import generate_pipeline_code
+
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "Join and Group By Test"},
+            "pipeline": {
+                "nodes": [
+                    {
+                        "id": "n_emp",
+                        "kind": "extract",
+                        "op": "inline",
+                        "name": "employees",
+                        "config": {
+                            "columns": ["id", "management_level", "month", "tenure"],
+                            "rows": [
+                                [1, "Director", "2025-12", 4.0],
+                                [2, "Manager", "2025-12", 2.0],
+                                [3, "Manager", "2025-12", 6.0],
+                                [4, "IC", "2025-12", 1.0],
+                            ],
+                        },
+                    },
+                    {
+                        "id": "n_loc",
+                        "kind": "extract",
+                        "op": "inline",
+                        "name": "locations",
+                        "config": {
+                            "columns": ["id", "work_mode"],
+                            "rows": [
+                                [1, "Remote"],
+                                [2, "Hybrid"],
+                                [3, "Remote"],
+                            ],
+                        },
+                    },
+                    {
+                        "id": "n_join",
+                        "kind": "transform",
+                        "op": "join",
+                        "name": "join_6",
+                        "config": {"how": "left", "on": "l.id = r.id"},
+                    },
+                    {
+                        "id": "n_gb",
+                        "kind": "transform",
+                        "op": "group_by",
+                        "name": "group_by_7",
+                        "config": {
+                            "groupBy": "management_level, month",
+                            "summaries": [
+                                {"fn": "count", "column": "", "alias": "n"},
+                                {"fn": "sum", "column": "tenure", "alias": "total_tenure"},
+                            ],
+                            "sortDescBy": "n",
+                        },
+                    },
+                    {
+                        "id": "n_pub",
+                        "kind": "publish",
+                        "op": "dataset",
+                        "name": "grouped_ds",
+                        "config": {},
+                    },
+                ],
+                "edges": [
+                    {"id": "e1", "from": "n_emp", "to": "n_join"},
+                    {"id": "e2", "from": "n_loc", "to": "n_join"},
+                    {"id": "e3", "from": "n_join", "to": "n_gb"},
+                    {"id": "e4", "from": "n_gb", "to": "n_pub"},
+                ],
+            },
+        }
+    )
+    res = run_pipeline(bp, base_dir=tmp_path)
+    df = res.datasets["grouped_ds"]
+    assert df["n"].tolist() == [2, 1, 1]
+    assert df.loc[df["management_level"] == "Manager", "management_level"].iloc[0] == "Manager"
+    assert df.loc[df["management_level"] == "Manager", "total_tenure"].iloc[0] == 8.0
+
+    py_src = generate_pipeline_code(bp)
+    py_file = tmp_path / "pipeline.py"
+    py_file.write_text(py_src, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("generated_gb_pipeline", py_file)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    rt_datasets = mod.run({})
+    assert rt_datasets["grouped_ds"]["n"].tolist() == [2, 1, 1]
