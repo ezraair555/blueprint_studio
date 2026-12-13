@@ -17,6 +17,7 @@
     ['token:mono', 'Theme mono'],
     ['Segoe UI', 'Segoe UI'],
     ['Calibri', 'Calibri'],
+    ['Century New Gothic', 'Century New Gothic'],
     ['Arial', 'Arial'],
     ['Georgia', 'Georgia'],
     ['Times New Roman', 'Times New Roman'],

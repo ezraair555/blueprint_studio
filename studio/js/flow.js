@@ -29,6 +29,7 @@
     { kind: 'transform', op: 'select',    label: 'Select cols',icon: 'columns',  def: () => ({ columns: '*' }) },
     { kind: 'transform', op: 'join',      label: 'Join',       icon: 'merge',    def: () => ({ how: 'left', on: 'l.id = r.id' }) },
     { kind: 'transform', op: 'aggregate', label: 'Aggregate',  icon: 'sigma',    def: () => ({ groupBy: 'category', measures: 'COUNT(*) AS n, SUM(value) AS total' }) },
+    { kind: 'transform', op: 'group_by',  label: 'Group By',   icon: 'group',    def: () => ({ groupBy: '', summaries: [{ fn: 'count', column: '', alias: 'n' }], sortDescBy: '' }) },
     { kind: 'transform', op: 'dedupe',    label: 'Deduplicate',icon: 'copy-x',   def: () => ({ keys: 'id' }) },
     { kind: 'transform', op: 'python',    label: 'Python fn',  icon: 'file-code',def: () => ({ code: 'def transform(df, params):\n    return df\n' }) },
     // Quality
@@ -83,18 +84,24 @@
 
   function summaryText(n) {
     const c = n.config || {};
-    if (c.path) return c.path;
-    if (c.database) return c.database + (c.table ? ' · ' + c.table : '');
-    if (c.table) return c.table;
-    if (c.url) return c.url;
+    const suffix = n.kind === 'extract' && c.clean_names ? ' · clean_names' : '';
+    if (c.path) return c.path + suffix;
+    if (c.database) return c.database + (c.table ? ' · ' + c.table : '') + suffix;
+    if (c.table) return c.table + suffix;
+    if (c.url) return c.url + suffix;
+    if (n.op === 'group_by') {
+      const gb = String(c.groupBy || '').trim();
+      const sc = Array.isArray(c.summaries) ? c.summaries.length : 0;
+      return (gb ? 'BY ' + gb : 'ALL ROWS') + (sc ? ' · ' + sc + (sc === 1 ? ' summary' : ' summaries') : '');
+    }
     if (c.where) return 'WHERE ' + c.where;
     if (c.groupBy) return 'BY ' + c.groupBy;
     if (c.on) return (c.how || 'left').toUpperCase() + ' ON ' + c.on;
-    if (c.sql) return c.sql.replace(/\s+/g, ' ').slice(0, 40);
+    if (c.sql) return c.sql.replace(/\s+/g, ' ').slice(0, 40) + suffix;
     if (n.op === 'validate') return `${(c.rules || []).length} rule(s) · ${c.onFail || 'warn'}`;
-    if (n.op === 'inline') return `${(c.rows || []).length} rows`;
+    if (n.op === 'inline') return `${(c.rows || []).length} rows${suffix}`;
     if (n.op === 'dataset') return 'Bound dataset';
-    return n.note || n.op;
+    return (n.note || n.op) + suffix;
   }
 
   F.mermaid = function () {
@@ -146,7 +153,28 @@
       else if (n.op === 'inline') body.push(`    df = pd.DataFrame(${JSON.stringify(c.rows || [])}, columns=${JSON.stringify(c.columns || [])})`);
       else if (n.op === 'sql') body.push(`    sql = _sub(${JSON.stringify(c.sql || 'SELECT * FROM {{input}}')}, params).replace("{{input}}", ${JSON.stringify(ins[0] || '')})\n    df = con.execute(sql).df()`);
       else if (n.op === 'filter') body.push(`    df = con.execute(f"SELECT * FROM ${ins[0] || 'src'} WHERE {_sub(${JSON.stringify(c.where || '1=1')}, params)}").df()`);
+      else if (n.op === 'join') {
+        const how = String(c.how || 'left').toUpperCase();
+        body.push(`    on_clause = _sub(${JSON.stringify(c.on || 'TRUE')}, params)\n    df = con.execute(f"SELECT * FROM ${ins[0] || 'left_src'} AS l ${how} JOIN ${ins[1] || 'right_src'} AS r ON {on_clause}").df()`);
+      }
       else if (n.op === 'aggregate') body.push(`    df = con.execute("SELECT ${c.groupBy ? c.groupBy + ', ' : ''}${c.measures || 'COUNT(*) AS n'} FROM ${ins[0] || 'src'}${c.groupBy ? ' GROUP BY ' + c.groupBy : ''}").df()`);
+      else if (n.op === 'group_by') {
+        const gb = String(c.groupBy || '').trim();
+        const sums = (Array.isArray(c.summaries) ? c.summaries : []).map(s => {
+          const fn = String((s && s.fn) || 'count').toLowerCase();
+          const col = String((s && s.column) || '').trim();
+          const alias = String((s && s.alias) || '').trim() || (fn === 'count' && !col ? 'n' : `${fn}_${col || 'all'}`.replace(/[^A-Za-z0-9_]+/g, '_'));
+          let expr = 'COUNT(*)';
+          if (fn === 'count') expr = (!col || col === '*' || col === '(all rows)') ? 'COUNT(*)' : `COUNT(${col})`;
+          else if (fn === 'count_distinct') expr = `COUNT(DISTINCT ${col || '*'})`;
+          else if (['sum', 'avg', 'min', 'max', 'median', 'first', 'last'].includes(fn)) expr = `${fn.toUpperCase()}(${col || '*'})`;
+          return `${expr} AS ${alias}`;
+        });
+        const sel = [...(gb ? [gb] : []), ...(sums.length ? sums : ['COUNT(*) AS n'])].join(', ');
+        const sortCol = String(c.sortDescBy || '').trim();
+        const orderBy = sortCol ? ` ORDER BY ${sortCol} DESC` : (gb ? ` ORDER BY ${gb}` : '');
+        body.push(`    df = con.execute(${JSON.stringify(`SELECT ${sel} FROM ${ins[0] || 'src'}${gb ? ' GROUP BY ' + gb : ''}${orderBy}`)}).df()`);
+      }
       else if (n.op === 'dataset') body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}].copy()`);
       else if (n.op === 'write_csv') body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}]\n    out = Path(_sub(${JSON.stringify(c.path || 'out.csv')}, params)); out.parent.mkdir(parents=True, exist_ok=True); df.to_csv(out, index=False)`);
       else body.push(`    df = ctx[${JSON.stringify(ins[0] || '')}].copy()  # op: ${n.op} (connect Python engine for full codegen)`);
@@ -725,22 +753,123 @@
     return hits;
   }
 
+  function dataFilesPickerHtml(currentPath, targetKey, exts) {
+    const pf = BP.state.projectFolder || {};
+    const files = (pf.dataFiles || []).filter(f => !exts || exts.some(ext => f.toLowerCase().endsWith(ext)));
+    if (!files.length) return '';
+    return `<div class="field"><label>Project <code>data/</code> files</label>
+      <select class="inp mono" data-pick-data="${U.esc(targetKey)}">
+        <option value="">— Choose from data/ folder —</option>
+        ${files.map(f => `<option value="${U.esc(f)}" ${currentPath === f ? 'selected' : ''}>${U.esc(f)}</option>`).join('')}
+      </select></div>`;
+  }
+
+  function opForDataFile(relPath) {
+    const lower = String(relPath || '').toLowerCase();
+    if (lower.endsWith('.parquet')) return 'parquet';
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) return 'excel';
+    if (lower.endsWith('.json')) return 'json';
+    if (lower.endsWith('.duckdb') || lower.endsWith('.db')) return 'duckdb';
+    return 'csv';
+  }
+
+  F.renderDataFiles = function () {
+    const box = document.getElementById('flow-data-section');
+    if (!box) return;
+    const pf = BP.state.projectFolder || {};
+    const files = pf.dataFiles || [];
+    const folderLabel = pf.name ? `<code>${U.esc(pf.name)}/data</code>` : '<code>data/</code>';
+    box.innerHTML = `
+      <div class="section-head">
+        <span>Data Folder (${files.length})</span>
+        <div class="row" style="gap:4px">
+          <button class="btn sm" id="flow-rescan-data" title="Rescan data/ workflow files">${BP.icon('refresh', true)}</button>
+          <button class="btn sm" id="flow-open-folder" title="Open Project Folder">${BP.icon('folder', true)}</button>
+        </div>
+      </div>
+      ${files.length
+        ? `<div class="hint">Click a file from ${folderLabel} to use in Data Flow:</div>
+           <div class="data-file-list">${files.map(f => `<button class="data-file-btn" data-use-data="${U.esc(f)}" title="Use ${U.esc(f)}"><span class="name">${U.esc(f)}</span><span>+</span></button>`).join('')}</div>`
+        : `<div class="hint">No files found in ${folderLabel}. Open a Project Folder with a <code>data/</code> subfolder.</div>`}
+    `;
+    const rescanBtn = box.querySelector('#flow-rescan-data');
+    if (rescanBtn) rescanBtn.onclick = () => BP.folders && BP.folders.rescanDataFolder();
+    const openBtn = box.querySelector('#flow-open-folder');
+    if (openBtn) openBtn.onclick = () => BP.folders && BP.folders.openProjectFolder();
+    box.querySelectorAll('[data-use-data]').forEach(btn => {
+      btn.onclick = () => {
+        const rel = btn.dataset.useData;
+        const p = ensurePipeline();
+        const sel = (p.nodes || []).find(n => n.id === BP.state.ui.flowSel && n.kind === 'extract' && ['csv', 'parquet', 'excel', 'json', 'duckdb'].includes(n.op));
+        if (sel) {
+          sel.config = sel.config || {};
+          if (sel.op === 'duckdb') sel.config.database = rel;
+          else sel.config.path = rel;
+          BP.commit('Use data folder file');
+          F.render();
+          BP.toast(`Updated ${sel.name} → ${rel}`);
+          return;
+        }
+        const op = opForDataFile(rel);
+        const def = PALETTE.find(x => x.kind === 'extract' && x.op === op);
+        const baseName = rel.split('/').pop().replace(/\.[^.]+$/, '');
+        const cfg = def ? Object.assign({}, def.def()) : {};
+        if (op === 'duckdb') cfg.database = rel;
+        else cfg.path = rel;
+        const x = 60 + ((p.nodes || []).length % 3) * 30;
+        const y = 70 + ((p.nodes || []).length % 6) * 84;
+        const node = {
+          id: U.uid('fn'),
+          kind: 'extract',
+          op,
+          name: U.ident(baseName || op),
+          x,
+          y,
+          note: '',
+          config: cfg
+        };
+        p.nodes.push(node);
+        setFlowSelection([node.id], node.id);
+        BP.commit('Add extract from data folder');
+        F.render();
+        BP.toast(`Added extract node for ${rel}`);
+      };
+    });
+  };
+
+  function extractCleanNamesHtml(n) {
+    if (!n || n.kind !== 'extract') return '';
+    const c = n.config || {};
+    return '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">' +
+      '<label class="check"><input type="checkbox" data-cb="clean_names" ' + (c.clean_names ? 'checked' : '') + ' /> <span><code>clean_names</code> (snake_case column names)</span></label>' +
+      '<button type="button" class="btn block" style="margin-top:8px" data-apply-clean-all>Apply clean_names to all extract cards</button>' +
+      '</div>';
+  }
+
   function configFieldsHtml(n) {
+    return _configFieldsInnerHtml(n) + extractCleanNamesHtml(n);
+  }
+
+  function _configFieldsInnerHtml(n) {
     const c = (n.config = n.config || {});
     if (n.op === 'csv') {
-      return `<div class="field"><label>CSV path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.csv" /></div>
+      return dataFilesPickerHtml(c.path || '', 'path', ['.csv', '.tsv']) +
+        `<div class="field"><label>CSV path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.csv" /></div>
         <div class="grid2"><div class="field"><label>Delimiter</label><input class="inp mono" data-ck="delimiter" value="${U.esc(c.delimiter || ',')}" /></div>
         <label class="check" style="margin-top:16px"><input type="checkbox" data-cb="header" ${c.header !== false ? 'checked' : ''} /> Header row</label></div>`;
     }
     if (n.op === 'parquet' || n.op === 'json' || n.op === 'write_csv' || n.op === 'write_parquet' || n.op === 'write_excel') {
-      return `<div class="field"><label>File path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="out/result" /></div>`;
+      const pickHtml = n.kind === 'extract' ? dataFilesPickerHtml(c.path || '', 'path', n.op === 'parquet' ? ['.parquet'] : ['.json']) : '';
+      return pickHtml + `<div class="field"><label>File path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="out/result" /></div>`;
     }
     if (n.op === 'excel') {
-      return `<div class="field"><label>Workbook path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.xlsx" /></div>
+      return dataFilesPickerHtml(c.path || '', 'path', ['.xlsx', '.xls']) +
+        `<div class="field"><label>Workbook path</label><input class="inp mono" data-ck="path" value="${U.esc(c.path || '')}" placeholder="data/input.xlsx" /></div>
         <div class="field"><label>Sheet name (blank = first sheet)</label><input class="inp" data-ck="sheet" value="${U.esc(c.sheet || '')}" placeholder="Sheet1" /></div>`;
     }
     if (n.op === 'duckdb') {
-      return `<div class="field"><label>DuckDB database path</label><input class="inp mono" data-ck="database" value="${U.esc(c.database || '')}" placeholder="data/warehouse.duckdb" /></div>
+      return dataFilesPickerHtml(c.database || '', 'database', ['.duckdb', '.db']) +
+        `<div class="field"><label>DuckDB database path</label><input class="inp mono" data-ck="database" value="${U.esc(c.database || '')}" placeholder="data/warehouse.duckdb" /></div>
         <div class="field"><label>Table (used when query is blank)</label><input class="inp mono" data-ck="table" value="${U.esc(c.table || '')}" placeholder="my_table" /></div>
         <div class="field"><label>SQL query (optional)</label><textarea class="inp mono" rows="5" data-ck="query" placeholder="SELECT * FROM my_table WHERE ...">${U.esc(c.query || '')}</textarea></div>
         <div class="hint">The file is opened read-only. Paths are relative to the blueprint workspace.</div>`;
@@ -767,12 +896,26 @@
       return `<div class="field"><label>Columns / SQL expressions</label><textarea class="inp mono" rows="4" data-ck="columns" placeholder="id, division, headcount AS hc">${U.esc(c.columns || '*')}</textarea></div>`;
     }
     if (n.op === 'join') {
-      return `<div class="field"><label>Join type</label><select class="inp" data-ck="how">${['inner', 'left', 'right', 'full'].map(h => `<option value="${h}" ${(c.how || 'left') === h ? 'selected' : ''}>${h}</option>`).join('')}</select></div>
+      return `<div class="field"><label>Join type</label><select class="inp" data-ck="how">${['inner', 'left', 'right', 'full', 'anti'].map(h => `<option value="${h}" ${(c.how || 'left') === h ? 'selected' : ''}>${h}</option>`).join('')}</select></div>
         <div class="field"><label>ON condition (first input = l, second = r)</label><input class="inp mono" data-ck="on" value="${U.esc(c.on || '')}" placeholder="l.id = r.id" /></div>`;
     }
     if (n.op === 'aggregate') {
       return `<div class="field"><label>GROUP BY columns (comma-separated)</label><input class="inp mono" data-ck="groupBy" value="${U.esc(c.groupBy || '')}" placeholder="division, month" /></div>
         <div class="field"><label>Measures (SQL aggregate expressions)</label><textarea class="inp mono" rows="4" data-ck="measures" placeholder="COUNT(*) AS headcount, AVG(score) AS avg_score">${U.esc(c.measures || '')}</textarea></div>`;
+    }
+    if (n.op === 'group_by') {
+      const summaries = Array.isArray(c.summaries) ? c.summaries : (c.summaries = [{ fn: 'count', column: '', alias: 'n' }]);
+      const fns = ['count', 'count_distinct', 'sum', 'avg', 'min', 'max', 'median', 'first', 'last'];
+      return `<div class="field"><label>Group by columns (comma-separated)</label><input class="inp mono" data-ck="groupBy" value="${U.esc(c.groupBy || '')}" placeholder="management_level, month" /></div>
+        <div class="section-head" style="margin-top:8px"><span>Summaries (${summaries.length})</span><button class="btn sm" type="button" data-add-summary>+ Summary</button></div>
+        ${summaries.map((s, i) => `<div class="row" style="gap:6px;align-items:center;margin-bottom:6px">
+          <select class="inp" data-sf="${i}" style="flex:0 0 135px">${fns.map(fn => `<option value="${fn}" ${(s.fn || 'count') === fn ? 'selected' : ''}>${fn}</option>`).join('')}</select>
+          <input class="inp mono" data-sc="${i}" value="${U.esc(s.column || '')}" placeholder="(all rows)" style="flex:1 1 0;min-width:90px" />
+          <span class="muted" style="font-size:11px;flex:0 0 auto">as</span>
+          <input class="inp mono" data-sa="${i}" value="${U.esc(s.alias || '')}" placeholder="n" style="flex:0 0 110px" />
+          <button class="icon-btn" type="button" data-sd="${i}" title="Remove summary">${BP.icon('x', true)}</button>
+        </div>`).join('')}
+        <div class="field" style="margin-top:8px"><label>Sort descending by (optional output column)</label><input class="inp mono" data-ck="sortDescBy" value="${U.esc(c.sortDescBy || '')}" placeholder="n" /></div>`;
     }
     if (n.op === 'dedupe') {
       return `<div class="field"><label>Key columns (comma list, blank = all columns)</label><input class="inp mono" data-ck="keys" value="${U.esc(c.keys || '')}" /></div>`;
@@ -846,19 +989,65 @@
       const cardText = document.querySelector(`#flow-nodes [data-fbody="${CSS.escape(n.id)}"] .fbt`);
       if (cardText) cardText.textContent = summaryText(n);
     };
+    root.querySelectorAll('[data-pick-data]').forEach(el => {
+      el.onchange = () => {
+        if (!el.value) return;
+        c[el.dataset.pickData] = el.value;
+        BP.commit('Select data file');
+        F.renderNodes();
+        F.renderInspector();
+        F.refreshCode();
+      };
+    });
     root.querySelectorAll('[data-ck]').forEach(el => {
       el.oninput = () => { c[el.dataset.ck] = el.value; updateCardBadge(); };
       el.onchange = () => { c[el.dataset.ck] = el.value; BP.commit('Flow config'); F.renderNodes(); F.refreshCode(); };
     });
     root.querySelectorAll('[data-cb]').forEach(el => {
-      el.onchange = () => { c[el.dataset.cb] = el.checked; BP.commit('Flow config'); F.refreshCode(); };
+      el.onchange = () => { c[el.dataset.cb] = el.checked; BP.commit('Flow config'); F.renderNodes(); F.refreshCode(); };
     });
+    const applyCleanAll = root.querySelector('[data-apply-clean-all]');
+    if (applyCleanAll) applyCleanAll.onclick = () => {
+      const p = pipe();
+      let count = 0;
+      (p.nodes || []).forEach(node => {
+        if (node.kind === 'extract') {
+          node.config = node.config || {};
+          node.config.clean_names = true;
+          count++;
+        }
+      });
+      BP.commit('Apply clean_names to all extract cards');
+      F.renderNodes();
+      F.renderInspector();
+      F.refreshCode();
+      if (onRerender) onRerender();
+      BP.toast('Enabled clean_names on ' + count + ' extract card(s)');
+    };
     const addRule = root.querySelector('[data-add-rule]');
     if (addRule) addRule.onclick = () => { (c.rules = c.rules || []).push({ column: '', check: 'not_null', arg: '' }); BP.commit('Add rule'); F.renderNodes(); F.refreshCode(); onRerender(); };
     root.querySelectorAll('[data-rc]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.rc)].column = el.value; BP.commit('Rule'); F.refreshCode(); });
     root.querySelectorAll('[data-rk]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.rk)].check = el.value; BP.commit('Rule'); F.refreshCode(); });
     root.querySelectorAll('[data-ra]').forEach(el => el.onchange = () => { c.rules[Number(el.dataset.ra)].arg = el.value; BP.commit('Rule'); F.refreshCode(); });
     root.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => { c.rules.splice(Number(b.dataset.rd), 1); BP.commit('Delete rule'); F.renderNodes(); F.refreshCode(); onRerender(); });
+    const addSummary = root.querySelector('[data-add-summary]');
+    if (addSummary) addSummary.onclick = () => {
+      (c.summaries = Array.isArray(c.summaries) ? c.summaries : []).push({ fn: 'count', column: '', alias: 'n' });
+      BP.commit('Add summary'); F.renderNodes(); F.refreshCode(); if (onRerender) onRerender();
+    };
+    root.querySelectorAll('[data-sf]').forEach(el => el.onchange = () => { c.summaries[Number(el.dataset.sf)].fn = el.value; BP.commit('Summary'); F.renderNodes(); F.refreshCode(); });
+    root.querySelectorAll('[data-sc]').forEach(el => {
+      el.oninput = () => { c.summaries[Number(el.dataset.sc)].column = el.value; updateCardBadge(); };
+      el.onchange = () => { c.summaries[Number(el.dataset.sc)].column = el.value; BP.commit('Summary'); F.renderNodes(); F.refreshCode(); };
+    });
+    root.querySelectorAll('[data-sa]').forEach(el => {
+      el.oninput = () => { c.summaries[Number(el.dataset.sa)].alias = el.value; updateCardBadge(); };
+      el.onchange = () => { c.summaries[Number(el.dataset.sa)].alias = el.value; BP.commit('Summary'); F.renderNodes(); F.refreshCode(); };
+    });
+    root.querySelectorAll('[data-sd]').forEach(b => b.onclick = () => {
+      c.summaries.splice(Number(b.dataset.sd), 1);
+      BP.commit('Remove summary'); F.renderNodes(); F.refreshCode(); if (onRerender) onRerender();
+    });
     const edInline = root.querySelector('[data-edit-inline]');
     if (edInline) edInline.onclick = () => openInlineEditor(n);
     root.querySelectorAll('[data-bind-layer]').forEach(b => b.onclick = () => {
@@ -1239,6 +1428,7 @@
   };
 
   F.render = function () {
+    F.renderDataFiles();
     F.renderNodes();
     F.renderEdges();
     F.renderInspector();
@@ -1286,7 +1476,9 @@
         { label: 'Excel sheet', icon: 'sheet', action: () => addNodeAt('excel', wx, wy) },
         { label: 'DuckDB SQL', icon: 'code', action: () => addNodeAt('sql', wx, wy) },
         { label: 'Filter rows', icon: 'filter', action: () => addNodeAt('filter', wx, wy) },
+        { label: 'Join', icon: 'merge', action: () => addNodeAt('join', wx, wy) },
         { label: 'Aggregate', icon: 'sigma', action: () => addNodeAt('aggregate', wx, wy) },
+        { label: 'Group By', icon: 'group', action: () => addNodeAt('group_by', wx, wy) },
         { label: 'Validate', icon: 'shield', action: () => addNodeAt('validate', wx, wy) },
         { label: 'Publish dataset', icon: 'link', action: () => addNodeAt('dataset', wx, wy) },
         { label: 'Write CSV', icon: 'save', action: () => addNodeAt('write_csv', wx, wy) },
@@ -1327,5 +1519,7 @@
       document.getElementById('flow-drawer').classList.toggle('collapsed');
     };
     BP.on('doc', () => { if (BP.state.ui.ws === 'flow') F.render(); });
+    BP.on('projectFolder', () => { F.renderDataFiles(); if (BP.state.ui.ws === 'flow') F.renderInspector(); });
+    F.renderDataFiles();
   };
 })();

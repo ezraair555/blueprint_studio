@@ -70,6 +70,63 @@
     pill.querySelector('.lbl').textContent = eng.online ? 'Engine online' : 'Engine offline';
   }
 
+  let buildHideTimer = null;
+  let buildCrawlTimer = null;
+  let buildPct = 0;
+
+  function renderBuildProgress(pct, label, isError) {
+    const box = document.getElementById('build-progress');
+    const fill = document.getElementById('build-progress-fill');
+    const lbl = document.getElementById('build-progress-label');
+    if (!box || !fill || !lbl) return;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    buildPct = clamped;
+    box.classList.remove('hidden');
+    box.classList.toggle('error', !!isError);
+    box.setAttribute('aria-valuenow', String(clamped));
+    fill.style.width = clamped + '%';
+    if (label) lbl.textContent = label;
+  }
+
+  function clearBuildTimers() {
+    if (buildHideTimer) { clearTimeout(buildHideTimer); buildHideTimer = null; }
+    if (buildCrawlTimer) { clearInterval(buildCrawlTimer); buildCrawlTimer = null; }
+  }
+
+  BP.buildProgress = {
+    start(label, initialPct = 10, maxAutoPct = 90) {
+      clearBuildTimers();
+      renderBuildProgress(initialPct, label || 'Building…', false);
+      buildCrawlTimer = setInterval(() => {
+        if (buildPct >= maxAutoPct) return;
+        const step = Math.max(1, (maxAutoPct - buildPct) * 0.14);
+        renderBuildProgress(Math.min(maxAutoPct, buildPct + step), null, false);
+      }, 260);
+    },
+    update(pct, label) {
+      renderBuildProgress(Math.max(buildPct, pct), label, false);
+    },
+    finish(label) {
+      clearBuildTimers();
+      renderBuildProgress(100, label || 'Build complete', false);
+      buildHideTimer = setTimeout(() => {
+        const box = document.getElementById('build-progress');
+        if (box) box.classList.add('hidden');
+      }, 900);
+    },
+    fail(label) {
+      clearBuildTimers();
+      renderBuildProgress(100, label || 'Build failed', true);
+      buildHideTimer = setTimeout(() => {
+        const box = document.getElementById('build-progress');
+        if (box) {
+          box.classList.add('hidden');
+          box.classList.remove('error');
+        }
+      }, 1800);
+    }
+  };
+
   function applyUiTheme() {
     document.documentElement.classList.toggle('light', BP.state.ui.uiTheme === 'light');
   }
@@ -106,7 +163,9 @@
       ['Zoom in / out / 100%', 'Ctrl + / - / 0'], ['Zoom to fit / selection', 'Shift+1 / Shift+2'],
       ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z'], ['Copy / Paste / Duplicate', 'Ctrl+C / V / D'],
       ['Group / Ungroup', 'Ctrl+G / Ctrl+Shift+G'], ['Create Component', 'Ctrl+Alt+K'],
-      ['Bring to front / Send to back', '] / ['], ['Nudge 1px / 10px', 'Arrows / Shift+Arrows']
+      ['Bring to front / Send to back', '] / ['], ['Nudge 1px / 10px', 'Arrows / Shift+Arrows'],
+      ['Save to Project Folder', 'Ctrl+S'],
+      ['Hard refresh Studio', 'Ctrl+Shift+B']
     ];
     BP.modal({
       title: 'Keyboard Shortcuts',
@@ -344,6 +403,23 @@
     });
   }
 
+  /** Reload the Studio from disk, clearing browser caches and preserving the auth query. */
+  A.hardReload = function () {
+    const reload = () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set('_bp_reload', String(Date.now()));
+      window.location.replace(url.toString());
+    };
+    if (window.caches && caches.keys) {
+      caches.keys()
+        .then(keys => Promise.all(keys.map(key => caches.delete(key))))
+        .catch(() => {})
+        .then(reload);
+    } else {
+      reload();
+    }
+  };
+
   function initTopbar() {
     const nameInp = document.getElementById('project-name');
     const syncName = () => { nameInp.value = BP.state.doc.meta.name || 'Untitled Blueprint'; };
@@ -390,6 +466,10 @@
         'sep',
         { label: 'Import PDF / PPTX / DOCX / XLSX / HTML / Figma…', icon: 'upload', action: () => openImportDocModal() },
         { label: 'Import from Figma URL…', icon: 'figma', action: () => openFigmaUrlModal() },
+        { label: 'Open Project Folder…', icon: 'folder', action: () => BP.folders && BP.folders.openProjectFolder() },
+        { label: 'Open Recent Project…', icon: 'clock', action: () => BP.folders && BP.folders.openRecentModal() },
+        { label: 'Save to Project Folder', icon: 'save', kbd: 'Ctrl+S', action: () => BP.folders && BP.folders.saveToProjectFolder(false) },
+        'sep',
         { label: 'Open .blueprint.json…', icon: 'folder', action: () => openInp.click() },
         { label: 'Open from Engine Workspace…', icon: 'database', action: openServerProjectsModal },
         { label: 'Save to Engine Workspace', icon: 'save', action: async () => {
@@ -399,7 +479,8 @@
         }},
         'sep',
         { label: 'Export .blueprint.json', icon: 'download', action: () => U.download(JSON.stringify(BP.state.doc, null, 2), `${BP.state.doc.meta.slug}.blueprint.json`, 'application/json') },
-        { label: 'Export standalone .ZIP bundle', icon: 'download', action: () => BP.blueprint.downloadBundle() }
+        { label: 'Export standalone .ZIP bundle', icon: 'download', action: () => BP.blueprint.downloadBundle() },
+        { label: 'Download Outputs to Folder…', icon: 'folder', action: () => BP.blueprint && BP.blueprint.downloadOutputsToFolder() }
       ]);
     };
 
@@ -423,6 +504,16 @@
     };
 
     window.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && String(e.key).toLowerCase() === 's') {
+        e.preventDefault();
+        if (BP.folders) BP.folders.saveToProjectFolder(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key).toLowerCase() === 'b') {
+        e.preventDefault();
+        A.hardReload();
+        return;
+      }
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       if (e.key === '?') openShortcutsModal();
@@ -445,7 +536,27 @@
     initTopbar();
 
     BP.on('history', updateHistoryBtns);
-    BP.on('engine', updateEnginePill);
+    const syncFolderPill = () => {
+      const pill = document.getElementById('project-folder-pill');
+      if (!pill) return;
+      const pf = BP.state.projectFolder;
+      const has = !!(pf && pf.name);
+      pill.classList.toggle('hidden', !has);
+      if (has) {
+        const dc = (pf.dataFiles || []).length;
+        pill.querySelector('.lbl').textContent = dc ? `${pf.name} (${dc})` : pf.name;
+      }
+    };
+    const folderPill = document.getElementById('project-folder-pill');
+    if (folderPill) folderPill.onclick = () => BP.folders && BP.folders.manageFolderModal();
+    BP.on('projectFolder', syncFolderPill);
+    syncFolderPill();
+    BP.on('engine', () => {
+      updateEnginePill();
+      if (BP.state.engine.online && BP.folders && !(BP.state.projectFolder && BP.state.projectFolder.handle)) {
+        BP.folders.rescanDataFolder();
+      }
+    });
     BP.resetHistory();
 
     BP.panels.renderPages();

@@ -106,7 +106,7 @@ Resolution order for text styling: explicit node value (non-null) → theme `typ
 | `image` | `src` (data URL or path relative to project), `fit`: `cover|contain|fill` |
 | `icon` | `icon` (library key), `src` (rendered PNG data URL for exports), `color`, `iconStroke` (1–6) |
 | `kpi` | `text` = value, `sub` = label, `delta` (e.g. "+3.2%"), `trend`: `up|down|flat` |
-| `chart` | `text` = title, `chartType`: `bar|column|line|area|pie|doughnut`, `data`: `{ "categories": [..], "series": [ { "name": "", "values": [..], "color": null } ] }`, `showLegend`, `showValues` |
+| `chart` | `text` = title, `chartType`: `bar|column|line|area|pie|doughnut|waterfall|combo`, `data`: `{ "categories": [..], "series": [ { "name": "", "values": [..], "color": null } ] }`, `showLegend`, `showValues` |
 | `table` | `text` = title, `columns`: [str], `rows`: [[..]], `headerFill`, `headerColor`, `zebra` (bool), `fontSize` |
 | `note` | sticky note / comment. NEVER rendered into documents; listed in markdown only |
 | `group` | `children`: [Node] — children keep **frame-local** coordinates; group x/y/w/h = children bounds |
@@ -143,6 +143,28 @@ so a downstream agent can review context and produce a grounded target answer.
 
 Set `aiText` to `null` for static text. `enabled: false` keeps the metadata but excludes
 the layer from the generated prompt table.
+
+### 1.6 Visual generation intents (`intent` on image/chart)
+
+Image and chart layers may carry an `intent` such as:
+
+```jsonc
+{
+  "type": "image",
+  "name": "Chart 1",
+  "intent": "Replace chart with a Chart of CPI for Philadelphia from 2022-2026"
+}
+```
+
+The Studio marks supported intents as **Build-ready** and applies them during
+Build (or with **Apply to canvas now**). Unsupported visual intents are marked
+**AI update needed** and exported to `ai_prompts.json` with
+`"kind": "visual"` and `"output_type": "image"`. The agent writes a generated
+asset under `assets/` and returns `image_path`, or returns a `chart` object with
+`chartType` and `data`, in `ai_answers.json`.
+
+Successful replacements set `"intentStatus": "applied"` so the canvas, layers
+panel, and `BLUEPRINT.md` show that the visual is current rather than pending.
 
 ---
 
@@ -215,8 +237,9 @@ nodes in **edge order** (first edge = left/primary input). Any string config val
 | transform | `sql` | `sql` (DuckDB SQL; may reference any upstream relation by name; `{{input}}` = first input) |
 | transform | `filter` | `where` |
 | transform | `select` | `columns` (e.g. `"a, b AS c"`) |
-| transform | `join` | `how` (`inner|left|right|full`), `on` (e.g. `"l.id = r.id"`; first input aliased `l`, second `r`) |
+| transform | `join` | `how` (`inner|left|right|full|anti`), `on` (e.g. `"l.id = r.id"`; first input aliased `l`, second `r`) |
 | transform | `aggregate` | `groupBy`, `measures` (e.g. `"COUNT(*) AS headcount, AVG(tenure) AS avg_tenure"`) |
+| transform | `group_by` | `groupBy`, `summaries` (`[{fn, column, alias}]`), `sortDescBy` |
 | transform | `dedupe` | `keys` (comma list, blank = all columns) |
 | transform | `python` | `code` defining `def transform(df, params): return df` (pandas) |
 | quality | `validate` | `rules`: [ { "column", "check": `not_null|unique|range|regex|accepted`, "arg" } ], `onFail`: `warn|fail` |

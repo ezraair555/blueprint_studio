@@ -61,6 +61,22 @@ def test_server_endpoints_smoke(tmp_path: Path):
         assert health["capabilities"]["pdf"] is True
         assert health["capabilities"]["duckdb"] is True
 
+        # Static Studio assets must never be served from a stale browser cache.
+        st, raw, headers = _req(base_url, "/js/app.js", token=token)
+        assert st == 200
+        assert headers.get("Cache-Control") == "no-store"
+        assert b"A.hardReload" in raw
+        assert b"BP.buildProgress" in raw
+
+        st, idx_raw, _ = _req(base_url, "/", token=token)
+        assert st == 200
+        assert b'id="engine-status-wrap"' in idx_raw
+        assert b'id="build-progress"' in idx_raw
+
+        st, css_raw, _ = _req(base_url, "/css/studio.css", token=token)
+        assert st == 200
+        assert b".build-progress" in css_raw
+
         bp = load_blueprint(EXAMPLE_BP)
 
         # 2. /api/generate
@@ -68,6 +84,35 @@ def test_server_endpoints_smoke(tmp_path: Path):
         assert st == 200
         gen = json.loads(raw)
         assert set(gen["files"].keys()) == {"BLUEPRINT.md", "THEME.md", "pipeline.py", "build_all.py", "README.md"}
+
+        # 2b. /api/intents/apply replaces supported visual intents in the canvas blueprint
+        visual_bp = json.loads(json.dumps(bp))
+        frame = next(n for n in visual_bp["pages"][0]["nodes"] if n.get("type") == "frame")
+        frame.setdefault("children", []).append(
+            {
+                "id": "visual_intent_test",
+                "type": "image",
+                "name": "Chart 1",
+                "x": 20,
+                "y": 20,
+                "w": 400,
+                "h": 240,
+                "intent": "Replace chart with a Chart of CPI for Philadelphia from 2022-2026",
+            }
+        )
+        st, raw, _ = _req(base_url, "/api/intents/apply", {"blueprint": visual_bp}, token=token)
+        assert st == 200
+        visual_out = json.loads(raw)
+        assert visual_out["appliedCount"] == 1
+        out_frame = next(
+            n for n in visual_out["blueprint"]["pages"][0]["nodes"]
+            if n.get("type") == "frame"
+        )
+        visual_node = next(
+            n for n in out_frame["children"] if n["id"] == "visual_intent_test"
+        )
+        assert visual_node["type"] == "chart"
+        assert visual_node["intentStatus"] == "applied"
 
         # 3. /api/pipeline/run
         st, raw, _ = _req(base_url, "/api/pipeline/run", {"blueprint": bp, "previewRows": 10}, token=token)
@@ -140,6 +185,42 @@ def test_server_endpoints_smoke(tmp_path: Path):
         st, zraw, headers = _req(base_url, "/api/bundle", {"blueprint": bp}, token=token)
         assert st == 200
         assert zraw[:2] == b"PK"
+
+        # 8. Project folder static assets & data/ sync endpoints
+        st, fld_js, headers = _req(base_url, "/js/folders.js", token=token)
+        assert st == 200
+        assert headers.get("Cache-Control") == "no-store"
+        assert b"BP.folders" in fld_js
+        assert b"id=\"project-folder-pill\"" in idx_raw
+        assert b"id=\"flow-data-section\"" in idx_raw
+
+        csv_b64 = base64.b64encode(b"region,sales\nEast,420\nWest,580\n").decode("ascii")
+        st, raw, _ = _req(
+            base_url,
+            "/api/project-folder/sync-data",
+            {"files": [{"path": "data/sales.csv", "data": csv_b64}]},
+            token=token,
+        )
+        assert st == 200
+        sync_out = json.loads(raw)
+        assert "data/sales.csv" in sync_out["synced"]
+        assert "data/sales.csv" in sync_out["dataFiles"]
+
+        st, raw, _ = _req(base_url, "/api/project-folder/data-files", token=token)
+        assert st == 200
+        assert "data/sales.csv" in json.loads(raw)["dataFiles"]
+
+        # Path traversal in sync-data must be rejected
+        try:
+            _req(
+                base_url,
+                "/api/project-folder/sync-data",
+                {"files": [{"path": "../escape.csv", "data": csv_b64}]},
+                token=token,
+            )
+            raise AssertionError("Expected traversal rejection")
+        except Exception as exc:
+            assert "400" in str(exc) or "403" in str(exc)
     finally:
         srv.shutdown()
         srv.server_close()

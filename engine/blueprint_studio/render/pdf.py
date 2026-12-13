@@ -230,8 +230,9 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
     txt_col = resolve_color("token:text", theme, fallback="#1E272E") or "#1E272E"
     muted = resolve_color("token:textMuted", theme, fallback="#57606F") or "#57606F"
     grid_col = resolve_color("token:border", theme, fallback="#D2DAE2") or "#D2DAE2"
-    head_font = resolve_font("token:heading", theme)
-    body_font = resolve_font("token:body", theme)
+    chart_family = node.get("fontFamily")
+    head_font = resolve_font(chart_family or "token:heading", theme)
+    body_font = resolve_font(chart_family or "token:body", theme)
 
     pad = 10.0
     title = str(node.get("text") or "")
@@ -328,12 +329,39 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
                 ly += 13.0
         return
 
-    # Cartesian charts: bar, column, line, area
-    all_vals = [float(v or 0) for s in series for v in (s.get("values") or [])]
+    # Cartesian charts: bar, column, line, area, waterfall, combo
+    wf_steps: list[dict[str, Any]] = []
+    if chart_type == "waterfall":
+        raw0 = (series[0].get("values") or []) if series else []
+        running = 0.0
+        for ci, cname in enumerate(cats):
+            v = float(raw0[ci] or 0) if ci < len(raw0) else 0.0
+            cname_l = str(cname or "").strip().lower()
+            is_total = ci == 0 or (
+                ci == len(cats) - 1
+                and cname_l.startswith(("total", "net", "end", "ending", "final", "summary", "balance"))
+            )
+            if is_total:
+                target = running if (ci > 0 and v == 0.0 and running != 0.0) else v
+                wf_steps.append({"start": 0.0, "end": target, "val": target, "kind": "total"})
+                running = target
+            else:
+                start = running
+                end = running + v
+                wf_steps.append({"start": start, "end": end, "val": v, "kind": "pos" if v >= 0 else "neg"})
+                running = end
+        all_vals = [pt for st in wf_steps for pt in (st["start"], st["end"])]
+    else:
+        all_vals = [float(v or 0) for s in series for v in (s.get("values") or [])]
     max_val = max(all_vals) if all_vals else 1.0
     min_val = min(0.0, min(all_vals) if all_vals else 0.0)
+    if node.get("yMin") is not None:
+        min_val = float(node.get("yMin") or 0)
+    if node.get("yMax") is not None:
+        max_val = float(node.get("yMax") or 0)
     span = (max_val - min_val) or 1.0
-    max_val = min_val + span * 1.12  # headroom
+    if node.get("yMax") is None:
+        max_val = min_val + span * 1.12  # headroom
 
     if chart_type == "bar":
         left_margin = min(90.0, w * 0.28)
@@ -407,6 +435,74 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
                     page.rect(bx, by, max(2.0, bar_w - 1.5), bh, fill=_series_color(si, ser), opacity=op)
                     if show_values:
                         page.text_box(bx - 4, by - 10, bar_w + 8, 9, _fmt_num(v), font_family=body_font, size_pt=6.8, color=txt_col, align="center", clip=False)
+        elif chart_type == "waterfall":
+            pos_col = resolve_color("token:success", theme, fallback="#10AC84") or "#10AC84"
+            neg_col = resolve_color("token:danger", theme, fallback="#EE5253") or "#EE5253"
+            tot_col = _series_color(0, series[0]) if series else (resolve_color("token:primary", theme, fallback="#1F3A93") or "#1F3A93")
+            bar_w = max(6.0, group_w * 0.56)
+            def _y_for(val: float) -> float:
+                return py1 - ((val - min_val) / (max_val - min_val)) * ph
+            if min_val < 0:
+                zy = _y_for(0.0)
+                page.line(px0, zy, px1, zy, stroke=muted, stroke_width=0.6, opacity=op)
+            for ci, st in enumerate(wf_steps):
+                ya = _y_for(st["start"])
+                yb = _y_for(st["end"])
+                top_b = min(ya, yb)
+                bh = max(1.5, abs(yb - ya))
+                bx = px0 + ci * group_w + (group_w - bar_w) / 2.0
+                col = tot_col if st["kind"] == "total" else (pos_col if st["kind"] == "pos" else neg_col)
+                page.rect(bx, top_b, bar_w, bh, fill=col, opacity=op)
+                if ci < len(wf_steps) - 1:
+                    next_bx = px0 + (ci + 1) * group_w + (group_w - bar_w) / 2.0
+                    page.line(bx + bar_w, yb, next_bx, yb, stroke=muted, stroke_width=0.6, opacity=0.7 * op, dash=(2.5, 2.0))
+                if show_values:
+                    lbl = ("+" if st["kind"] == "pos" and st["val"] > 0 else "") + _fmt_num(st["val"])
+                    ly_txt = (top_b - 10.0) if st["end"] >= st["start"] else (top_b + bh + 1.5)
+                    page.text_box(bx - 6, ly_txt, bar_w + 12, 9, lbl, font_family=body_font, size_pt=6.8, color=txt_col, align="center", clip=False)
+        elif chart_type == "combo":
+            col_idxs: list[int] = []
+            line_idxs: list[int] = []
+            for si, ser in enumerate(series):
+                st_type = str(ser.get("chartType") or "").lower()
+                if st_type == "line":
+                    line_idxs.append(si)
+                elif st_type == "column":
+                    col_idxs.append(si)
+                elif len(series) == 1 or si < len(series) - 1:
+                    col_idxs.append(si)
+                else:
+                    line_idxs.append(si)
+            if len(series) == 1:
+                line_idxs.append(0)
+            bar_w = max(3.0, (group_w * 0.68) / max(1, len(col_idxs)))
+            for bi, si in enumerate(col_idxs):
+                ser = series[si]
+                vals = ser.get("values") or []
+                col = _series_color(si, ser)
+                for ci in range(n_cat):
+                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
+                    bh = max(1.0, ((v - min_val) / (max_val - min_val)) * ph)
+                    bx = px0 + ci * group_w + group_w * 0.16 + bi * bar_w
+                    by = py1 - bh
+                    page.rect(bx, by, max(2.0, bar_w - 1.5), bh, fill=col, opacity=op)
+                    if show_values and si not in line_idxs:
+                        page.text_box(bx - 4, by - 10, bar_w + 8, 9, _fmt_num(v), font_family=body_font, size_pt=6.8, color=txt_col, align="center", clip=False)
+            for si in line_idxs:
+                ser = series[si]
+                vals = ser.get("values") or []
+                col = (resolve_color("token:accent3", theme) or palette[1 % len(palette)]) if len(series) == 1 else _series_color(si, ser)
+                pts = []
+                for ci in range(n_cat):
+                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
+                    px = px0 + (ci + 0.5) * group_w
+                    py = py1 - ((v - min_val) / (max_val - min_val)) * ph
+                    pts.append((px, py))
+                page.polyline(pts, stroke=col, stroke_width=2.0, opacity=op)
+                for idx_p, (px, py) in enumerate(pts):
+                    page.ellipse(px - 2.5, py - 2.5, 5.0, 5.0, fill=col, stroke="#FFFFFF", stroke_width=0.6, opacity=op)
+                    if show_values and idx_p < len(vals):
+                        page.text_box(px - 16, py - 12, 32, 9, _fmt_num(float(vals[idx_p] or 0)), font_family=body_font, size_pt=6.8, color=txt_col, align="center", clip=False)
         else:
             # line or area
             for si, ser in enumerate(series):
@@ -432,15 +528,29 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
         ly = y + h - pad - 11.0
         lx = x + pad
         pdf_f = resolve_pdf_font(body_font)
-        for si, ser in enumerate(series):
-            sname = str(ser.get("name") or f"Series {si + 1}")
-            col = _series_color(si, ser)
-            sw_txt = measure_text(sname, pdf_f, 7.8) + 18.0
-            if lx + sw_txt > x + w - pad:
-                break
-            page.rect(lx, ly + 2.0, 7.0, 7.0, fill=col, opacity=op)
-            page.text_box(lx + 10.0, ly, sw_txt - 10.0, 11.0, sname, font_family=body_font, size_pt=7.8, color=txt_col, valign="middle", opacity=op, clip=False)
-            lx += sw_txt + 6.0
+        if chart_type == "waterfall":
+            wf_leg = [
+                ("Total", _series_color(0, series[0]) if series else (resolve_color("token:primary", theme, fallback="#1F3A93") or "#1F3A93")),
+                ("Increase", resolve_color("token:success", theme, fallback="#10AC84") or "#10AC84"),
+                ("Decrease", resolve_color("token:danger", theme, fallback="#EE5253") or "#EE5253"),
+            ]
+            for sname, col in wf_leg:
+                sw_txt = measure_text(sname, pdf_f, 7.8) + 18.0
+                if lx + sw_txt > x + w - pad:
+                    break
+                page.rect(lx, ly + 2.0, 7.0, 7.0, fill=col, opacity=op)
+                page.text_box(lx + 10.0, ly, sw_txt - 10.0, 11.0, sname, font_family=body_font, size_pt=7.8, color=txt_col, valign="middle", opacity=op, clip=False)
+                lx += sw_txt + 6.0
+        else:
+            for si, ser in enumerate(series):
+                sname = str(ser.get("name") or f"Series {si + 1}")
+                col = _series_color(si, ser)
+                sw_txt = measure_text(sname, pdf_f, 7.8) + 18.0
+                if lx + sw_txt > x + w - pad:
+                    break
+                page.rect(lx, ly + 2.0, 7.0, 7.0, fill=col, opacity=op)
+                page.text_box(lx + 10.0, ly, sw_txt - 10.0, 11.0, sname, font_family=body_font, size_pt=7.8, color=txt_col, valign="middle", opacity=op, clip=False)
+                lx += sw_txt + 6.0
 
 
 def _draw_node(

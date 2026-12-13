@@ -169,52 +169,129 @@ def _add_chart_sheet(wb: Any, node: dict[str, Any], theme: dict[str, Any], used_
     _set_cell_value(ws["A1"], title)
     ws["A1"].font = Font(name=head_font, size=14, bold=True, color=_argb(primary))
 
-    headers = ["Category"] + [str(s.get("name") or f"Series {i + 1}") for i, s in enumerate(series)]
-    ws.append([])
-    _append_safe_row(ws, headers)  # row 3
-    for ci, cname in enumerate(cats):
-        row = [cname] + [float((s.get("values") or [])[ci] or 0) if ci < len(s.get("values") or []) else 0.0 for s in series]
-        _append_safe_row(ws, row)
-
-    _style_table_range(ws, header_row=3, n_rows=len(cats), n_cols=len(headers), theme=theme)
-    _autofit_sheet(ws)
-
     ctype = str(node.get("chartType") or "column").lower()
-    if ctype == "bar":
-        chart = BarChart()
-        chart.type = "bar"
-    elif ctype == "line":
-        chart = LineChart()
-    elif ctype == "area":
-        chart = AreaChart()
-    elif ctype == "pie":
-        chart = PieChart()
-    elif ctype == "doughnut":
-        chart = DoughnutChart()
-    else:
+    palette = resolve_chart_palette(theme)
+
+    if ctype == "waterfall":
+        headers = ["Category", "Base", "Increase", "Decrease", "Total"]
+        ws.append([])
+        _append_safe_row(ws, headers)  # row 3
+        raw0 = (series[0].get("values") or []) if series else []
+        running = 0.0
+        for ci, cname in enumerate(cats):
+            v = float(raw0[ci] or 0) if ci < len(raw0) else 0.0
+            cname_l = str(cname or "").strip().lower()
+            is_total = ci == 0 or (
+                ci == len(cats) - 1
+                and cname_l.startswith(("total", "net", "end", "ending", "final", "summary", "balance"))
+            )
+            if is_total:
+                target = running if (ci > 0 and v == 0.0 and running != 0.0) else v
+                _append_safe_row(ws, [cname, 0.0, 0.0, 0.0, target])
+                running = target
+            elif v >= 0:
+                _append_safe_row(ws, [cname, running, v, 0.0, 0.0])
+                running += v
+            else:
+                _append_safe_row(ws, [cname, running + v, 0.0, abs(v), 0.0])
+                running += v
+        _style_table_range(ws, header_row=3, n_rows=len(cats), n_cols=len(headers), theme=theme)
+        _autofit_sheet(ws)
         chart = BarChart()
         chart.type = "col"
+        chart.grouping = "stacked"
+        chart.overlap = 100
+        chart.title = title
+        chart.style = 2
+        chart.width = 18
+        chart.height = 11
+        max_row = 3 + len(cats)
+        data_ref = Reference(ws, min_col=2, min_row=3, max_col=5, max_row=max_row)
+        cats_ref = Reference(ws, min_col=1, min_row=4, max_row=max_row)
+        chart.add_data(data_ref, titles_from_data=True)
+        chart.set_categories(cats_ref)
+        wf_colors = [None, resolve_color("token:success", theme, fallback="#10AC84") or "#10AC84", resolve_color("token:danger", theme, fallback="#EE5253") or "#EE5253", primary]
+        for si, s_obj in enumerate(chart.series):
+            if si == 0:
+                s_obj.graphicalProperties.noFill = True
+                s_obj.graphicalProperties.line.noFill = True
+            else:
+                s_obj.graphicalProperties.solidFill = _argb(wf_colors[si])
+    elif ctype == "combo":
+        headers = ["Category"] + [str(s.get("name") or f"Series {i + 1}") for i, s in enumerate(series)]
+        ws.append([])
+        _append_safe_row(ws, headers)  # row 3
+        for ci, cname in enumerate(cats):
+            row = [cname] + [float((s.get("values") or [])[ci] or 0) if ci < len(s.get("values") or []) else 0.0 for s in series]
+            _append_safe_row(ws, row)
+        _style_table_range(ws, header_row=3, n_rows=len(cats), n_cols=len(headers), theme=theme)
+        _autofit_sheet(ws)
+        max_row = 3 + len(cats)
+        cats_ref = Reference(ws, min_col=1, min_row=4, max_row=max_row)
+        col_end = max(2, len(series)) if len(series) >= 2 else 2
+        chart = BarChart()
+        chart.type = "col"
+        chart.title = title
+        chart.style = 2
+        chart.width = 18
+        chart.height = 11
+        chart.add_data(Reference(ws, min_col=2, min_row=3, max_col=col_end, max_row=max_row), titles_from_data=True)
+        chart.set_categories(cats_ref)
+        for si, s_obj in enumerate(chart.series):
+            raw_col = series[si].get("color") if si < len(series) else None
+            s_obj.graphicalProperties.solidFill = _argb(resolve_color(raw_col, theme) or palette[si % len(palette)])
+        if len(series) >= 2:
+            line_chart = LineChart()
+            line_chart.add_data(Reference(ws, min_col=1 + len(series), min_row=3, max_col=1 + len(series), max_row=max_row), titles_from_data=True)
+            line_chart.set_categories(cats_ref)
+            raw_col = series[-1].get("color")
+            line_chart.series[0].graphicalProperties.line.solidFill = _argb(resolve_color(raw_col, theme) or palette[(len(series) - 1) % len(palette)])
+            chart += line_chart
+    else:
+        headers = ["Category"] + [str(s.get("name") or f"Series {i + 1}") for i, s in enumerate(series)]
+        ws.append([])
+        _append_safe_row(ws, headers)  # row 3
+        for ci, cname in enumerate(cats):
+            row = [cname] + [float((s.get("values") or [])[ci] or 0) if ci < len(s.get("values") or []) else 0.0 for s in series]
+            _append_safe_row(ws, row)
 
-    chart.title = title
-    chart.style = 2
-    chart.width = 18
-    chart.height = 11
+        _style_table_range(ws, header_row=3, n_rows=len(cats), n_cols=len(headers), theme=theme)
+        _autofit_sheet(ws)
 
-    max_row = 3 + len(cats)
-    max_col = 2 if ctype in ("pie", "doughnut") else (1 + len(series))
-    data_ref = Reference(ws, min_col=2, min_row=3, max_col=max_col, max_row=max_row)
-    cats_ref = Reference(ws, min_col=1, min_row=4, max_row=max_row)
-    chart.add_data(data_ref, titles_from_data=True)
-    chart.set_categories(cats_ref)
+        if ctype == "bar":
+            chart = BarChart()
+            chart.type = "bar"
+        elif ctype == "line":
+            chart = LineChart()
+        elif ctype == "area":
+            chart = AreaChart()
+        elif ctype == "pie":
+            chart = PieChart()
+        elif ctype == "doughnut":
+            chart = DoughnutChart()
+        else:
+            chart = BarChart()
+            chart.type = "col"
 
-    palette = resolve_chart_palette(theme)
-    for si, s_obj in enumerate(chart.series):
-        raw_col = series[si].get("color") if si < len(series) else None
-        col_hex = _argb(resolve_color(raw_col, theme) or palette[si % len(palette)])
-        if ctype == "line":
-            s_obj.graphicalProperties.line.solidFill = col_hex
-        elif ctype not in ("pie", "doughnut"):
-            s_obj.graphicalProperties.solidFill = col_hex
+        chart.title = title
+        chart.style = 2
+        chart.width = 18
+        chart.height = 11
+
+        max_row = 3 + len(cats)
+        max_col = 2 if ctype in ("pie", "doughnut") else (1 + len(series))
+        data_ref = Reference(ws, min_col=2, min_row=3, max_col=max_col, max_row=max_row)
+        cats_ref = Reference(ws, min_col=1, min_row=4, max_row=max_row)
+        chart.add_data(data_ref, titles_from_data=True)
+        chart.set_categories(cats_ref)
+
+        for si, s_obj in enumerate(chart.series):
+            raw_col = series[si].get("color") if si < len(series) else None
+            col_hex = _argb(resolve_color(raw_col, theme) or palette[si % len(palette)])
+            if ctype == "line":
+                s_obj.graphicalProperties.line.solidFill = col_hex
+            elif ctype not in ("pie", "doughnut"):
+                s_obj.graphicalProperties.solidFill = col_hex
 
     if not node.get("showLegend", True):
         chart.legend = None

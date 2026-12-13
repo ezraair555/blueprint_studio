@@ -289,6 +289,24 @@ def _add_chart(slide: Any, node: dict[str, Any], theme: dict[str, Any]) -> None:
         return
 
     chart_type_str = str(node.get("chartType") or "column").lower()
+    if chart_type_str in ("waterfall", "combo"):
+        try:
+            from .docx import _render_chart_png
+
+            png = _render_chart_png(node, theme)
+            if png:
+                import io as _io
+
+                slide.shapes.add_picture(
+                    _io.BytesIO(png),
+                    Inches(px_to_in(node["x"])),
+                    Inches(px_to_in(node["y"])),
+                    width=Inches(px_to_in(node["w"])),
+                    height=Inches(px_to_in(node["h"])),
+                )
+                return
+        except Exception:
+            pass
     type_map = {
         "bar": XL_CHART_TYPE.BAR_CLUSTERED,
         "column": XL_CHART_TYPE.COLUMN_CLUSTERED,

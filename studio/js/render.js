@@ -33,9 +33,31 @@
     const pw = Math.max(20, W - padL - padR);
     const ph = Math.max(20, H - padT - padB);
 
-    const allVals = series.flatMap(s => (s.values || []).map(Number).filter(v => !isNaN(v)));
-    const maxV = Math.max(1, ...allVals);
+    const wfSteps = [];
+    if (type === 'waterfall') {
+      const raw0 = (series[0] && series[0].values) || [];
+      let running = 0;
+      cats.forEach((cname, ci) => {
+        const v = Number(raw0[ci]) || 0;
+        const isTotal = ci === 0 || (ci === cats.length - 1 && /^(total|net|end|ending|final|summary|balance)/i.test(String(cname || "").trim()));
+        if (isTotal) {
+          const target = (ci > 0 && v === 0 && running !== 0) ? running : v;
+          wfSteps.push({ start: 0, end: target, val: target, kind: "total" });
+          running = target;
+        } else {
+          const start = running;
+          const end = running + v;
+          wfSteps.push({ start, end, val: v, kind: v >= 0 ? "pos" : "neg" });
+          running = end;
+        }
+      });
+    }
+    const allVals = type === "waterfall"
+      ? wfSteps.flatMap(st => [st.start, st.end])
+      : series.flatMap(s => (s.values || []).map(Number).filter(v => !isNaN(v)));
+    const rawMaxV = Math.max(1, ...allVals);
     const minV = Math.min(0, ...allVals);
+    const maxV = minV + Math.max(1e-6, rawMaxV - minV) * (type === "waterfall" || type === "combo" ? 1.1 : 1.0);
     const span = Math.max(1e-6, maxV - minV);
 
     let body = '';
@@ -123,6 +145,74 @@
             if (n.showValues) body += `<text x="${bx + barW / 2}" y="${by - 3}" fill="${textCol}" font-size="9" text-anchor="middle">${v}</text>`;
           });
         });
+      } else if (type === 'waterfall') {
+        const posCol = T.color('token:success', theme) || '#10AC84';
+        const negCol = T.color('token:danger', theme) || '#EE5253';
+        const totCol = serColor(series[0] || {}, 0);
+        const barW = Math.max(8, step * 0.56);
+        const yFor = (val) => padT + ph - ((val - minV) / span) * ph;
+        if (minV < 0) {
+          const zy = yFor(0);
+          body += `<line x1="${padL}" y1="${zy.toFixed(1)}" x2="${padL + pw}" y2="${zy.toFixed(1)}" stroke="${mutedCol}" stroke-opacity=".55" stroke-width="1"/>`;
+        }
+        wfSteps.forEach((st, ci) => {
+          const yA = yFor(st.start);
+          const yB = yFor(st.end);
+          const topY = Math.min(yA, yB);
+          const bh = Math.max(2, Math.abs(yB - yA));
+          const bx = padL + ci * step + (step - barW) / 2;
+          const col = st.kind === 'total' ? totCol : (st.kind === 'pos' ? posCol : negCol);
+          body += `<rect x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${col}"/>`;
+          if (ci < wfSteps.length - 1) {
+            const nextBx = padL + (ci + 1) * step + (step - barW) / 2;
+            body += `<line x1="${(bx + barW).toFixed(1)}" y1="${yB.toFixed(1)}" x2="${nextBx.toFixed(1)}" y2="${yB.toFixed(1)}" stroke="${mutedCol}" stroke-dasharray="3,2" stroke-opacity=".7" stroke-width="1"/>`;
+          }
+          if (n.showValues) {
+            const lbl = (st.kind === 'pos' && st.val > 0 ? '+' : '') + st.val;
+            const ly = st.end >= st.start ? topY - 4 : topY + bh + 10;
+            body += `<text x="${(bx + barW / 2).toFixed(1)}" y="${ly.toFixed(1)}" fill="${textCol}" font-size="9" text-anchor="middle">${lbl}</text>`;
+          }
+        });
+      } else if (type === 'combo') {
+        const colIdxs = [];
+        const lineIdxs = [];
+        series.forEach((s, si) => {
+          if (s && s.chartType === 'line') lineIdxs.push(si);
+          else if (s && s.chartType === 'column') colIdxs.push(si);
+          else if (series.length === 1 || si < series.length - 1) colIdxs.push(si);
+          else lineIdxs.push(si);
+        });
+        if (series.length === 1) lineIdxs.push(0);
+        const barW = Math.max(4, (step * 0.68) / Math.max(1, colIdxs.length));
+        colIdxs.forEach((si, bi) => {
+          const s = series[si];
+          const col = serColor(s, si);
+          cats.forEach((_, ci) => {
+            const v = Number((s.values || [])[ci]) || 0;
+            const bh = Math.max(1, ((v - minV) / span) * ph);
+            const bx = padL + ci * step + step * 0.16 + bi * barW;
+            const by = padT + ph - bh;
+            body += `<rect x="${bx}" y="${by}" width="${Math.max(2, barW - 2)}" height="${bh}" rx="2" fill="${col}"/>`;
+            if (n.showValues && !lineIdxs.includes(si)) body += `<text x="${bx + barW / 2}" y="${by - 3}" fill="${textCol}" font-size="9" text-anchor="middle">${v}</text>`;
+          });
+        });
+        lineIdxs.forEach((si) => {
+          const s = series[si];
+          const col = series.length === 1 ? (T.color("token:accent3", theme) || palette[1 % palette.length]) : serColor(s, si);
+          const pts = cats.map((_, ci) => {
+            const v = Number((s.values || [])[ci]) || 0;
+            const px = padL + ci * step + step / 2;
+            const py = padT + ph - ((v - minV) / span) * ph;
+            return [px, py, v];
+          });
+          if (!pts.length) return;
+          const d = pts.map((p, idx) => (idx === 0 ? "M" : "L") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+          body += `<path d="${d}" fill="none" stroke="${col}" stroke-width="2.4" stroke-linejoin="round"/>`;
+          pts.forEach(p => {
+            body += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3.4" fill="${col}" stroke="#fff" stroke-width="1"/>`;
+            if (n.showValues) body += `<text x="${p[0].toFixed(1)}" y="${(p[1] - 7).toFixed(1)}" fill="${textCol}" font-size="9" text-anchor="middle">${p[2]}</text>`;
+          });
+        });
       } else {
         series.forEach((s, si) => {
           const col = serColor(s, si);
@@ -150,11 +240,23 @@
     if (n.showLegend && series.length && type !== 'pie' && type !== 'doughnut') {
       const ly = H - 5;
       let lx = padL;
-      series.forEach((s, si) => {
-        const col = serColor(s, si);
-        body += `<rect x="${lx}" y="${ly - 8}" width="8" height="8" rx="2" fill="${col}"/><text x="${lx + 11}" y="${ly}" fill="${mutedCol}" font-size="10">${U.esc(s.name || 'Series ' + (si + 1))}</text>`;
-        lx += Math.min(120, String(s.name || 'Series').length * 6.5 + 26);
-      });
+      if (type === 'waterfall') {
+        const wfLeg = [
+          ['Total', serColor(series[0] || {}, 0)],
+          ['Increase', T.color('token:success', theme) || '#10AC84'],
+          ['Decrease', T.color('token:danger', theme) || '#EE5253']
+        ];
+        wfLeg.forEach(([lbl, col]) => {
+          body += `<rect x="${lx}" y="${ly - 8}" width="8" height="8" rx="2" fill="${col}"/><text x="${lx + 11}" y="${ly}" fill="${mutedCol}" font-size="10">${lbl}</text>`;
+          lx += lbl.length * 6.5 + 26;
+        });
+      } else {
+        series.forEach((s, si) => {
+          const col = serColor(s, si);
+          body += `<rect x="${lx}" y="${ly - 8}" width="8" height="8" rx="2" fill="${col}"/><text x="${lx + 11}" y="${ly}" fill="${mutedCol}" font-size="10">${U.esc(s.name || 'Series ' + (si + 1))}</text>`;
+          lx += Math.min(120, String(s.name || 'Series').length * 6.5 + 26);
+        });
+      }
     }
 
     return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
@@ -176,6 +278,10 @@
       : '';
     const aiTextBadge = n.aiText && n.aiText.enabled
       ? `<div class="ai-text-badge" title="AI text prompt attached">${BP.icon('sparkles', true)}</div>`
+      : '';
+    const intentState = BP.intent ? BP.intent.classify(n) : '';
+    const intentBadge = intentState
+      ? `<div class="ai-visual-badge ${intentState}" title="${U.esc(intentState === 'applied' ? 'Visual intent applied' : intentState === 'build' ? 'Build will replace this visual from its intent' : 'AI update needed for this visual')}">${BP.icon(intentState === 'applied' ? 'check-circle' : 'sparkles', true)}</div>`
       : '';
 
     if (n.type === 'group') {
@@ -221,7 +327,7 @@
       const inner = n.src
         ? `<img class="img" src="${U.esc(n.src)}" style="object-fit:${n.fit || 'cover'};display:block;${radCss}" draggable="false" />`
         : `<div class="img-ph">${BP.icon('image')}</div>`;
-      return `<div class="node n-image" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}overflow:hidden;${op}${rot}${sh}">${inner}</div>`;
+      return `<div class="node n-image" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}overflow:hidden;${op}${rot}${sh}">${inner}${intentBadge}</div>`;
     }
 
     if (n.type === 'icon') {
@@ -252,7 +358,7 @@
       return `<div class="node n-chart" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh};padding:12px;display:flex;flex-direction:column">
         ${title}
         <div style="flex:1;min-height:0">${R.chartSvg(n, theme)}</div>
-        ${bindDot}
+        ${bindDot}${intentBadge}
       </div>`;
     }
 

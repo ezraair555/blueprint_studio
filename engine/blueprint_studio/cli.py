@@ -12,6 +12,7 @@ from . import __version__
 from .agent import _validate_loaded
 from .bind import apply_bindings
 from .bundle import build_bundle_dir, build_bundle_zip
+from .dataflow_infer import infer_dataflow
 from .importer import import_figma_remote, import_local_file, resolve_figma_token
 from .model import ALL_FORMATS, load_blueprint, load_theme, save_json
 from .pipeline.codegen import generate_pipeline_code
@@ -322,6 +323,28 @@ def _cmd_figma_url(args: argparse.Namespace) -> int:
         raise
 
 
+def _cmd_infer_dataflow(args: argparse.Namespace) -> int:
+    bp_path = Path(args.blueprint).expanduser().resolve()
+    bp = load_blueprint(bp_path)
+    base_dir = Path(args.base_dir).expanduser().resolve() if args.base_dir else bp_path.parent
+    updated, report = infer_dataflow(
+        bp,
+        base_dir=base_dir,
+        overwrite=bool(args.overwrite),
+        link_metrics=not bool(args.no_metrics),
+    )
+    target = Path(args.out).expanduser().resolve() if args.out else bp_path
+    save_json(target, updated)
+    print(
+        f"Inferred {len(report['publishedDatasets'])} dataset(s), "
+        f"bound {len(report['boundCharts'])} chart(s), "
+        f"{len(report['boundTables'])} table(s), "
+        f"{len(report['boundKpis'])} KPI(s), "
+        f"{len(report['linkedTextNumbers'])} text number(s) -> {target}",
+    )
+    return 0
+
+
 def _add_import_output_flags(parser: argparse.ArgumentParser, *, ref_help: str) -> None:
     parser.add_argument(
         "--out",
@@ -526,6 +549,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_fu.set_defaults(func=_cmd_figma_url)
+
+    # infer-dataflow
+    p_inf = sub.add_parser(
+        "infer-dataflow",
+        help="Infer Data Flow items and bindings from slide charts, tables, KPIs, and numbers",
+    )
+    p_inf.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_inf.add_argument("--out", default=None, help="Output *.blueprint.json path (default: update input file)")
+    p_inf.add_argument("--base-dir", default=None, help="Base directory containing data/ files")
+    p_inf.add_argument("--overwrite", action="store_true", help="Replace existing bind links")
+    p_inf.add_argument("--no-metrics", action="store_true", help="Skip creating metrics for text numbers")
+    p_inf.set_defaults(func=_cmd_infer_dataflow)
 
     # agent
     p_agent = sub.add_parser(

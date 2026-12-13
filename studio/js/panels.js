@@ -132,12 +132,14 @@
         const hasKids = !!(n.children && n.children.length);
         const open = S.ui.expanded[n.id] !== false;
         const sel = S.ui.selection.includes(n.id);
+        const intentState = BP.intent ? BP.intent.classify(n) : '';
+        const aiChip = n.aiText && n.aiText.enabled ? 'AI' : (intentState === 'ai' ? 'AI' : intentState === 'build' ? 'BUILD' : intentState === 'applied' ? '✓' : '');
         rows.push(`
           <div class="layer${sel ? ' sel' : ''}${n.type === 'frame' ? ' frame-row' : ''}${n.visible === false ? ' hidden-node' : ''}"
                draggable="true" data-lid="${U.esc(n.id)}" style="padding-left:${6 + depth * 14}px">
             <span class="twisty" data-tw="${U.esc(n.id)}">${hasKids ? BP.icon(open ? 'chevron-down' : 'chevron-right', true) : ''}</span>
             <span class="lic">${BP.icon(NODE_ICON[n.type] || 'square', true)}</span>
-            <span class="lname">${U.esc(n.name || n.type)}${n.aiText && n.aiText.enabled ? '<span class="ai-chip">AI</span>' : ''}</span>
+            <span class="lname">${U.esc(n.name || n.type)}${aiChip ? `<span class="ai-chip">${aiChip}</span>` : ''}</span>
             <span class="lact${n.locked || n.visible === false ? ' on' : ''}">
               <button data-lrename="${U.esc(n.id)}" title="Rename layer">${BP.icon('pencil', true)}</button>
               <button data-lock="${U.esc(n.id)}" title="Lock">${BP.icon(n.locked ? 'lock' : 'unlock', true)}</button>
@@ -531,8 +533,13 @@
         <div class="field"><label>Title</label><input class="inp" data-k="text" value="${U.esc(n.text || '')}" /></div>
         <div class="field"><label>Chart type</label>
           <select class="inp" data-k="chartType">
-            ${['column', 'bar', 'line', 'area', 'pie', 'doughnut'].map(t => `<option value="${t}" ${(n.chartType || 'column') === t ? 'selected' : ''}>${t}</option>`).join('')}
+            ${['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'waterfall', 'combo'].map(t => `<option value="${t}" ${(n.chartType || 'column') === t ? 'selected' : ''}>${t}</option>`).join('')}
           </select>
+          ${(n.chartType === 'waterfall' || n.chartType === 'combo')
+            ? `<div class="hint" style="margin-top:4px">${n.chartType === 'waterfall'
+                ? 'Series 1 plots running bridge steps (last bar named Total/Net anchors at 0).'
+                : 'Earlier series render as columns; the final series overlays as a line.'}</div>`
+            : ''}
         </div>
         <label class="check"><input type="checkbox" data-b="showLegend" ${n.showLegend !== false ? 'checked' : ''} /> Show legend</label>
         <label class="check"><input type="checkbox" data-b="showValues" ${n.showValues ? 'checked' : ''} /> Show data values</label>
@@ -565,7 +572,7 @@
             <option value="token:heading" ${n.fontFamily === 'token:heading' ? 'selected' : ''}>Theme Heading (${U.esc(th.fonts.heading)})</option>
             <option value="token:body" ${n.fontFamily === 'token:body' ? 'selected' : ''}>Theme Body (${U.esc(th.fonts.body)})</option>
             <option value="token:mono" ${n.fontFamily === 'token:mono' ? 'selected' : ''}>Theme Mono (${U.esc(th.fonts.mono)})</option>
-            ${['Segoe UI', 'Calibri', 'Arial', 'Georgia', 'Times New Roman', 'Consolas'].map(f => `<option value="${f}" ${n.fontFamily === f ? 'selected' : ''}>${f}</option>`).join('')}
+            ${['Segoe UI', 'Calibri', 'Century New Gothic', 'Arial', 'Georgia', 'Times New Roman', 'Consolas'].map(f => `<option value="${f}" ${n.fontFamily === f ? 'selected' : ''}>${f}</option>`).join('')}
           </select>
         </div>
         <div class="grid3" style="margin-bottom:6px">
@@ -772,11 +779,26 @@
     const bindable = ['kpi', 'table', 'chart'].includes(n.type);
     const canAiText = ['text', 'rect', 'ellipse', 'note'].includes(n.type);
     const b = n.bind || {};
+    const intentState = BP.intent ? BP.intent.classify(n) : '';
     box.innerHTML = `
       <div class="section">
         <div class="section-head"><span>AI / Developer Build Intent</span></div>
         <textarea class="inp" rows="4" id="d-intent" placeholder="Explain how this layer should behave, calculate or render when built by AI or Python…">${U.esc(n.intent || '')}</textarea>
       </div>
+      ${intentState === 'build' ? `<div class="section ai-intent-card">
+        <div class="section-head"><span>Visual update ready</span><span class="badge">Build</span></div>
+        <div class="hint">This visual has a supported Build intent. Build will replace it automatically; apply it now to update the canvas immediately.</div>
+        <button class="btn sm" id="d-apply-visual">${BP.icon('sparkles', true)}Apply to canvas now</button>
+      </div>` : ''}
+      ${intentState === 'ai' ? `<div class="section ai-intent-card">
+        <div class="section-head"><span>AI update needed</span><span class="badge">AI queue</span></div>
+        <div class="hint">This visual intent is not a deterministic Build handler. Export the AI prompt, then run the Agent Workflow to generate a replacement image or chart.</div>
+        <button class="btn sm" id="d-export-visual">${BP.icon('download', true)}Export AI prompt</button>
+      </div>` : ''}
+      ${intentState === 'applied' ? `<div class="section ai-intent-card">
+        <div class="section-head"><span>Visual intent applied</span><span class="badge">Done</span></div>
+        <div class="hint">This visual was generated from its AI/Developer Build Intent. Edit the chart data directly to refine it.</div>
+      </div>` : ''}
       ${canAiText ? aiTextSectionHtml(n) : ''}
       ${bindable ? `<div class="section">
         <div class="section-head"><span>Pipeline Data Binding</span>${b.dataset ? '<button class="btn sm ghost danger" id="d-unbind">Clear</button>' : ''}</div>
@@ -802,7 +824,34 @@
       </div>` : `<div class="section"><div class="hint">Text layers support <code>{{param_name}}</code>, <code>{{meta.name}}</code> and <code>{{today}}</code> placeholders.</div></div>`}
     `;
     const intEl = box.querySelector('#d-intent');
-    intEl.onchange = () => { n.intent = intEl.value; BP.commit('Edit intent'); };
+    intEl.onchange = () => {
+      n.intent = intEl.value;
+      if (n.intentStatus === 'applied') n.intentStatus = '';
+      BP.commit('Edit intent');
+      P.renderInspector();
+      P.renderLayers();
+      if (BP.render && BP.render.world) BP.render.world();
+    };
+    const applyVisual = box.querySelector('#d-apply-visual');
+    if (applyVisual) applyVisual.onclick = async () => {
+      if (!BP.blueprint || !BP.blueprint.applyVisualIntents) return;
+      applyVisual.disabled = true;
+      try {
+        const res = await BP.blueprint.applyVisualIntents();
+        const applied = (res.changes || []).filter(c => c.status === 'applied').length;
+        const needsAi = (res.changes || []).filter(c => c.status === 'needs_ai').length;
+        BP.toast(applied ? `Applied ${applied} visual intent(s)` : (needsAi ? 'Visual intent queued for AI' : 'No supported visual intent found'));
+        P.renderInspector();
+      } catch (e) {
+        BP.toast('Apply visual intent failed: ' + e.message, true);
+      } finally {
+        applyVisual.disabled = false;
+      }
+    };
+    const exportVisual = box.querySelector('#d-export-visual');
+    if (exportVisual) exportVisual.onclick = () => {
+      if (BP.blueprint && BP.blueprint.exportAiPrompts) BP.blueprint.exportAiPrompts();
+    };
     if (canAiText) bindAiTextFields(box, n);
     const dsEl = box.querySelector('#d-ds');
     if (dsEl) dsEl.onchange = () => {
@@ -834,7 +883,11 @@
         <div class="section-head"><span>Enabled Formats</span></div>
         ${['pdf', 'pptx', 'docx', 'xlsx', 'html', 'markdown'].map(fmt => `
           <label class="check"><input type="checkbox" data-out="${fmt}" ${out[fmt] && out[fmt].enabled ? 'checked' : ''} /> <b>${fmt.toUpperCase()}</b></label>`).join('')}
+        ${(BP.state.projectFolder && BP.state.projectFolder.name)
+          ? `<div class="hint" style="margin-top:8px">Build destination: <code>${U.esc(BP.state.projectFolder.name)}/output/</code></div>`
+          : ''}
         <button class="btn primary block" id="e-build" style="margin-top:10px">${BP.icon('play', true)}Build all enabled</button>
+        <button class="btn block" id="e-dl-folder" style="margin-top:6px">${BP.icon('folder', true)}Download outputs to folder…</button>
         <button class="btn block" id="e-bundle" style="margin-top:6px">${BP.icon('download', true)}Download standalone .zip</button>
       </div>
       <div class="section">
@@ -847,6 +900,8 @@
     box.querySelectorAll('[data-out]').forEach(el => el.onchange = () => { out[el.dataset.out] = { enabled: el.checked }; BP.commit('Outputs'); });
     box.querySelector('#e-build').onclick = () => { BP.app.switchWorkspace('blueprint'); BP.blueprint.renderOutputs(); };
     box.querySelector('#e-bundle').onclick = () => BP.blueprint.downloadBundle();
+    const eFolder = box.querySelector('#e-dl-folder');
+    if (eFolder) eFolder.onclick = () => BP.blueprint.downloadOutputsToFolder();
   }
 
   // ---------------------------------------------------------------- modal editors (table, chart, image)

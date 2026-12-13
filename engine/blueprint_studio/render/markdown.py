@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..intents import visual_intent_status
 from ..model import ALL_FORMATS, flatten_nodes, resolve_color, resolve_font
 
 
@@ -136,6 +137,7 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
     all_notes: list[tuple[str, str, str]] = []  # (location, author/name, text)
     ai_text_prompts: list[tuple[str, str, str, str, str, str, str]] = []
     ai_text_boxes: list[tuple[str, str, str, str, str, str]] = []
+    visual_intents: list[tuple[str, str, str, str, str, str]] = []
 
     for page in pages:
         lines.append(f"### Page: {page.get('name', 'Page')} (`{page.get('id', '')}`)")
@@ -188,20 +190,53 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
                     content_col = f"{_md_escape(txt)} ({style_info})" if txt else style_info
                     ai = nd.get("aiText") if isinstance(nd.get("aiText"), dict) else {}
                     ai_enabled = bool(ai.get("enabled"))
-                    if ai_enabled:
+                    intent_state = visual_intent_status(nd)
+                    ai_cell = "no"
+                    if intent_state == "build":
+                        ai_cell = "BUILD"
+                        ai_direction = "Build will replace this visual automatically from its intent."
+                    elif intent_state == "ai":
+                        ai_cell = "YES · pending"
+                        ai_direction = (
+                            "AI must generate a replacement visual. This intent is included in "
+                            "ai_prompts.json; answer with image_path or a chart object."
+                        )
+                    elif intent_state == "applied":
+                        ai_cell = "APPLIED"
+                        ai_direction = "Visual intent applied; this is the generated replacement."
+                    elif ai_enabled:
                         direction_parts = [
                             f"Prompt: {ai.get('prompt') or '—'}",
                             f"Context: {ai.get('context') or '—'}",
                             f"Target: {ai.get('target') or '—'}",
                             f"Criteria: {ai.get('criteria') or '—'}",
                         ]
+                        ai_cell = "YES"
                         ai_direction = " · ".join(direction_parts)
+                    elif str(nd.get("intent") or "").strip():
+                        ai_cell = "INTENT"
+                        ai_direction = "Build/agent instruction attached; not a static element."
                     else:
-                        ai_direction = "Static text; no AI generation"
+                        ai_direction = (
+                            "Static text; no AI generation"
+                            if nd.get("type") in {"text", "rect", "ellipse", "note"}
+                            else "Static element; no AI generation"
+                        )
+                    if intent_state in {"build", "ai", "applied"}:
+                        visual_intents.append(
+                            (
+                                f"{page.get('name')} / {frame.get('name')}",
+                                str(nd.get("id") or ""),
+                                str(nd.get("name") or nd.get("type") or ""),
+                                str(nd.get("type") or ""),
+                                str(nd.get("intent") or ""),
+                                intent_state,
+                            )
+                        )
                     lines.append(
                         f"| `{nd.get('id')}` | `{nd.get('type')}` | {_md_escape(nd.get('name', ''))} | `{geom}` | "
                         f"{content_col} | {_summarize_bind(nd.get('bind'))} | {_md_escape(nd.get('intent', '')) or '—'} | "
-                        f"{'YES' if ai_enabled else 'no'} | {_md_escape(ai_direction)} |"
+                        f"{ai_cell} | {_md_escape(ai_direction)} |"
                     )
                     if nd.get("type") in {"text", "rect", "ellipse", "note"}:
                         ai_text_boxes.append(
@@ -267,6 +302,27 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
             lines.append(
                 f"| {_md_escape(location)} | {_md_escape(name)} | `{_md_escape(node_id)}` | "
                 f"{generate} | {_md_escape(directions)} | {_md_escape(fallback) or '—'} |"
+            )
+        lines.append("")
+
+    visual_queue = [item for item in visual_intents if item[5] == "ai"]
+    if visual_queue:
+        lines.extend(
+            [
+                "### AI Visual Generation Queue",
+                "",
+                "These visual layers need an AI-generated replacement. Export "
+                "`ai_prompts.json`, generate each image under `assets/`, and return "
+                "its relative `image_path` (or a `chart` object) in `ai_answers.json`.",
+                "",
+                "| Location | Node ID | Visual | Type | Intent | Status |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for location, node_id, name, node_type, intent, state in visual_queue:
+            lines.append(
+                f"| {_md_escape(location)} | `{_md_escape(node_id)}` | {_md_escape(name)} | "
+                f"`{_md_escape(node_type)}` | {_md_escape(intent)} | {_md_escape(state)} |"
             )
         lines.append("")
 

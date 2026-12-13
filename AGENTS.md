@@ -15,6 +15,9 @@ repository root and use the project's Python environment.
 - **Using the JSON agent API:** read
   [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md). Prefer it over scraping
   Studio UI output.
+- **Starting from a written brief:** read [`docs/INTAKE.md`](docs/INTAKE.md).
+  `brief-validate` / `brief-plan` check an optional `*.intake.md` and print the
+  exact ordered agent commands; neither writes files.
 
 ## Commands
 
@@ -29,6 +32,9 @@ PYTHONPATH=engine python -m blueprint_studio figma import path/to/file.fig --ref
 # Validate a staged or saved blueprint
 PYTHONPATH=engine python -m blueprint_studio.agent validate path/to/file.blueprint.json --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent inspect path/to/file.blueprint.json --pretty
+
+# Profile published datasets before writing KPI/chart/table bindings
+PYTHONPATH=engine python -m blueprint_studio.agent pipeline-profile path/to/file.blueprint.json --pretty
 
 # Or call the JSON agent interface directly for in-memory Figma import
 PYTHONPATH=engine python -m blueprint_studio.agent figma-import path/to/file.fig --pretty

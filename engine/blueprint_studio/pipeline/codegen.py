@@ -25,6 +25,53 @@ def _safe_ident(name: str, fallback: str = "node") -> str:
     return s.lower()
 
 
+_GROUP_BY_ALLOWED_FNS = frozenset(
+    {"count", "count_distinct", "sum", "avg", "mean", "min", "max", "median", "first", "last"}
+)
+
+
+def build_group_by_sql(cfg: dict[str, Any], in_name: str, sub_fn: Any) -> str:
+    group_by = sub_fn(str(cfg.get("groupBy") or "")).strip()
+    raw_summaries = cfg.get("summaries") or []
+    agg_exprs: list[str] = []
+    for idx, item in enumerate(raw_summaries):
+        if not isinstance(item, dict):
+            continue
+        fn = str(item.get("fn") or "count").strip().lower()
+        if fn not in _GROUP_BY_ALLOWED_FNS:
+            raise ValueError(f"Unsupported group_by summary function {fn!r}")
+        col = sub_fn(str(item.get("column") or "")).strip()
+        alias = sub_fn(str(item.get("alias") or "")).strip()
+        if not alias:
+            base = "n" if (fn == "count" and not col) else f"{fn}_{col or idx + 1}"
+            alias = re.sub(r"[^A-Za-z0-9_]+", "_", base).strip("_") or f"col_{idx + 1}"
+        if fn == "count":
+            expr = "COUNT(*)" if (not col or col in ("*", "(all rows)")) else f"COUNT({col})"
+        elif fn == "count_distinct":
+            if not col or col == "(all rows)":
+                raise ValueError("count_distinct summary requires a column name")
+            expr = f"COUNT(DISTINCT {col})"
+        else:
+            if not col or col in ("*", "(all rows)"):
+                raise ValueError(f"{fn} summary requires a column name")
+            sql_fn = "AVG" if fn == "mean" else fn.upper()
+            expr = f"{sql_fn}({col})"
+        ident = '"' + alias.replace('"', '""') + '"'
+        agg_exprs.append(f"{expr} AS {ident}")
+    if not agg_exprs:
+        agg_exprs = ["COUNT(*) AS n"]
+    select_cols = ([group_by] if group_by else []) + agg_exprs
+    sql = f"SELECT {', '.join(select_cols)} FROM {in_name}"
+    if group_by:
+        sql += f" GROUP BY {group_by}"
+    sort_desc = sub_fn(str(cfg.get("sortDescBy") or "")).strip()
+    if sort_desc:
+        sql += f" ORDER BY {sort_desc} DESC"
+    elif group_by:
+        sql += f" ORDER BY {group_by}"
+    return sql
+
+
 def topological_sort(
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
@@ -120,6 +167,8 @@ def _emit_node_function(
         lines.append(f"    header = {header!r}")
         lines.append("    sql = f\"SELECT * FROM read_csv_auto({_sql_str(str(path))}, delim={_sql_str(delim)}, header={'true' if header else 'false'})\"")
         lines.append("    df = con.execute(sql).df()")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read CSV {{path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -127,6 +176,8 @@ def _emit_node_function(
         path = cfg.get("path", "")
         lines.append(f"    path = _resolve_input_path(_sub({_py_repr(path)}, params), base_dir, allow_glob=True)")
         lines.append("    df = con.execute(f\"SELECT * FROM read_parquet({_sql_str(str(path))})\").df()")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read Parquet {{path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -139,6 +190,8 @@ def _emit_node_function(
         else:
             lines.append(f"    sheet = {sheet if sheet not in (None, '') else 0!r}")
         lines.append("    df = pd.read_excel(path, sheet_name=sheet)")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read Excel {{path}} sheet={{sheet}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -146,6 +199,8 @@ def _emit_node_function(
         path = cfg.get("path", "")
         lines.append(f"    path = _resolve_input_path(_sub({_py_repr(path)}, params), base_dir)")
         lines.append("    df = con.execute(f\"SELECT * FROM read_json_auto({_sql_str(str(path))})\").df()")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read JSON {{path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -167,6 +222,8 @@ def _emit_node_function(
         lines.append("        df = source_con.execute(query).df()")
         lines.append("    finally:")
         lines.append("        source_con.close()")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] read DuckDB {{db_path}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -180,6 +237,8 @@ def _emit_node_function(
         lines.append("    engine = sqlalchemy.create_engine(conn_str)")
         lines.append("    with engine.connect() as db_conn:")
         lines.append("        df = pd.read_sql(sqlalchemy.text(query), db_conn)")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] sql_db query ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -193,6 +252,8 @@ def _emit_node_function(
         lines.append("    if isinstance(records, dict):")
         lines.append("        records = [records]")
         lines.append("    df = pd.DataFrame(records or [])")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] http_json {{url}} ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -203,6 +264,8 @@ def _emit_node_function(
         lines.append(f"    raw_rows = {_py_repr(rows)}")
         lines.append("    rows = [[_sub(cell, params) if isinstance(cell, str) else cell for cell in r] for r in raw_rows]")
         lines.append("    df = pd.DataFrame(rows, columns=columns)")
+        if bool(cfg.get("clean_names")):
+            lines.append("    df = _apply_clean_names(df)")
         lines.append(f"    log.append(f'[{name}] inline data ({{len(df)}} rows)')")
         lines.append("    return df")
 
@@ -238,7 +301,7 @@ def _emit_node_function(
         if len(in_names) < 2:
             raise ValueError(f"Join node {name!r} requires at least two upstream inputs")
         how = str(cfg.get("how") or "inner").upper()
-        if how not in ("INNER", "LEFT", "RIGHT", "FULL"):
+        if how not in ("INNER", "LEFT", "RIGHT", "FULL", "ANTI"):
             how = "INNER"
         on = str(cfg.get("on") or "TRUE")
         lines.append(f"    on_clause = _sub({_py_repr(on)}, params)")
@@ -264,6 +327,15 @@ def _emit_node_function(
         lines.append(f"        sql = f'SELECT {{measures}} FROM {in_names[0]}'")
         lines.append("    df = con.execute(sql).df()")
         lines.append(f"    log.append(f'[{name}] aggregate ({{len(df)}} rows)')")
+        lines.append("    return df")
+
+    elif kind == "transform" and op == "group_by":
+        if not in_names:
+            raise ValueError(f"Group By node {name!r} requires an upstream input")
+        lines.append(f"    cfg_gb = {_py_repr(cfg)}")
+        lines.append(f"    sql = _build_group_by_sql(cfg_gb, {in_names[0]!r}, params)")
+        lines.append("    df = con.execute(sql).df()")
+        lines.append(f"    log.append(f'[{name}] group_by ({{len(df)}} rows)')")
         lines.append("    return df")
 
     elif kind == "transform" and op == "dedupe":
@@ -463,6 +535,48 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "    return \"'\" + str(value).replace(\"'\", \"''\") + \"'\"",
         "",
         "",
+        "def _build_group_by_sql(cfg: dict[str, Any], in_name: str, params: dict[str, Any]) -> str:",
+        "    group_by = _sub(cfg.get('groupBy') or '', params).strip()",
+        "    raw_summaries = cfg.get('summaries') or []",
+        "    agg_exprs: list[str] = []",
+        "    for idx, item in enumerate(raw_summaries):",
+        "        if not isinstance(item, dict):",
+        "            continue",
+        "        fn = str(item.get('fn') or 'count').strip().lower()",
+        "        col = _sub(item.get('column') or '', params).strip()",
+        "        alias = _sub(item.get('alias') or '', params).strip()",
+        "        if not alias:",
+        "            base = 'n' if (fn == 'count' and not col) else f'{fn}_{col or idx + 1}'",
+        "            alias = re.sub(r'[^A-Za-z0-9_]+', '_', base).strip('_') or f'col_{idx + 1}'",
+        "        if fn == 'count':",
+        "            expr = 'COUNT(*)' if (not col or col in ('*', '(all rows)')) else f'COUNT({col})'",
+        "        elif fn == 'count_distinct':",
+        "            if not col or col == '(all rows)':",
+        "                raise ValueError('count_distinct summary requires a column name')",
+        "            expr = f'COUNT(DISTINCT {col})'",
+        "        elif fn in ('sum', 'avg', 'mean', 'min', 'max', 'median', 'first', 'last'):",
+        "            if not col or col in ('*', '(all rows)'):",
+        "                raise ValueError(f'{fn} summary requires a column name')",
+        "            sql_fn = 'AVG' if fn == 'mean' else fn.upper()",
+        "            expr = f'{sql_fn}({col})'",
+        "        else:",
+        "            raise ValueError(f'Unsupported group_by summary function {fn!r}')",
+        "        ident = '\"' + alias.replace('\"', '\"\"') + '\"'",
+        "        agg_exprs.append(f'{expr} AS {ident}')",
+        "    if not agg_exprs:",
+        "        agg_exprs = ['COUNT(*) AS n']",
+        "    select_cols = ([group_by] if group_by else []) + agg_exprs",
+        "    sql = f'SELECT {\', \'.join(select_cols)} FROM {in_name}'",
+        "    if group_by:",
+        "        sql += f' GROUP BY {group_by}'",
+        "    sort_desc = _sub(cfg.get('sortDescBy') or '', params).strip()",
+        "    if sort_desc:",
+        "        sql += f' ORDER BY {sort_desc} DESC'",
+        "    elif group_by:",
+        "        sql += f' ORDER BY {group_by}'",
+        "    return sql",
+        "",
+        "",
         "def _contain_path(raw: str, base_dir: Path) -> Path:",
         "    raw_str = '' if raw is None else str(raw).strip()",
         "    if not raw_str or '\\x00' in raw_str:",
@@ -523,6 +637,30 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "        else:",
         "            return None",
         "    return cur",
+        "",
+        "",
+        "def _clean_col_name(name: Any) -> str:",
+        "    raw = str(name if name is not None else '').strip()",
+        "    raw = re.sub(r'([a-z0-9])([A-Z])', r'\\1_\\2', raw)",
+        "    raw = re.sub(r'[^a-zA-Z0-9]+', '_', raw).strip('_').lower()",
+        "    if not raw:",
+        "        return 'col'",
+        "    if raw[0].isdigit():",
+        "        return 'col_' + raw",
+        "    return raw",
+        "",
+        "",
+        "def _apply_clean_names(df: pd.DataFrame) -> pd.DataFrame:",
+        "    seen: dict[str, int] = {}",
+        "    cleaned: list[str] = []",
+        "    for col in df.columns:",
+        "        base = _clean_col_name(col)",
+        "        count = seen.get(base, 0) + 1",
+        "        seen[base] = count",
+        "        cleaned.append(base if count == 1 else f'{base}_{count}')",
+        "    out = df.copy()",
+        "    out.columns = cleaned",
+        "    return out",
         "",
         "",
         "def _validate_df(",

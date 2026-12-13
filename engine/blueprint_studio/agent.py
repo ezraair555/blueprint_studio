@@ -33,9 +33,12 @@ from typing import Any, Iterable, Sequence
 from . import SCHEMA_ID, __version__
 from .bind import apply_bindings
 from .blocks import insert_block, list_blocks, save_block
+from .dataflow_infer import infer_dataflow as _infer_dataflow
 from .bundle import build_bundle_dir, build_bundle_zip
 from .governance import GovernanceError, build_checklist, build_tasks, load_constitution
 from .importer import import_figma_remote, import_local_file, resolve_figma_token
+from .intake import plan_intake as _plan_intake
+from .intake import validate_intake as _validate_intake
 from .model import (
     ALL_FORMATS,
     PRESETS,
@@ -48,7 +51,7 @@ from .model import (
 )
 from .library import capture_scenario, compare_scenarios, list_templates, load_template, save_template
 from .metrics import compute_metrics, validate_metrics
-from .pipeline.runner import dryrun_pipeline, preview_datasets
+from .pipeline.runner import dryrun_pipeline, preview_datasets, profile_datasets
 from .pipeline.runner import run_pipeline as execute_pipeline
 from .qa import run_document_qa
 from .render import render_format
@@ -76,12 +79,15 @@ FRAME_ROLES = set(ROLE_FORMATS)
 ACTION_NAMES = (
     "describe",
     "manifest",
+    "brief_validate",
+    "brief_plan",
     "inspect",
     "validate",
     "tasks",
     "checklist",
     "build",
     "pipeline",
+    "pipeline_profile",
     "dryrun",
     "theme_extract",
     "bundle",
@@ -418,12 +424,15 @@ def describe() -> dict[str, Any]:
         "actions": {
             "describe": "Return this catalog.",
             "manifest": "Return a function-calling tool schema.",
+            "brief_validate": "Validate an optional intake.md brief (frontmatter, paths, formats, blocks) without building.",
+            "brief_plan": "Validate an intake.md brief and return the ordered agent command plan.",
             "inspect": "Summarize a blueprint without running it.",
             "validate": "Statically validate structure, pipelines, and bindings.",
             "tasks": "Generate dependency-ordered implementation tasks from the pipeline graph.",
             "checklist": "Run the cross-modal pre-flight gate.",
             "build": "Run the pipeline, bind data, and render requested formats.",
             "pipeline": "Run and preview the pipeline datasets.",
+            "pipeline_profile": "Run the pipeline and profile published datasets (dtypes, nulls, distincts, sample rows).",
             "theme_extract": "Extract theme.json and THEME.md from sample documents.",
             "bundle": "Generate a self-contained bundle directory or zip.",
             "save": "Normalize and save a blueprint; optionally copy it into Studio projects.",
@@ -431,6 +440,7 @@ def describe() -> dict[str, Any]:
             "workflow_run": "Run a workflow (optional AI answers, pipeline, binding, render) and emit run_manifest.json.",
             "ai_prompts": "Collect all aiText.enabled writing prompts from a blueprint in document order.",
             "ai_apply": "Apply AI answers to existing aiText.enabled nodes without mutating layout or prompts.",
+            "infer_dataflow": "Infer Data Flow extract/publish nodes from slide charts, tables, KPIs, and numbers and link bindings/metrics.",
             "workflow_verify": "Verify workflow_manifest.json and/or run_manifest.json SHA-256 digests.",
             "import": "Import a local document or Figma file (.pptx/.docx/.xlsx/.csv/.html/.pdf/.fig/.svg/.json) into an editable blueprint.",
             "figma_import": "Import a local .fig, .svg, or Figma-exported .json file into a blueprint.",
@@ -464,6 +474,7 @@ def manifest() -> dict[str, Any]:
             "properties": {
                 "action": {"type": "string", "enum": list(ACTION_NAMES)},
                 "blueprint": {"type": "string", "description": "Path to a *.blueprint.json, or an in-memory object for the Python API."},
+                "brief": {"type": "string", "description": "Path to an *.intake.md brief for brief_validate/brief_plan."},
                 "out": {"type": "string", "description": "Output directory or saved blueprint path."},
                 "formats": {"type": "array", "items": {"type": "string", "enum": list(ALL_FORMATS)}},
                 "params": {"type": "object", "additionalProperties": True},
@@ -725,6 +736,56 @@ def pipeline(
         return _error("pipeline", exc)
 
 
+def pipeline_profile(
+    source: str | Path | dict[str, Any],
+    *,
+    params: dict[str, Any] | None = None,
+    base_dir: str | Path | None = None,
+    sample_rows: int = 5,
+    scan_rows: int = 100_000,
+    max_columns: int = 200,
+) -> dict[str, Any]:
+    """Run the pipeline and profile each published dataset.
+
+    Profiling executes the pipeline once and scans at most ``scan_rows`` rows per
+    dataset, so it is a verification step, not a free schema peek.
+    """
+    try:
+        bp, path = _load_source(source)
+        root = Path(base_dir).expanduser().resolve() if base_dir is not None else _base_dir(path)
+        if not (bp.get("pipeline") or {}).get("nodes"):
+            return {
+                "ok": True,
+                "action": "pipeline_profile",
+                "datasets": {},
+                "datasetCount": 0,
+                "totals": {"datasets": 0, "rows": 0, "columns": 0},
+                "log": ["Pipeline is empty; nothing to profile."],
+            }
+        res = execute_pipeline(bp, params=dict(params or {}), base_dir=root)
+        profiles = profile_datasets(
+            res.datasets,
+            max_sample_rows=int(sample_rows),
+            max_scan_rows=int(scan_rows),
+            max_columns=int(max_columns),
+        )
+        totals = {
+            "datasets": len(profiles),
+            "rows": sum(int(item.get("rowCount") or 0) for item in profiles.values()),
+            "columns": sum(int(item.get("columnCount") or 0) for item in profiles.values()),
+        }
+        return {
+            "ok": True,
+            "action": "pipeline_profile",
+            "datasets": profiles,
+            "datasetCount": len(profiles),
+            "totals": totals,
+            "log": res.log,
+        }
+    except Exception as exc:
+        return _error("pipeline_profile", exc)
+
+
 def dryrun(
     source: str | Path | dict[str, Any],
     *,
@@ -968,6 +1029,32 @@ def workflow_verify(path: str | Path) -> dict[str, Any]:
         return res
     except Exception as exc:
         return _error("workflow_verify", exc)
+
+
+def brief_validate(
+    brief: str | Path,
+    *,
+    workspace_dir: str | Path | None = None,
+    base_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Validate an intake brief against the files and actions it names."""
+    try:
+        return _validate_intake(brief, workspace_dir=workspace_dir, base_dir=base_dir)
+    except Exception as exc:
+        return _error("brief_validate", exc)
+
+
+def brief_plan(
+    brief: str | Path,
+    *,
+    workspace_dir: str | Path | None = None,
+    base_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Validate an intake brief and return the ordered agent command plan."""
+    try:
+        return _plan_intake(brief, workspace_dir=workspace_dir, base_dir=base_dir)
+    except Exception as exc:
+        return _error("brief_plan", exc)
 
 
 def import_file(
@@ -1306,6 +1393,39 @@ def template_load(workspace_dir: str | Path, template_id: str) -> dict[str, Any]
         return _error("template_load", exc)
 
 
+def infer_dataflow(
+    source: str | Path | dict[str, Any],
+    *,
+    out: str | Path | None = None,
+    base_dir: str | Path | None = None,
+    overwrite: bool = False,
+    link_metrics: bool = True,
+) -> dict[str, Any]:
+    """Infer Data Flow nodes/edges and bind slide charts, tables, KPIs, and numbers."""
+    try:
+        bp, bp_path = _load_source(source)
+        eff_base = Path(base_dir).expanduser().resolve() if base_dir is not None else _base_dir(bp_path)
+        updated, report = _infer_dataflow(
+            bp,
+            base_dir=eff_base,
+            overwrite=overwrite,
+            link_metrics=link_metrics,
+        )
+        if out is not None:
+            out_path = Path(out).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            save_json(out_path, updated)
+        return {
+            "ok": True,
+            "action": "infer_dataflow",
+            "blueprint": updated,
+            "report": report,
+            "out": str(Path(out).expanduser().resolve()) if out is not None else None,
+        }
+    except Exception as exc:
+        return _error("infer_dataflow", exc)
+
+
 def run(action: str, **kwargs: Any) -> dict[str, Any]:
     """Dispatch a single agent action and return a structured result."""
     try:
@@ -1313,6 +1433,18 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
             return describe()
         if action == "manifest":
             return manifest()
+        if action == "brief_validate":
+            return brief_validate(
+                kwargs["brief"],
+                workspace_dir=kwargs.get("workspace_dir"),
+                base_dir=kwargs.get("base_dir"),
+            )
+        if action == "brief_plan":
+            return brief_plan(
+                kwargs["brief"],
+                workspace_dir=kwargs.get("workspace_dir"),
+                base_dir=kwargs.get("base_dir"),
+            )
         if action == "inspect":
             return inspect(kwargs["blueprint"])
         if action == "validate":
@@ -1335,6 +1467,15 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 kwargs["blueprint"],
                 params=kwargs.get("params"),
                 preview_rows=int(kwargs.get("preview_rows", 10)),
+            )
+        if action == "pipeline_profile":
+            return pipeline_profile(
+                kwargs["blueprint"],
+                params=kwargs.get("params"),
+                base_dir=kwargs.get("base_dir"),
+                sample_rows=int(kwargs.get("sample_rows", 5)),
+                scan_rows=int(kwargs.get("scan_rows", 100_000)),
+                max_columns=int(kwargs.get("max_columns", 200)),
             )
         if action == "dryrun":
             return dryrun(
@@ -1490,6 +1631,14 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 after=kwargs.get("after"),
                 base_dir=kwargs.get("base_dir") or (path.parent if path else None),
             )
+        if action == "infer_dataflow":
+            return infer_dataflow(
+                kwargs["blueprint"],
+                out=kwargs.get("out"),
+                base_dir=kwargs.get("base_dir"),
+                overwrite=bool(kwargs.get("overwrite", False)),
+                link_metrics=bool(kwargs.get("link_metrics", True)),
+            )
         raise ValueError(f"Unknown action {action!r}; expected one of {', '.join(ACTION_NAMES)}")
     except KeyError as exc:
         return _error(action, ValueError(f"Missing required argument: {exc.args[0]}"))
@@ -1530,6 +1679,16 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("manifest", parents=[common], help="Print the function-calling tool schema.")
 
     for name, help_text in (
+        ("brief-validate", "Validate an intake.md brief without building."),
+        ("brief-plan", "Validate an intake.md brief and print the ordered command plan."),
+    ):
+        p = sub.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("brief", help="Path to an *.intake.md brief")
+        p.add_argument("--workspace", default=None, help="Workspace directory (default: <brief dir>/workspace)")
+        p.add_argument("--base-dir", default=None, help="Base directory for relative paths (default: brief directory)")
+        p.set_defaults(action=name.replace("-", "_"))
+
+    for name, help_text in (
         ("inspect", "Summarize a blueprint without running it."),
         ("validate", "Statically validate a blueprint."),
         ("tasks", "Generate dependency-ordered implementation tasks."),
@@ -1551,6 +1710,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_pipe.add_argument("blueprint", help="Path to *.blueprint.json")
     p_pipe.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
     p_pipe.add_argument("--rows", type=int, default=10, help="Preview rows per dataset")
+
+    p_prof = sub.add_parser(
+        "pipeline-profile", parents=[common], help="Run and profile published datasets."
+    )
+    p_prof.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_prof.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
+    p_prof.add_argument("--sample-rows", type=int, default=5, help="Sample rows per dataset (max 5)")
+    p_prof.add_argument(
+        "--scan-rows", type=int, default=100_000, help="Rows scanned per dataset (max 100000)"
+    )
+    p_prof.add_argument("--columns", type=int, default=200, help="Columns profiled per dataset (max 200)")
+    p_prof.add_argument("--base-dir", default=None, help="Optional base directory for relative data/assets")
+    p_prof.set_defaults(action="pipeline_profile")
 
     p_dry = sub.add_parser("dryrun", parents=[common], help="Validate pipeline SQL and schemas without scanning data.")
     p_dry.add_argument("blueprint", help="Path to *.blueprint.json")
@@ -1775,6 +1947,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_bins.add_argument("--after", default=None, help="Existing node id to wire the block's input from")
     p_bins.add_argument("--base-dir", default=None, help="Base directory for relative data paths")
     p_bins.add_argument("--out", default=None, help="Write the updated blueprint here")
+
+    p_inf = sub.add_parser("infer-dataflow", aliases=["infer_dataflow"], parents=[common], help="Infer Data Flow items and bindings from slide charts, tables, KPIs, and numbers.")
+    p_inf.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_inf.add_argument("--out", default=None, help="Write the updated blueprint here")
+    p_inf.add_argument("--base-dir", default=None, help="Base directory containing data/ files")
+    p_inf.add_argument("--overwrite", action="store_true", help="Replace existing bind links")
+    p_inf.add_argument("--no-metrics", action="store_true", help="Skip adding certified metrics for slide text numbers")
+    p_inf.set_defaults(action="infer_dataflow")
     return parser
 
 
@@ -1785,6 +1965,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if action in {"describe", "manifest"}:
             result = run(action)
+        elif action in {"brief-validate", "brief_validate"}:
+            result = run(
+                "brief_validate",
+                brief=args.brief,
+                workspace_dir=args.workspace,
+                base_dir=args.base_dir,
+            )
+        elif action in {"brief-plan", "brief_plan"}:
+            result = run(
+                "brief_plan",
+                brief=args.brief,
+                workspace_dir=args.workspace,
+                base_dir=args.base_dir,
+            )
         elif action in {"inspect", "validate", "tasks", "checklist"}:
             result = run(action, blueprint=args.blueprint, constitution=args.constitution)
         elif action == "build":
@@ -1803,6 +1997,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 blueprint=args.blueprint,
                 params=_params_from_items(args.param),
                 preview_rows=args.rows,
+            )
+        elif action in {"pipeline-profile", "pipeline_profile"}:
+            result = run(
+                "pipeline_profile",
+                blueprint=args.blueprint,
+                params=_params_from_items(args.param),
+                base_dir=args.base_dir,
+                sample_rows=args.sample_rows,
+                scan_rows=args.scan_rows,
+                max_columns=args.columns,
             )
         elif action == "dryrun":
             result = run(
@@ -1966,6 +2170,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 Path(args.out).write_text(
                     json.dumps(result.pop("blueprint"), indent=2) + "\n", encoding="utf-8"
                 )
+        elif action in {"infer-dataflow", "infer_dataflow"}:
+            result = run(
+                "infer_dataflow",
+                blueprint=args.blueprint,
+                out=args.out,
+                base_dir=args.base_dir,
+                overwrite=bool(args.overwrite),
+                link_metrics=not bool(args.no_metrics),
+            )
+            if result.get("ok") and not args.out and result.get("blueprint"):
+                result.pop("blueprint", None)
+            elif result.get("ok") and args.out:
+                result.pop("blueprint", None)
         else:  # pragma: no cover - argparse enforces choices
             raise ValueError(f"Unknown action {action!r}")
     except Exception as exc:

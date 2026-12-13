@@ -1,4 +1,29 @@
 /* Blueprint Studio — Figma-style UI */
+/* Century New Gothic with a local URW Gothic fallback for Linux. */
+@font-face {
+  font-family: 'Century New Gothic';
+  src: local('Century New Gothic'), local('URWGothic-Book');
+  font-style: normal;
+  font-weight: 400;
+}
+@font-face {
+  font-family: 'Century New Gothic';
+  src: local('Century New Gothic Bold'), local('URWGothic-Demi');
+  font-style: normal;
+  font-weight: 700;
+}
+@font-face {
+  font-family: 'Century New Gothic';
+  src: local('Century New Gothic Italic'), local('URWGothic-BookOblique');
+  font-style: italic;
+  font-weight: 400;
+}
+@font-face {
+  font-family: 'Century New Gothic';
+  src: local('Century New Gothic Bold Italic'), local('URWGothic-DemiOblique');
+  font-style: italic;
+  font-weight: 700;
+}
 :root {
   --canvas: #1e1e1e;
   --panel: #2c2c2c;
@@ -70,10 +95,23 @@ svg.i.sm { width: 13px; height: 13px; }
 .ws-tab:hover { color: var(--text); }
 .ws-tab.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
 .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 4px; }
-.engine-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--panel-2); color: var(--text-2); font-size: 11px; cursor: pointer; border: 0; }
-.engine-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.engine-pill { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--text-2); font-size: 11px; line-height: 1.25; white-space: nowrap; cursor: pointer; border: 0; }
+.engine-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
 .engine-pill.on .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(20,174,92,.2); }
 .engine-pill.off .dot { background: var(--danger); }
+.engine-status-wrap { display: inline-flex; flex-direction: column; align-items: stretch; justify-content: center; min-width: 96px; }
+.build-progress { margin-top: 2px; width: 100%; max-width: 140px; display: flex; flex-direction: column; gap: 1px; pointer-events: none; }
+.build-progress-track { height: 3px; width: 100%; border-radius: 999px; background: var(--panel-3, rgba(255,255,255,.14)); overflow: hidden; }
+.build-progress-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width .22s ease; }
+.build-progress.error .build-progress-fill { background: var(--danger); }
+.build-progress-label { font-size: 9px; line-height: 1.1; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+.folder-pill { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border-2); background: var(--panel-2); color: var(--text-2); font-size: 11px; max-width: 170px; white-space: nowrap; }
+.folder-pill:hover { background: var(--panel-3); color: var(--text); }
+.folder-pill .lbl { overflow: hidden; text-overflow: ellipsis; }
+.data-file-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; max-height: 140px; overflow-y: auto; }
+.data-file-btn { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 6px; border-radius: 5px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 11px; text-align: left; }
+.data-file-btn:hover { border-color: var(--accent); background: var(--panel-3); }
+.data-file-btn .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; font-family: var(--mono); font-size: 10.5px; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: var(--radius); border: 1px solid var(--border-2); background: var(--panel-2); color: var(--text); font-weight: 500; white-space: nowrap; }
 .btn:hover { background: var(--panel-3); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -224,6 +262,10 @@ textarea.inp { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.
 .bind-dot svg { width: 9px; height: 9px; stroke-width: 2.5; }
 .ai-text-badge { position: absolute; top: -7px; left: -7px; z-index: 3; width: 17px; height: 17px; border-radius: 50%; background: var(--component); color: #fff; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--canvas); pointer-events: none; }
 .ai-text-badge svg { width: 9px; height: 9px; stroke-width: 2.5; }
+.ai-visual-badge { position: absolute; top: -7px; left: -7px; z-index: 4; width: 18px; height: 18px; border-radius: 50%; background: var(--warn, #d99000); color: #fff; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--canvas); pointer-events: none; }
+.ai-visual-badge.build { background: var(--accent); }
+.ai-visual-badge.applied { background: var(--ok); }
+.ai-visual-badge svg { width: 10px; height: 10px; stroke-width: 2.5; }
 .bind-layer-row { width: 100%; padding: 5px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .bind-layer-row:hover { color: var(--accent); }
 

@@ -34,18 +34,52 @@ PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent build \
 
 `--pretty` is optional; compact JSON is the default for machine callers.
 
+### Optional intake brief
+
+If you keep a Markdown brief per report, validate it before running any stage:
+
+```bash
+PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent brief-plan \
+  workspace/briefs/q4-workforce.intake.md --pretty
+```
+
+`brief_validate` checks paths, theme sources, saved blocks, formats, and
+placeholders without side effects. `brief_plan` returns the same checks plus an
+ordered `argv` plan (`import` → `theme_extract` → `validate` → `checklist` →
+`workflow_prepare` → `workflow_run` → `workflow_verify`) with `ready` or
+`waiting` status per step. The contract is in [`INTAKE.md`](INTAKE.md).
+
+### Profiling before binding
+
+`pipeline_profile` executes the pipeline once and returns per-dataset
+`rowCount`, `columnCount`, per-column `dtype`/`nullCount`/`distinctCount`,
+and sample rows. Use it to confirm exact column names before writing a
+KPI/chart/table binding:
+
+```bash
+PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent pipeline-profile \
+  examples/workforce.blueprint.json --sample-rows 3 --pretty
+```
+
+Caps: 5 sample rows, 100,000 scanned rows, 200 columns per dataset; the
+`truncated` flag reports when a cap applied. This is a real pipeline run, not a
+free schema peek.
+
 ## Actions
 
 | Action | CLI | What it does |
 |---|---|---|
 | `describe` | `agent describe` | Capabilities, formats, roles, presets, action catalog |
 | `manifest` | `agent manifest` | Function-calling tool schema |
+| `brief_validate` | `agent brief-validate <intake.md>` | Validate an optional intake brief: frontmatter, input paths, theme sources, blocks, formats, placeholders |
+| `brief_plan` | `agent brief-plan <intake.md>` | Validate the brief and return the ordered `argv` plan for the stages below |
 | `inspect` | `agent inspect <blueprint>` | Summary: pages, frames, nodes, datasets, bindings, AI text prompts, outputs |
 | `validate` | `agent validate <blueprint>` | Structural, pipeline, and binding checks |
 | `tasks` | `agent tasks <blueprint>` | Generate dependency-ordered `tasks.md` from the pipeline graph |
 | `checklist` | `agent checklist <blueprint>` | Run the cross-modal pre-flight gate |
 | `build` | `agent build <blueprint> --out DIR` | Run pipeline, bind data, render formats, hash outputs |
 | `pipeline` | `agent pipeline <blueprint>` | Run and preview published datasets |
+| `pipeline_profile` | `agent pipeline-profile <blueprint>` | Run and profile datasets: dtypes, nulls, distincts, sample rows |
 | `theme_extract` | `agent theme-extract <files...> --name NAME --out DIR` | Extract `theme.json` + `THEME.md` |
 | `bundle` | `agent bundle <blueprint> --out DIR` | Generate a self-contained bundle directory or zip |
 | `save` | `agent save <blueprint> --out FILE` | Normalize and save; optionally copy into Studio projects |

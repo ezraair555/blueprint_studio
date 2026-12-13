@@ -114,6 +114,41 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     };
   }
 
+  B.visualIntentSummary = function () {
+    const summary = { build: 0, ai: 0, applied: 0 };
+    const walk = (nodes) => {
+      (nodes || []).forEach(n => {
+        if (!n || typeof n !== 'object') return;
+        if (n.children) walk(n.children);
+        const state = BP.intent ? BP.intent.classify(n) : '';
+        if (state && summary[state] !== undefined) summary[state]++;
+      });
+    };
+    (BP.state.doc.pages || []).forEach(pg => walk(pg.nodes));
+    return summary;
+  };
+
+  B.applyVisualIntents = async function (options = {}) {
+    if (!BP.requireEngine('Applying visual Build intents')) return { changes: [], log: [] };
+    const res = await BP.api('/api/intents/apply', { blueprint: BP.state.doc });
+    const applied = (res.changes || []).filter(c => c.status === 'applied');
+    if (applied.length) {
+      BP.state.doc = BP.normalizeDoc(res.blueprint);
+      BP.reindex();
+      BP.commit('Apply visual intent');
+      BP.emit('doc');
+      BP.render.world();
+      await B.generateFiles();
+      B.renderLeft();
+    }
+    if (!options.quiet) {
+      const needsAi = (res.changes || []).filter(c => c.status === 'needs_ai').length;
+      if (applied.length) BP.toast(`Applied ${applied.length} visual intent(s)`);
+      else if (needsAi) BP.toast(`${needsAi} visual intent(s) need AI generation`, true);
+    }
+    return res;
+  };
+
   B.prepareWorkflow = async function () {
     if (!BP.requireEngine('Preparing the Agent Workflow directory')) return;
     const btn = document.getElementById('bp-btn-wf-prepare');
@@ -140,7 +175,10 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     if (!formats.length) { BP.toast('Enable at least one output format', true); return; }
     const params = paramDefaults(d);
     const btn = document.getElementById('bp-btn-wf-run');
+    const topBtn = document.getElementById('btn-quick-build');
     if (btn) btn.disabled = true;
+    if (topBtn) topBtn.disabled = true;
+    if (BP.buildProgress) BP.buildProgress.start('Workflow (' + formats.join(', ').toUpperCase() + ')…', 15, 92);
     try {
       BP.toast('Running workflow (' + formats.join(', ').toUpperCase() + ')…');
       const res = await BP.api('/api/workflow/run', { blueprint: d, formats, params });
@@ -152,12 +190,24 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
       };
       lastQa = res.qa || null;
       lastMetrics = res.metrics || null;
+      if (BP.folders && BP.state.projectFolder && BP.state.projectFolder.handle && BP.state.projectFolder.saveOutputsToFolder) {
+        if (BP.buildProgress) BP.buildProgress.update(94, 'Saving to output/…');
+        try {
+          const savedOut = await BP.folders.saveOutputsToProjectOutput(res.outputs || []);
+          if (savedOut.saved) lastBuild.log.push(`[folder] Saved ${savedOut.saved} file(s) to ${savedOut.folderName}/`);
+        } catch (ferr) {
+          lastBuild.log.push(`[folder] Warning: ${ferr.message}`);
+        }
+      }
       B.renderLeft();
+      if (BP.buildProgress) BP.buildProgress.finish(`Built ${(res.outputs || []).length} file(s)`);
       BP.toast(`Workflow built ${(res.outputs || []).length} output file(s)`);
     } catch (e) {
+      if (BP.buildProgress) BP.buildProgress.fail('Workflow failed');
       BP.toast('Workflow run failed: ' + e.message, true);
     } finally {
       if (btn) btn.disabled = false;
+      if (topBtn) topBtn.disabled = false;
     }
   };
 
@@ -220,35 +270,82 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
 
   B.renderOutputs = async function () {
     if (!BP.requireEngine('Rendering PDF, PPTX, DOCX, XLSX, HTML and Markdown outputs')) return;
+    const preFormats = Object.entries((BP.state.doc && BP.state.doc.outputs) || {}).filter(([, v]) => v && v.enabled).map(([k]) => k);
+    if (!preFormats.length) { BP.toast('Enable at least one output format', true); return; }
+    const btn = document.getElementById('bp-btn-build');
+    const topBtn = document.getElementById('btn-quick-build');
+    if (btn) btn.disabled = true;
+    if (topBtn) topBtn.disabled = true;
+    if (BP.buildProgress) BP.buildProgress.start('Applying intents…', 10, 92);
+    let visualIntentResult = { changes: [], log: [] };
+    try {
+      visualIntentResult = await B.applyVisualIntents({ quiet: true });
+    } catch (e) {
+      BP.toast('Visual intent pre-build failed: ' + e.message, true);
+    }
     const d = BP.state.doc;
     const formats = Object.entries(d.outputs).filter(([, v]) => v && v.enabled).map(([k]) => k);
-    if (!formats.length) { BP.toast('Enable at least one output format', true); return; }
+    if (!formats.length) {
+      if (btn) btn.disabled = false;
+      if (topBtn) topBtn.disabled = false;
+      if (BP.buildProgress) BP.buildProgress.fail('No formats selected');
+      BP.toast('Enable at least one output format', true);
+      return;
+    }
     const runPipe = document.getElementById('bp-run-pipe') ? document.getElementById('bp-run-pipe').checked : true;
-    const btn = document.getElementById('bp-btn-build');
-    if (btn) btn.disabled = true;
+    if (BP.buildProgress) BP.buildProgress.update(25, 'Building ' + formats.join(', ').toUpperCase() + '…');
     try {
       BP.toast('Building ' + formats.join(', ').toUpperCase() + '…');
       const res = await BP.api('/api/render', { blueprint: d, formats, runPipeline: runPipe, params: {} });
+      const needsAiNotes = (visualIntentResult.changes || [])
+        .filter(c => c.status === 'needs_ai')
+        .map(c => `[ai] ${c.message || 'Visual intent needs AI generation'}${c.node_id ? ' (' + c.node_id + ')' : ''}`);
+      res.log = [...(visualIntentResult.log || []), ...needsAiNotes, ...(res.log || [])];
       lastBuild = res;
       lastQa = res.qa || null;
       lastMetrics = res.metrics || null;
+      if (BP.folders && BP.state.projectFolder && BP.state.projectFolder.handle && BP.state.projectFolder.saveOutputsToFolder) {
+        if (BP.buildProgress) BP.buildProgress.update(94, 'Saving to output/…');
+        try {
+          const savedOut = await BP.folders.saveOutputsToProjectOutput(res.outputs || []);
+          if (savedOut.saved) res.log.push(`[folder] Saved ${savedOut.saved} file(s) to ${savedOut.folderName}/`);
+        } catch (ferr) {
+          res.log.push(`[folder] Warning: ${ferr.message}`);
+        }
+      }
       B.renderLeft();
+      if (BP.buildProgress) BP.buildProgress.finish(`Built ${(res.outputs || []).length} file(s)`);
       BP.toast(`Built ${(res.outputs || []).length} output file(s)`);
     } catch (e) {
+      if (BP.buildProgress) BP.buildProgress.fail('Build failed');
       BP.toast('Build failed: ' + e.message, true);
     } finally {
       if (btn) btn.disabled = false;
+      if (topBtn) topBtn.disabled = false;
     }
+  };
+
+  B.downloadOutputsToFolder = async function (opts) {
+    if (!BP.folders) return;
+    const outs = (lastBuild && lastBuild.outputs) || [];
+    if (!outs.length) {
+      BP.toast('Build outputs first before saving to a folder', true);
+      return;
+    }
+    return await BP.folders.downloadOutputsToFolder(outs, opts);
   };
 
   B.downloadBundle = async function () {
     if (!BP.requireEngine('Building the standalone Python + Markdown .ZIP bundle')) return;
+    if (BP.buildProgress) BP.buildProgress.start('Packaging .zip…', 15, 90);
     try {
       BP.toast('Packaging standalone .zip bundle…');
       const blob = await BP.api('/api/bundle', { blueprint: BP.state.doc }, { blob: true });
       U.download(blob, `${BP.state.doc.meta.slug || 'blueprint'}_bundle.zip`, 'application/zip');
+      if (BP.buildProgress) BP.buildProgress.finish('Bundle ready');
       BP.toast('Downloaded standalone .zip bundle');
     } catch (e) {
+      if (BP.buildProgress) BP.buildProgress.fail('Bundle failed');
       BP.toast('Bundle failed: ' + e.message, true);
     }
   };
@@ -482,14 +579,20 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
       ['html', 'HTML (Standalone)'],
       ['markdown', 'BLUEPRINT.md']
     ];
+    const pf = BP.state.projectFolder || {};
+    const destHtml = pf.name
+      ? `<div class="hint" style="margin-bottom:6px">Build destination: <code>${U.esc(pf.name)}/output/</code></div>
+         <label class="check" style="margin-bottom:8px"><input type="checkbox" id="bp-save-out-folder" ${pf.saveOutputsToFolder !== false ? 'checked' : ''} /> Save built outputs to <code>output/</code></label>`
+      : '';
     const outsHtml = lastBuild && lastBuild.outputs ? `
       <div class="out-list" style="margin-top:10px">
-        ${lastBuild.outputs.map(o => `<div class="out">
+        ${lastBuild.outputs.map((o, idx) => `<div class="out">
           <span class="badge">${U.esc(o.format)}</span>
           ${o.url
             ? `<a class="grow" href="${U.esc(BP.state.engine.base + o.url)}" target="_blank" download="${U.esc(o.file)}">${U.esc(o.file)}</a>`
             : `<span class="grow mono">${U.esc(o.file || o.path || '')}</span>`}
           <span class="muted mono">${Math.max(1, Math.round((o.bytes || 0) / 1024))} KB</span>
+          ${o.url ? `<button class="icon-btn" data-dl-one="${idx}" title="Save ${U.esc(o.file)} to folder">${BP.icon('folder', true)}</button>` : ''}
         </div>`).join('')}
       </div>
       ${lastBuild.log && lastBuild.log.length ? `<pre class="log" style="margin-top:8px">${U.esc(lastBuild.log.join('\n'))}</pre>` : ''}
@@ -505,15 +608,26 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
           }).join('')}
         </div>
         <label class="check" style="margin-bottom:8px"><input type="checkbox" id="bp-run-pipe" checked /> Run ELT pipeline &amp; apply bindings</label>
+        ${destHtml}
         <div class="row">
           <button class="btn primary grow" id="bp-btn-build">${BP.icon('play', true)}Build Selected</button>
-          <button class="btn" id="bp-btn-zip" title="Download standalone runnable .zip">${BP.icon('download', true)}.ZIP Bundle</button>
+          <button class="btn" id="bp-btn-dl-folder" title="Download built outputs to a folder">${BP.icon('folder', true)}To Folder…</button>
+          <button class="btn" id="bp-btn-zip" title="Download standalone runnable .zip">${BP.icon('download', true)}.ZIP</button>
         </div>
         ${outsHtml}
       </div>
 
       <div class="section">
         <div class="section-head"><span>Agent Workflow</span></div>
+        ${(() => {
+          const s = B.visualIntentSummary();
+          if (!s.build && !s.ai && !s.applied) return '';
+          const parts = [];
+          if (s.build) parts.push(`${s.build} Build-ready visual${s.build === 1 ? '' : 's'}`);
+          if (s.ai) parts.push(`${s.ai} need${s.ai === 1 ? 's' : ''} AI generation`);
+          if (s.applied) parts.push(`${s.applied} applied`);
+          return `<div class="hint" style="margin-bottom:6px">Visual intents: <b>${U.esc(parts.join(' · '))}</b></div>`;
+        })()}
         <div class="grid2" style="margin-bottom:6px">
           <button class="btn primary" id="bp-btn-wf-prepare">${BP.icon('sparkles', true)}Prepare Agent Workflow</button>
           <button class="btn" id="bp-btn-wf-run">${BP.icon('play', true)}Run Workflow</button>
@@ -586,6 +700,18 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     box.querySelectorAll('[data-bo]').forEach(el => el.onchange = () => { d.outputs[el.dataset.bo] = { enabled: el.checked }; BP.commit('Outputs'); });
     box.querySelector('#bp-btn-build').onclick = B.renderOutputs;
     box.querySelector('#bp-btn-zip').onclick = B.downloadBundle;
+    const dlFolderBtn = box.querySelector('#bp-btn-dl-folder');
+    if (dlFolderBtn) dlFolderBtn.onclick = () => B.downloadOutputsToFolder();
+    const saveOutChk = box.querySelector('#bp-save-out-folder');
+    if (saveOutChk) saveOutChk.onchange = () => {
+      if (BP.state.projectFolder) BP.state.projectFolder.saveOutputsToFolder = saveOutChk.checked;
+    };
+    box.querySelectorAll('[data-dl-one]').forEach(btn => {
+      btn.onclick = () => {
+        const out = lastBuild && lastBuild.outputs && lastBuild.outputs[Number(btn.dataset.dlOne)];
+        if (out && BP.folders) BP.folders.downloadSingleToFolder(out);
+      };
+    });
     box.querySelector('#bp-btn-wf-prepare').onclick = B.prepareWorkflow;
     box.querySelector('#bp-btn-wf-run').onclick = B.runWorkflow;
     box.querySelector('#bp-btn-ai-prompts').onclick = B.exportAiPrompts;
@@ -685,5 +811,6 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
     document.getElementById('btn-bp-regen').onclick = () => { B.generateFiles(); BP.toast('Regenerated blueprint files'); };
     document.getElementById('btn-bp-copy').onclick = () => U.copy(files[activeFile] || '', activeFile);
     document.getElementById('btn-bp-dl').onclick = () => U.download(files[activeFile] || '', activeFile);
+    BP.on('projectFolder', () => { if (BP.state.ui.ws === 'blueprint') B.renderLeft(); });
   };
 })();

@@ -20,6 +20,7 @@ workspace:
 | **[AI Blueprint Guide](AI_BLUEPRINT_GUIDE.md)** | Preparing `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, and `pipeline.py` for an AI or developer handoff. |
 | **[Templates](TEMPLATES.md)** | Copy-paste briefs, frame plans, data contracts, and AI prompts. |
 | **[Agent Interface](AGENT_INTERFACE.md)** | Calling Blueprint Studio from a tool or automation with JSON-only actions. |
+| **[Intake Briefs](INTAKE.md)** | Writing an optional `*.intake.md` brief and resolving it to the ordered agent plan. |
 | **[Bundle Governance](GOVERNANCE.md)** | Workspace constitution, dependency-ordered tasks, and the pre-flight checklist gate. |
 | **[Repository Review](REPO_REVIEW.md)** | Strengths, gaps, and the agent-readiness roadmap. |
 

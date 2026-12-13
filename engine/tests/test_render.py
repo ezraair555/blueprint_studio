@@ -8,6 +8,8 @@ import re
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from blueprint_studio.bind import apply_bindings
 from blueprint_studio.bundle import build_bundle_zip
 from blueprint_studio.model import ALL_FORMATS, load_blueprint
@@ -17,6 +19,58 @@ from blueprint_studio.render.markdown import render_markdown
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_BP = REPO_ROOT / "examples" / "workforce.blueprint.json"
+
+
+def test_pdf_embeds_century_new_gothic(tmp_path: Path):
+    from blueprint_studio.fonts import custom_font_available
+    from blueprint_studio.model import normalize_blueprint
+    from blueprint_studio.render.pdf import render_pdf
+
+    if not custom_font_available("CenturyNewGothic-Book"):
+        pytest.skip("Century New Gothic / URW Gothic font is not available")
+
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "Font Test", "slug": "font_test"},
+            "pages": [
+                {
+                    "id": "p1",
+                    "name": "Page 1",
+                    "nodes": [
+                        {
+                            "id": "f1",
+                            "type": "frame",
+                            "name": "Page 1",
+                            "x": 0,
+                            "y": 0,
+                            "w": 816,
+                            "h": 1056,
+                            "role": "page",
+                            "children": [
+                                {
+                                    "id": "t1",
+                                    "type": "text",
+                                    "name": "Title",
+                                    "x": 60,
+                                    "y": 60,
+                                    "w": 600,
+                                    "h": 80,
+                                    "text": "Century New Gothic test",
+                                    "fontFamily": "Century New Gothic",
+                                    "fontSize": 32,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    out = render_pdf(bp, tmp_path / "font.pdf")
+    data = out.read_bytes()
+    assert b"/FontFile2" in data
+    assert b"/Subtype /TrueType" in data
+    assert b"CenturyNewGothic-Book" in data
 
 
 def test_render_all_formats_and_reopen(tmp_path: Path):
@@ -214,3 +268,77 @@ def test_icon_layer_renders_as_image(tmp_path: Path):
         assert path.exists() and path.stat().st_size > 200
 
     assert src in (out_dir / "workforce_brief.html").read_text(encoding="utf-8")
+
+
+def test_waterfall_and_combo_charts_render_across_formats(tmp_path: Path):
+    from blueprint_studio.model import normalize_blueprint
+
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "Chart Types", "slug": "chart_types"},
+            "pages": [
+                {
+                    "id": "p1",
+                    "name": "Charts",
+                    "nodes": [
+                        {
+                            "id": "f1",
+                            "type": "frame",
+                            "name": "Slide 1",
+                            "role": "slide",
+                            "preset": "slide-16x9",
+                            "children": [
+                                {
+                                    "id": "wf1",
+                                    "type": "chart",
+                                    "name": "Bridge",
+                                    "x": 40,
+                                    "y": 60,
+                                    "w": 560,
+                                    "h": 340,
+                                    "text": "Cash Bridge",
+                                    "chartType": "waterfall",
+                                    "showLegend": True,
+                                    "showValues": True,
+                                    "data": {
+                                        "categories": ["Start", "Sales", "Costs", "Total"],
+                                        "series": [{"name": "Bridge", "values": [100, 40, -25, 115]}],
+                                    },
+                                },
+                                {
+                                    "id": "cb1",
+                                    "type": "chart",
+                                    "name": "Combo",
+                                    "x": 640,
+                                    "y": 60,
+                                    "w": 560,
+                                    "h": 340,
+                                    "text": "Revenue vs Margin",
+                                    "chartType": "combo",
+                                    "showLegend": True,
+                                    "showValues": True,
+                                    "data": {
+                                        "categories": ["Q1", "Q2", "Q3", "Q4"],
+                                        "series": [
+                                            {"name": "Revenue", "values": [120, 145, 160, 190]},
+                                            {"name": "Target", "values": [110, 140, 155, 180]},
+                                        ],
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    out_dir = tmp_path / "charts"
+    for fmt in ("html", "pdf", "pptx", "docx", "xlsx"):
+        path = render_format(fmt, bp, out_dir)
+        assert path.exists() and path.stat().st_size > 200
+    html_text = (out_dir / "chart_types.html").read_text(encoding="utf-8")
+    assert "Cash Bridge" in html_text
+    assert "Revenue vs Margin" in html_text
+    assert "Increase" in html_text
+    assert "Decrease" in html_text
+    assert "<polyline" in html_text

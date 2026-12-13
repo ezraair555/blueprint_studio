@@ -17,6 +17,7 @@
     <button class="menu-btn" id="btn-edit-menu" title="Edit menu"><span>Edit</span><span data-icon="chevron-down" data-sm></span></button>
     <button class="btn sm" id="btn-import-doc" title="Upload an existing PDF, PPTX, DOCX, XLSX, CSV or HTML file to start designing"><span data-icon="upload" data-sm></span>Import File</button>
     <input id="project-name" spellcheck="false" title="Project name" />
+    <button class="folder-pill hidden" id="project-folder-pill" title="Active project folder — click to manage"><span data-icon="folder" data-sm></span><span class="lbl"></span></button>
 
     <nav class="ws-tabs" aria-label="Workspaces">
       <button class="ws-tab" data-ws="flow"><span data-icon="git-branch"></span>Data Flow</button>
@@ -28,7 +29,13 @@
     <div class="topbar-right">
       <button class="icon-btn" id="btn-undo" title="Undo (Ctrl+Z)"><span data-icon="undo"></span></button>
       <button class="icon-btn" id="btn-redo" title="Redo (Ctrl+Shift+Z)"><span data-icon="redo"></span></button>
-      <button class="engine-pill" id="engine-pill" title="Python engine status — click to re-check"><span class="dot"></span><span class="lbl">Engine…</span></button>
+      <div class="engine-status-wrap" id="engine-status-wrap">
+        <button class="engine-pill" id="engine-pill" title="Python engine status — click to re-check"><span class="dot"></span><span class="lbl">Engine…</span></button>
+        <div class="build-progress hidden" id="build-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Build progress">
+          <div class="build-progress-track"><div class="build-progress-fill" id="build-progress-fill"></div></div>
+          <span class="build-progress-label" id="build-progress-label">Building…</span>
+        </div>
+      </div>
       <button class="icon-btn" id="btn-ui-theme" title="Toggle light/dark UI"><span data-icon="sun-moon"></span></button>
       <button class="icon-btn" id="btn-shortcuts" title="Keyboard shortcuts (?)"><span data-icon="keyboard"></span></button>
       <button class="btn primary" id="btn-quick-build" title="Render all enabled outputs"><span data-icon="play"></span>Build</button>
@@ -81,6 +88,7 @@
     <!-- ================= DATA FLOW (ELT) ================= -->
     <section class="ws hidden" id="ws-flow">
       <aside class="panel left">
+        <div class="section" id="flow-data-section"></div>
         <div class="section"><div class="section-head"><span>ELT Nodes</span></div><div class="hint">Click to add. Drag from a node's right port to another node's left port to connect. Edges run in creation order (first = left input).</div></div>
         <div class="section grow scroll" id="flow-palette"></div>
       </aside>
@@ -169,9 +177,11 @@
 
   <div id="toasts"></div>
   <input type="file" id="open-file-input" accept=".json" class="hidden" />
+  <input type="file" id="open-folder-input" webkitdirectory directory multiple class="hidden" />
   <input type="file" id="image-file-input" accept="image/*" class="hidden" />
 
   <script src="js/core.js"></script>
+  <script src="js/folders.js"></script>
   <script src="js/render.js"></script>
   <script src="js/canvas.js"></script>
   <script src="js/textbar.js"></script>

@@ -21,6 +21,7 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Sequence
 
+from ..fonts import CUSTOM_FONT_FAMILIES, custom_font_available, get_embedded_font, is_custom_font
 from ..model import hex_to_rgb_float
 
 # ---------------------------------------------------------------------------
@@ -111,7 +112,13 @@ def map_font_family(family: str | None) -> str:
 
 
 def resolve_pdf_font(family: str | None, bold: bool = False, italic: bool = False) -> str:
-    """Resolve a font family + style flags to one of the Standard 14 PDF font names."""
+    """Resolve a font family + style flags to a PDF font resource name."""
+    key = str(family or "").strip().lower()
+    aliases = CUSTOM_FONT_FAMILIES.get(key)
+    if aliases is not None:
+        token = aliases[(2 if italic else 0) + (1 if bold else 0)]
+        if custom_font_available(token):
+            return token
     base = map_font_family(family)
     return FONT_MAP[(base, bool(bold), bool(italic))]
 
@@ -135,10 +142,22 @@ def _char_width_1000(ch: str, pdf_font: str) -> int:
     return default_w
 
 
+def _winansi_raw(text: str) -> bytes:
+    cleaned_chars: list[str] = []
+    for ch in text:
+        cleaned_chars.append(_UNICODE_FALLBACKS.get(ch, ch))
+    return "".join(cleaned_chars).encode("cp1252", errors="replace")
+
+
 def measure_text(text: str, pdf_font: str, size_pt: float) -> float:
-    """Measure string width in points using AFM width tables."""
+    """Measure string width in points using embedded or Standard 14 metrics."""
     if not text:
         return 0.0
+    if is_custom_font(pdf_font):
+        embedded = get_embedded_font(pdf_font)
+        if embedded is not None:
+            total = sum(embedded.widths[b] for b in _winansi_raw(text))
+            return (total / 1000.0) * float(size_pt)
     total = sum(_char_width_1000(ch, pdf_font) for ch in text)
     return (total / 1000.0) * float(size_pt)
 
@@ -180,14 +199,7 @@ def wrap_text(text: str, pdf_font: str, size_pt: float, max_w_pt: float) -> list
 
 def _encode_winansi(text: str) -> bytes:
     """Encode text to WinAnsi (cp1252) and escape PDF literal string bytes."""
-    cleaned_chars: list[str] = []
-    for ch in text:
-        if ch in _UNICODE_FALLBACKS:
-            cleaned_chars.append(_UNICODE_FALLBACKS[ch])
-        else:
-            cleaned_chars.append(ch)
-    s = "".join(cleaned_chars)
-    raw = s.encode("cp1252", errors="replace")
+    raw = _winansi_raw(text)
     out = bytearray()
     for b in raw:
         if b in (0x28, 0x29, 0x5C):  # ( ) \
@@ -767,14 +779,55 @@ class PDFWriter:
 
         # Shared font objects (deduplicated across pages)
         font_obj_ids: dict[str, int] = {}
+
+        def add_embedded_font(embedded) -> int:
+            data = embedded.ttf_data
+            compressed = zlib.compress(data, 9)
+            file_id = add_obj(
+                (
+                    f"<< /Length1 {len(data)} /Length {len(compressed)} "
+                    f"/Filter /FlateDecode >>\nstream\n"
+                ).encode("ascii")
+                + compressed
+                + b"\nendstream"
+            )
+            bbox = " ".join(str(value) for value in embedded.bbox)
+            descriptor_id = add_obj(
+                (
+                    f"<< /Type /FontDescriptor /FontName /{embedded.base_name} "
+                    f"/Flags {embedded.flags} /FontBBox [{bbox}] "
+                    f"/ItalicAngle {embedded.italic_angle} /Ascent {embedded.ascent} "
+                    f"/Descent {embedded.descent} /CapHeight {embedded.cap_height} "
+                    f"/StemV 80 /FontFile2 {file_id} 0 R >>"
+                ).encode("ascii")
+            )
+            widths = " ".join(str(value) for value in embedded.widths)
+            return add_obj(
+                (
+                    f"<< /Type /Font /Subtype /TrueType /BaseFont /{embedded.base_name} "
+                    f"/Encoding /WinAnsiEncoding /FirstChar 0 /LastChar 255 "
+                    f"/Widths [{widths}] /FontDescriptor {descriptor_id} 0 R >>"
+                ).encode("ascii")
+            )
+
         for page in self.pages:
             for pdf_font in page._fonts:
-                if pdf_font not in font_obj_ids:
-                    font_obj_ids[pdf_font] = add_obj(
-                        f"<< /Type /Font /Subtype /Type1 /BaseFont /{pdf_font} /Encoding /WinAnsiEncoding >>".encode(
-                            "ascii"
-                        )
+                if pdf_font in font_obj_ids:
+                    continue
+                embedded = get_embedded_font(pdf_font) if is_custom_font(pdf_font) else None
+                if embedded is not None:
+                    font_obj_ids[pdf_font] = add_embedded_font(embedded)
+                    continue
+                standard_name = pdf_font
+                if is_custom_font(pdf_font):
+                    bold = "Demi" in pdf_font
+                    italic = "Oblique" in pdf_font
+                    standard_name = FONT_MAP[("helvetica", bold, italic)]
+                font_obj_ids[pdf_font] = add_obj(
+                    f"<< /Type /Font /Subtype /Type1 /BaseFont /{standard_name} /Encoding /WinAnsiEncoding >>".encode(
+                        "ascii"
                     )
+                )
 
         # Shared ExtGState objects
         gs_obj_ids: dict[tuple[float, float], int] = {}

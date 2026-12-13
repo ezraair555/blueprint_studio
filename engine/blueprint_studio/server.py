@@ -23,6 +23,7 @@ from .blocks import insert_block, list_blocks, save_block
 from .bundle import build_bundle_zip, generate_artifacts
 from .figma import FigmaImportError, figma_api_import, import_figma_file
 from .importer import SAVE_SOURCE_EXTS as _SAVE_SOURCE_EXTS, import_document, save_import_source
+from .intents import apply_visual_intents
 from .library import (
     capture_scenario,
     compare_scenarios,
@@ -147,6 +148,27 @@ def _safe_child(base: Path, *parts: str) -> Path | None:
     if cand == base_res or base_res in cand.parents:
         return cand
     return None
+
+
+_DATA_WORKFLOW_EXTS = frozenset(
+    {".csv", ".tsv", ".parquet", ".xlsx", ".xls", ".json", ".duckdb", ".db"}
+)
+
+
+def _list_workspace_data_files(workspace_dir: Path) -> list[str]:
+    """Return relative ``data/...`` workflow files under ``workspace_dir / 'data'``."""
+    data_dir = workspace_dir / "data"
+    if not data_dir.is_dir():
+        return []
+    found: list[str] = []
+    for item in sorted(data_dir.rglob("*")):
+        if not item.is_file():
+            continue
+        if item.suffix.lower() not in _DATA_WORKFLOW_EXTS:
+            continue
+        rel = item.relative_to(workspace_dir).as_posix()
+        found.append(rel)
+    return found
 
 
 def _save_import_source(imports_dir: Path, slug: str, filename: str, raw: bytes) -> dict[str, Any]:
@@ -339,7 +361,11 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
             ctype = "application/json; charset=utf-8"
         elif ctype and ctype.startswith("text/"):
             ctype = f"{ctype}; charset=utf-8"
-        self._send_bytes(target.read_bytes(), ctype or "application/octet-stream")
+        self._send_bytes(
+            target.read_bytes(),
+            ctype or "application/octet-stream",
+            extra_headers={"Cache-Control": "no-store"},
+        )
 
     # ------------------------------------------------------------------
     # HTTP Methods
@@ -447,6 +473,10 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     self._send_error_json(f"Theme not found: {tid}", HTTPStatus.NOT_FOUND)
                     return
                 self._send_json({"theme": normalize_theme(json.loads(tf.read_text(encoding="utf-8")))})
+                return
+
+            if path == "/api/project-folder/data-files":
+                self._send_json({"ok": True, "dataFiles": _list_workspace_data_files(self.server.workspace_dir)})
                 return
 
             if path == "/api/projects":
@@ -768,6 +798,26 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "blueprint": updated})
                 return
 
+            if path == "/api/intents/apply":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Missing 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                bp = normalize_blueprint(bp_raw)
+                log: list[str] = []
+                updated_bp, changes = apply_visual_intents(bp, log=log)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "blueprint": updated_bp,
+                        "changes": changes,
+                        "log": log,
+                        "appliedCount": sum(1 for item in changes if item.get("status") == "applied"),
+                        "needsAiCount": sum(1 for item in changes if item.get("status") == "needs_ai"),
+                    }
+                )
+                return
+
             if path == "/api/ai/prompts":
                 bp_raw = body.get("blueprint")
                 if not isinstance(bp_raw, dict):
@@ -1085,6 +1135,48 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                         "name": bp["meta"]["name"],
                         "updated": bp["meta"]["updated"],
                         "blueprint": bp,
+                    }
+                )
+                return
+
+            if path == "/api/project-folder/sync-data":
+                if any(k in body for k in _DISALLOWED_IMPORT_PATH_KEYS):
+                    self._send_error_json("Custom output paths are not allowed", HTTPStatus.BAD_REQUEST)
+                    return
+                raw_files = body.get("files")
+                if not isinstance(raw_files, list):
+                    self._send_error_json("'files' must be a list", HTTPStatus.BAD_REQUEST)
+                    return
+                data_dir = self.server.workspace_dir / "data"
+                data_dir.mkdir(parents=True, exist_ok=True)
+                synced: list[str] = []
+                for entry in raw_files:
+                    if not isinstance(entry, dict):
+                        self._send_error_json("Each file entry must be an object", HTTPStatus.BAD_REQUEST)
+                        return
+                    rel_raw = str(entry.get("path") or "").strip().replace("\\", "/")
+                    if rel_raw.startswith("data/"):
+                        rel_raw = rel_raw[len("data/") :]
+                    rel_parts = [p for p in rel_raw.split("/") if p and p != "."]
+                    if not rel_parts or any(p == ".." for p in rel_parts) or rel_raw.startswith("/"):
+                        self._send_error_json(f"Invalid data file path: {rel_raw!r}", HTTPStatus.BAD_REQUEST)
+                        return
+                    target = _safe_child(data_dir, *rel_parts)
+                    if target is None or target == data_dir.resolve():
+                        self._send_error_json("Forbidden data file path", HTTPStatus.FORBIDDEN)
+                        return
+                    if target.suffix.lower() not in _DATA_WORKFLOW_EXTS:
+                        continue
+                    data_b64 = str(entry.get("data") or "").strip()
+                    raw_bytes = _decode_upload_b64(data_b64, max_bytes=MAX_UPLOAD_BYTES)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(raw_bytes)
+                    synced.append(target.relative_to(self.server.workspace_dir).as_posix())
+                self._send_json(
+                    {
+                        "ok": True,
+                        "synced": synced,
+                        "dataFiles": _list_workspace_data_files(self.server.workspace_dir),
                     }
                 )
                 return

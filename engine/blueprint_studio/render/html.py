@@ -27,6 +27,14 @@ def _esc(s: Any) -> str:
     return _html.escape("" if s is None else str(s), quote=True)
 
 
+def _font_css_stack(value: Any, fallback: str = "sans-serif") -> str:
+    """Return a CSS font stack, including local fallbacks for licensed fonts."""
+    family = _css_str_escape(value)
+    if str(value or "").strip().lower() == "century new gothic":
+        return "'Century New Gothic', 'URW Gothic', 'Century Gothic', 'Segoe UI', sans-serif"
+    return f"'{family}',{fallback}"
+
+
 def _css_str_escape(value: Any) -> str:
     """Escape a string for safe interpolation inside a CSS string literal in <style>."""
     s = "" if value is None else str(value)
@@ -138,7 +146,29 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
                 ly += 19.0
         return f'<svg viewBox="0 0 {w:.0f} {h:.0f}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">{"".join(els)}</svg>'
 
-    all_vals = [float(v or 0) for s in series for v in (s.get("values") or [])]
+    wf_steps: list[dict[str, Any]] = []
+    if ctype == "waterfall":
+        raw0 = (series[0].get("values") or []) if series else []
+        running = 0.0
+        for ci, cname in enumerate(cats):
+            v = float(raw0[ci] or 0) if ci < len(raw0) else 0.0
+            cname_l = str(cname or "").strip().lower()
+            is_total = ci == 0 or (
+                ci == len(cats) - 1
+                and cname_l.startswith(("total", "net", "end", "ending", "final", "summary", "balance"))
+            )
+            if is_total:
+                target = running if (ci > 0 and v == 0.0 and running != 0.0) else v
+                wf_steps.append({"start": 0.0, "end": target, "val": target, "kind": "total"})
+                running = target
+            else:
+                start = running
+                end = running + v
+                wf_steps.append({"start": start, "end": end, "val": v, "kind": "pos" if v >= 0 else "neg"})
+                running = end
+        all_vals = [pt for st in wf_steps for pt in (st["start"], st["end"])]
+    else:
+        all_vals = [float(v or 0) for s in series for v in (s.get("values") or [])]
     max_v = max(all_vals) if all_vals else 1.0
     min_v = min(0.0, min(all_vals) if all_vals else 0.0)
     span = (max_v - min_v) or 1.0
@@ -194,6 +224,75 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
                     els.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{max(2.0, bw - 2):.1f}" height="{bh:.1f}" rx="2" fill="{_scol(si, ser)}" />')
                     if show_values:
                         els.append(f'<text x="{bx + bw / 2:.1f}" y="{by - 4:.1f}" text-anchor="middle" fill="{txt_col}" font-size="9.5">{_fmt_num(v)}</text>')
+        elif ctype == "waterfall":
+            pos_col = resolve_color("token:success", theme, fallback="#10AC84") or "#10AC84"
+            neg_col = resolve_color("token:danger", theme, fallback="#EE5253") or "#EE5253"
+            tot_col = _scol(0, series[0]) if series else (resolve_color("token:primary", theme, fallback="#1F3A93") or "#1F3A93")
+            bw = max(8.0, gw * 0.56)
+            def _y_for(val: float) -> float:
+                return py1 - ((val - min_v) / (max_v - min_v)) * ph
+            if min_v < 0:
+                zy = _y_for(0.0)
+                els.append(f'<line x1="{px0:.1f}" y1="{zy:.1f}" x2="{px1:.1f}" y2="{zy:.1f}" stroke="{muted}" stroke-opacity="0.6" stroke-width="1" />')
+            for ci, st in enumerate(wf_steps):
+                ya = _y_for(st["start"])
+                yb = _y_for(st["end"])
+                top_b = min(ya, yb)
+                bh = max(2.0, abs(yb - ya))
+                bx = px0 + ci * gw + (gw - bw) / 2.0
+                col = tot_col if st["kind"] == "total" else (pos_col if st["kind"] == "pos" else neg_col)
+                els.append(f'<rect x="{bx:.1f}" y="{top_b:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="2" fill="{col}" />')
+                if ci < len(wf_steps) - 1:
+                    next_bx = px0 + (ci + 1) * gw + (gw - bw) / 2.0
+                    els.append(f'<line x1="{bx + bw:.1f}" y1="{yb:.1f}" x2="{next_bx:.1f}" y2="{yb:.1f}" stroke="{muted}" stroke-dasharray="3,2" stroke-opacity="0.7" stroke-width="1" />')
+                if show_values:
+                    lbl = ("+" if st["kind"] == "pos" and st["val"] > 0 else "") + _fmt_num(st["val"])
+                    ly_txt = (top_b - 5.0) if st["end"] >= st["start"] else (top_b + bh + 11.0)
+                    els.append(f'<text x="{bx + bw / 2:.1f}" y="{ly_txt:.1f}" text-anchor="middle" fill="{txt_col}" font-size="9.5">{_esc(lbl)}</text>')
+        elif ctype == "combo":
+            col_idxs: list[int] = []
+            line_idxs: list[int] = []
+            for si, ser in enumerate(series):
+                st_type = str(ser.get("chartType") or "").lower()
+                if st_type == "line":
+                    line_idxs.append(si)
+                elif st_type == "column":
+                    col_idxs.append(si)
+                elif len(series) == 1 or si < len(series) - 1:
+                    col_idxs.append(si)
+                else:
+                    line_idxs.append(si)
+            if len(series) == 1:
+                line_idxs.append(0)
+            bw = max(4.0, (gw * 0.68) / max(1, len(col_idxs)))
+            for bi, si in enumerate(col_idxs):
+                ser = series[si]
+                vals = ser.get("values") or []
+                col = _scol(si, ser)
+                for ci in range(len(cats)):
+                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
+                    bh = max(2.0, ((v - min_v) / (max_v - min_v)) * ph)
+                    bx = px0 + ci * gw + gw * 0.16 + bi * bw
+                    by = py1 - bh
+                    els.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{max(2.0, bw - 2):.1f}" height="{bh:.1f}" rx="2" fill="{col}" />')
+                    if show_values and si not in line_idxs and ci < len(vals):
+                        els.append(f'<text x="{bx + bw / 2:.1f}" y="{by - 4:.1f}" text-anchor="middle" fill="{txt_col}" font-size="9.5">{_fmt_num(v)}</text>')
+            for si in line_idxs:
+                ser = series[si]
+                vals = ser.get("values") or []
+                col = (resolve_color("token:accent3", theme) or palette[1 % len(palette)]) if len(series) == 1 else _scol(si, ser)
+                pts = []
+                for ci in range(len(cats)):
+                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
+                    px = px0 + (ci + 0.5) * gw
+                    py = py1 - ((v - min_v) / (max_v - min_v)) * ph
+                    pts.append((px, py))
+                pt_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+                els.append(f'<polyline points="{pt_str}" fill="none" stroke="{col}" stroke-width="2.5" stroke-linejoin="round" />')
+                for ci, (px, py) in enumerate(pts):
+                    els.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.8" fill="{col}" stroke="#FFFFFF" stroke-width="1.2" />')
+                    if show_values and ci < len(vals):
+                        els.append(f'<text x="{px:.1f}" y="{py - 8:.1f}" text-anchor="middle" fill="{txt_col}" font-size="9.5">{_fmt_num(float(vals[ci] or 0))}</text>')
         else:
             for si, ser in enumerate(series):
                 vals = ser.get("values") or []
@@ -217,12 +316,23 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
     if show_legend:
         ly = h - pad - 4.0
         lx = pad
-        for si, ser in enumerate(series):
-            sname = str(ser.get("name") or f"Series {si + 1}")
-            col = _scol(si, ser)
-            els.append(f'<rect x="{lx:.1f}" y="{ly - 9:.1f}" width="10" height="10" rx="2" fill="{col}" />')
-            els.append(f'<text x="{lx + 14:.1f}" y="{ly:.1f}" fill="{txt_col}" font-size="10.5">{_esc(sname)}</text>')
-            lx += max(68.0, len(sname) * 6.8 + 26.0)
+        if ctype == "waterfall":
+            wf_leg = [
+                ("Total", _scol(0, series[0]) if series else (resolve_color("token:primary", theme, fallback="#1F3A93") or "#1F3A93")),
+                ("Increase", resolve_color("token:success", theme, fallback="#10AC84") or "#10AC84"),
+                ("Decrease", resolve_color("token:danger", theme, fallback="#EE5253") or "#EE5253"),
+            ]
+            for sname, col in wf_leg:
+                els.append(f'<rect x="{lx:.1f}" y="{ly - 9:.1f}" width="10" height="10" rx="2" fill="{col}" />')
+                els.append(f'<text x="{lx + 14:.1f}" y="{ly:.1f}" fill="{txt_col}" font-size="10.5">{_esc(sname)}</text>')
+                lx += max(68.0, len(sname) * 6.8 + 26.0)
+        else:
+            for si, ser in enumerate(series):
+                sname = str(ser.get("name") or f"Series {si + 1}")
+                col = _scol(si, ser)
+                els.append(f'<rect x="{lx:.1f}" y="{ly - 9:.1f}" width="10" height="10" rx="2" fill="{col}" />')
+                els.append(f'<text x="{lx + 14:.1f}" y="{ly:.1f}" fill="{txt_col}" font-size="10.5">{_esc(sname)}</text>')
+                lx += max(68.0, len(sname) * 6.8 + 26.0)
 
     return f'<svg viewBox="0 0 {w:.0f} {h:.0f}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">{"".join(els)}</svg>'
 
@@ -337,7 +447,7 @@ def _render_node_html(node: dict[str, Any], theme: dict[str, Any], base_dir: Pat
     return (
         f'<div class="bp-node" style="{base_pos}{bg_css}{bd_css}border-radius:{rad};{sh_css}'
         f'padding:{pad};display:flex;align-items:{align_items};justify-content:{justify};text-align:{text_align};'
-        f'font-family:\'{_esc(_css_str_escape(ts["fontFamily"]))}\',sans-serif;font-size:{ts["fontSize"]:.1f}px;'
+        f'font-family:{_font_css_stack(ts["fontFamily"])};font-size:{ts["fontSize"]:.1f}px;'
         f'font-weight:{ts["fontWeight"]};font-style:{"italic" if ts["italic"] else "normal"};'
         f'text-decoration:{("underline" if ts.get("underline", False) else "none")};'
         f'color:{ts["color"]};line-height:{ts["lineHeight"]};">{text_html}</div>'
@@ -362,9 +472,9 @@ def render_html(
         for k, v in colors.items()
         if isinstance(k, str) and _CSS_KEY_RE.match(k) and isinstance(v, str)
     ]
-    css_vars.append(f"--font-heading: '{_css_str_escape(resolve_font('token:heading', theme))}', system-ui, sans-serif;")
-    css_vars.append(f"--font-body: '{_css_str_escape(resolve_font('token:body', theme))}', system-ui, sans-serif;")
-    css_vars.append(f"--font-mono: '{_css_str_escape(resolve_font('token:mono', theme))}', monospace;")
+    css_vars.append(f"--font-heading: {_font_css_stack(resolve_font('token:heading', theme), 'system-ui, sans-serif')};")
+    css_vars.append(f"--font-body: {_font_css_stack(resolve_font('token:body', theme), 'system-ui, sans-serif')};")
+    css_vars.append(f"--font-mono: {_font_css_stack(resolve_font('token:mono', theme), 'monospace')};")
 
     logo_cfg = theme.get("logo")
     logo_uri = _img_data_uri(logo_cfg.get("src") if isinstance(logo_cfg, dict) else None, base_dir=base_dir)
