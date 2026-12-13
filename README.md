@@ -28,10 +28,10 @@ formatting, AI text briefs, and the icon library.
     attach source-reference/diff pages.
   - **Local Windows launcher:** `launchers/Start-BlueprintStudio.ps1` serves
     the Studio on `http://127.0.0.1:8050` with token-authenticated API access.
-    object per action (`describe`, `inspect`, `validate`, `tasks`, `checklist`,
-    `build`, `pipeline`, `theme_extract`, `bundle`, `save`, `workflow_prepare`,
-    `workflow_run`, `ai_prompts`, `ai_apply`, `workflow_verify`) without
-    requiring the Studio server.
+  - **JSON-only agent interface:** every action returns one JSON object without
+    requiring the Studio server — import, validate, build, workflow, metrics,
+    QA, scenarios, templates, blocks, and optional intake briefs. The current
+    catalog is in [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md).
   - **Reproducible Agent Workflow:** Prepares self-contained workflow directories
     (`AGENT_RUNBOOK.md`, `ai_prompts.json`, `ai_answers.template.json`,
     `workflow.json`, `pipeline.py`, `build_all.py`, `verify_workflow.py`, and
@@ -50,6 +50,7 @@ formatting, AI text briefs, and the icon library.
 - **`docs/DOCUMENT_WORKFLOW.md`** — End-to-end designer/data/agent document workflow, artifacts, manifests, and verification.
 - **`docs/IMPORT_EDITING.md`** — Truthful format-by-format import fidelity matrix and Data Flow source capture.
 - **`docs/AGENT_INTERFACE.md`** — JSON-only agent API and CLI contract.
+- **`docs/INTAKE.md`** — Optional `*.intake.md` briefs: frontmatter contract, validation, and the ordered agent plan.
 - **`docs/BLOCKS.md`** — Reusable pipeline blocks ("saved sources"): contract, insert semantics, CLI and HTTP surface.
 - **`docs/REPO_REVIEW.md`** — Repository review and agent-readiness notes.
 - **`examples/`** — Ready-to-run Workforce Intelligence Brief blueprint, demo corporate theme, and copyable starter templates.

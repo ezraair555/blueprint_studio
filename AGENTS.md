@@ -15,6 +15,9 @@ repository root and use the project's Python environment.
 - **Using the JSON agent API:** read
   [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md). Prefer it over scraping
   Studio UI output.
+- **Starting from a written brief:** read [`docs/INTAKE.md`](docs/INTAKE.md).
+  `brief-validate` / `brief-plan` check an optional `*.intake.md` and print the
+  exact ordered agent commands; neither writes files.
 
 ## Commands
 

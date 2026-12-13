@@ -34,12 +34,29 @@ PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent build \
 
 `--pretty` is optional; compact JSON is the default for machine callers.
 
+### Optional intake brief
+
+If you keep a Markdown brief per report, validate it before running any stage:
+
+```bash
+PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent brief-plan \
+  workspace/briefs/q4-workforce.intake.md --pretty
+```
+
+`brief_validate` checks paths, theme sources, saved blocks, formats, and
+placeholders without side effects. `brief_plan` returns the same checks plus an
+ordered `argv` plan (`import` → `theme_extract` → `validate` → `checklist` →
+`workflow_prepare` → `workflow_run` → `workflow_verify`) with `ready` or
+`waiting` status per step. The contract is in [`INTAKE.md`](INTAKE.md).
+
 ## Actions
 
 | Action | CLI | What it does |
 |---|---|---|
 | `describe` | `agent describe` | Capabilities, formats, roles, presets, action catalog |
 | `manifest` | `agent manifest` | Function-calling tool schema |
+| `brief_validate` | `agent brief-validate <intake.md>` | Validate an optional intake brief: frontmatter, input paths, theme sources, blocks, formats, placeholders |
+| `brief_plan` | `agent brief-plan <intake.md>` | Validate the brief and return the ordered `argv` plan for the stages below |
 | `inspect` | `agent inspect <blueprint>` | Summary: pages, frames, nodes, datasets, bindings, AI text prompts, outputs |
 | `validate` | `agent validate <blueprint>` | Structural, pipeline, and binding checks |
 | `tasks` | `agent tasks <blueprint>` | Generate dependency-ordered `tasks.md` from the pipeline graph |

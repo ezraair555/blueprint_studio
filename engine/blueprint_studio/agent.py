@@ -37,6 +37,8 @@ from .dataflow_infer import infer_dataflow as _infer_dataflow
 from .bundle import build_bundle_dir, build_bundle_zip
 from .governance import GovernanceError, build_checklist, build_tasks, load_constitution
 from .importer import import_figma_remote, import_local_file, resolve_figma_token
+from .intake import plan_intake as _plan_intake
+from .intake import validate_intake as _validate_intake
 from .model import (
     ALL_FORMATS,
     PRESETS,
@@ -77,6 +79,8 @@ FRAME_ROLES = set(ROLE_FORMATS)
 ACTION_NAMES = (
     "describe",
     "manifest",
+    "brief_validate",
+    "brief_plan",
     "inspect",
     "validate",
     "tasks",
@@ -419,6 +423,8 @@ def describe() -> dict[str, Any]:
         "actions": {
             "describe": "Return this catalog.",
             "manifest": "Return a function-calling tool schema.",
+            "brief_validate": "Validate an optional intake.md brief (frontmatter, paths, formats, blocks) without building.",
+            "brief_plan": "Validate an intake.md brief and return the ordered agent command plan.",
             "inspect": "Summarize a blueprint without running it.",
             "validate": "Statically validate structure, pipelines, and bindings.",
             "tasks": "Generate dependency-ordered implementation tasks from the pipeline graph.",
@@ -466,6 +472,7 @@ def manifest() -> dict[str, Any]:
             "properties": {
                 "action": {"type": "string", "enum": list(ACTION_NAMES)},
                 "blueprint": {"type": "string", "description": "Path to a *.blueprint.json, or an in-memory object for the Python API."},
+                "brief": {"type": "string", "description": "Path to an *.intake.md brief for brief_validate/brief_plan."},
                 "out": {"type": "string", "description": "Output directory or saved blueprint path."},
                 "formats": {"type": "array", "items": {"type": "string", "enum": list(ALL_FORMATS)}},
                 "params": {"type": "object", "additionalProperties": True},
@@ -972,6 +979,32 @@ def workflow_verify(path: str | Path) -> dict[str, Any]:
         return _error("workflow_verify", exc)
 
 
+def brief_validate(
+    brief: str | Path,
+    *,
+    workspace_dir: str | Path | None = None,
+    base_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Validate an intake brief against the files and actions it names."""
+    try:
+        return _validate_intake(brief, workspace_dir=workspace_dir, base_dir=base_dir)
+    except Exception as exc:
+        return _error("brief_validate", exc)
+
+
+def brief_plan(
+    brief: str | Path,
+    *,
+    workspace_dir: str | Path | None = None,
+    base_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Validate an intake brief and return the ordered agent command plan."""
+    try:
+        return _plan_intake(brief, workspace_dir=workspace_dir, base_dir=base_dir)
+    except Exception as exc:
+        return _error("brief_plan", exc)
+
+
 def import_file(
     file: str | Path,
     *,
@@ -1348,6 +1381,18 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
             return describe()
         if action == "manifest":
             return manifest()
+        if action == "brief_validate":
+            return brief_validate(
+                kwargs["brief"],
+                workspace_dir=kwargs.get("workspace_dir"),
+                base_dir=kwargs.get("base_dir"),
+            )
+        if action == "brief_plan":
+            return brief_plan(
+                kwargs["brief"],
+                workspace_dir=kwargs.get("workspace_dir"),
+                base_dir=kwargs.get("base_dir"),
+            )
         if action == "inspect":
             return inspect(kwargs["blueprint"])
         if action == "validate":
@@ -1571,6 +1616,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("describe", parents=[common], help="Describe capabilities and actions.")
     sub.add_parser("manifest", parents=[common], help="Print the function-calling tool schema.")
+
+    for name, help_text in (
+        ("brief-validate", "Validate an intake.md brief without building."),
+        ("brief-plan", "Validate an intake.md brief and print the ordered command plan."),
+    ):
+        p = sub.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("brief", help="Path to an *.intake.md brief")
+        p.add_argument("--workspace", default=None, help="Workspace directory (default: <brief dir>/workspace)")
+        p.add_argument("--base-dir", default=None, help="Base directory for relative paths (default: brief directory)")
+        p.set_defaults(action=name.replace("-", "_"))
 
     for name, help_text in (
         ("inspect", "Summarize a blueprint without running it."),
@@ -1836,6 +1891,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if action in {"describe", "manifest"}:
             result = run(action)
+        elif action in {"brief-validate", "brief_validate"}:
+            result = run(
+                "brief_validate",
+                brief=args.brief,
+                workspace_dir=args.workspace,
+                base_dir=args.base_dir,
+            )
+        elif action in {"brief-plan", "brief_plan"}:
+            result = run(
+                "brief_plan",
+                brief=args.brief,
+                workspace_dir=args.workspace,
+                base_dir=args.base_dir,
+            )
         elif action in {"inspect", "validate", "tasks", "checklist"}:
             result = run(action, blueprint=args.blueprint, constitution=args.constitution)
         elif action == "build":
