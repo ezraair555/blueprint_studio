@@ -237,7 +237,7 @@ nodes in **edge order** (first edge = left/primary input). Any string config val
 | transform | `sql` | `sql` (DuckDB SQL; may reference any upstream relation by name; `{{input}}` = first input) |
 | transform | `filter` | `where` |
 | transform | `select` | `columns` (e.g. `"a, b AS c"`) |
-| transform | `join` | `how` (`inner|left|right|full`), `on` (e.g. `"l.id = r.id"`; first input aliased `l`, second `r`) |
+| transform | `join` | `how` (`inner|left|right|full|anti`), `on` (e.g. `"l.id = r.id"`; first input aliased `l`, second `r`) |
 | transform | `aggregate` | `groupBy`, `measures` (e.g. `"COUNT(*) AS headcount, AVG(tenure) AS avg_tenure"`) |
 | transform | `group_by` | `groupBy`, `summaries` (`[{fn, column, alias}]`), `sortDescBy` |
 | transform | `dedupe` | `keys` (comma list, blank = all columns) |

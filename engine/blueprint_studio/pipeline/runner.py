@@ -373,7 +373,7 @@ def _build_node_sql(
         if len(in_names) < 2:
             raise ValueError(f"Join node {rel_name!r} requires at least two upstream inputs")
         how = str(cfg.get("how") or "inner").upper()
-        if how not in ("INNER", "LEFT", "RIGHT", "FULL"):
+        if how not in ("INNER", "LEFT", "RIGHT", "FULL", "ANTI"):
             how = "INNER"
         on_clause = _sub_param(str(cfg.get("on") or "TRUE"), params)
         return f"SELECT * FROM {in_names[0]} AS l {how} JOIN {in_names[1]} AS r ON {on_clause}"

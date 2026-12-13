@@ -896,7 +896,7 @@
       return `<div class="field"><label>Columns / SQL expressions</label><textarea class="inp mono" rows="4" data-ck="columns" placeholder="id, division, headcount AS hc">${U.esc(c.columns || '*')}</textarea></div>`;
     }
     if (n.op === 'join') {
-      return `<div class="field"><label>Join type</label><select class="inp" data-ck="how">${['inner', 'left', 'right', 'full'].map(h => `<option value="${h}" ${(c.how || 'left') === h ? 'selected' : ''}>${h}</option>`).join('')}</select></div>
+      return `<div class="field"><label>Join type</label><select class="inp" data-ck="how">${['inner', 'left', 'right', 'full', 'anti'].map(h => `<option value="${h}" ${(c.how || 'left') === h ? 'selected' : ''}>${h}</option>`).join('')}</select></div>
         <div class="field"><label>ON condition (first input = l, second = r)</label><input class="inp mono" data-ck="on" value="${U.esc(c.on || '')}" placeholder="l.id = r.id" /></div>`;
     }
     if (n.op === 'aggregate') {

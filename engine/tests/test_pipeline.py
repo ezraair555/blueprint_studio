@@ -280,3 +280,71 @@ def test_pipeline_join_and_group_by_transform_ops(tmp_path: Path):
     spec.loader.exec_module(mod)
     rt_datasets = mod.run({})
     assert rt_datasets["grouped_ds"]["n"].tolist() == [2, 1, 1]
+
+
+def test_pipeline_anti_join(tmp_path: Path):
+    import importlib.util
+    from blueprint_studio.pipeline.codegen import generate_pipeline_code
+
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "Anti Join Test"},
+            "pipeline": {
+                "nodes": [
+                    {
+                        "id": "n_left",
+                        "kind": "extract",
+                        "op": "inline",
+                        "name": "all_staff",
+                        "config": {
+                            "columns": ["id", "dept"],
+                            "rows": [[1, "Eng"], [2, "HR"], [3, "Sales"]],
+                        },
+                    },
+                    {
+                        "id": "n_right",
+                        "kind": "extract",
+                        "op": "inline",
+                        "name": "termed_staff",
+                        "config": {
+                            "columns": ["id"],
+                            "rows": [[2]],
+                        },
+                    },
+                    {
+                        "id": "n_anti",
+                        "kind": "transform",
+                        "op": "join",
+                        "name": "anti_join_1",
+                        "config": {"how": "anti", "on": "l.id = r.id"},
+                    },
+                    {
+                        "id": "n_pub",
+                        "kind": "publish",
+                        "op": "dataset",
+                        "name": "active_ds",
+                        "config": {},
+                    },
+                ],
+                "edges": [
+                    {"id": "e1", "from": "n_left", "to": "n_anti"},
+                    {"id": "e2", "from": "n_right", "to": "n_anti"},
+                    {"id": "e3", "from": "n_anti", "to": "n_pub"},
+                ],
+            },
+        }
+    )
+    res = run_pipeline(bp, base_dir=tmp_path)
+    df = res.datasets["active_ds"]
+    assert sorted(df["id"].tolist()) == [1, 3]
+
+    py_src = generate_pipeline_code(bp)
+    assert "ANTI JOIN" in py_src
+    py_file = tmp_path / "pipeline.py"
+    py_file.write_text(py_src, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("generated_anti_pipeline", py_file)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    rt_datasets = mod.run({})
+    assert sorted(rt_datasets["active_ds"]["id"].tolist()) == [1, 3]

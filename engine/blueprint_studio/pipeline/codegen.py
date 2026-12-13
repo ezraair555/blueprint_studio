@@ -301,7 +301,7 @@ def _emit_node_function(
         if len(in_names) < 2:
             raise ValueError(f"Join node {name!r} requires at least two upstream inputs")
         how = str(cfg.get("how") or "inner").upper()
-        if how not in ("INNER", "LEFT", "RIGHT", "FULL"):
+        if how not in ("INNER", "LEFT", "RIGHT", "FULL", "ANTI"):
             how = "INNER"
         on = str(cfg.get("on") or "TRUE")
         lines.append(f"    on_clause = _sub({_py_repr(on)}, params)")
