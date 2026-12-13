@@ -206,6 +206,10 @@ When the brief imports a document, `resolved.blueprint` is a **prediction**
 the authoritative `blueprintPath`; use that value for later stages rather than
 the prediction.
 
+Before writing bindings, run
+`agent pipeline-profile <blueprint> --sample-rows 3` to confirm exact column
+names, dtypes, null counts, and row counts for every published dataset.
+
 The theme step writes `theme.json` + `THEME.md` for handoff. Import already
 embeds an extracted theme in the blueprint; pass `--theme` to a later build only
 when you want to pin a specific theme file.

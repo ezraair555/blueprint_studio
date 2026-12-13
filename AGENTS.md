@@ -33,6 +33,9 @@ PYTHONPATH=engine python -m blueprint_studio figma import path/to/file.fig --ref
 PYTHONPATH=engine python -m blueprint_studio.agent validate path/to/file.blueprint.json --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent inspect path/to/file.blueprint.json --pretty
 
+# Profile published datasets before writing KPI/chart/table bindings
+PYTHONPATH=engine python -m blueprint_studio.agent pipeline-profile path/to/file.blueprint.json --pretty
+
 # Or call the JSON agent interface directly for in-memory Figma import
 PYTHONPATH=engine python -m blueprint_studio.agent figma-import path/to/file.fig --pretty
 

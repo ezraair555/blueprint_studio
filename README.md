@@ -160,6 +160,7 @@ PYTHONPATH=engine python -m blueprint_studio.agent inspect examples/workforce.bl
 PYTHONPATH=engine python -m blueprint_studio.agent validate examples/workforce.blueprint.json --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent tasks examples/workforce.blueprint.json --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent checklist examples/workforce.blueprint.json --pretty
+PYTHONPATH=engine python -m blueprint_studio.agent pipeline-profile examples/workforce.blueprint.json --pretty
 PYTHONPATH=engine python -m blueprint_studio.agent build examples/workforce.blueprint.json \
   --out reports/latest --formats pdf,html,markdown --pretty
 ```

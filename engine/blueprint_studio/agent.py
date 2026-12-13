@@ -51,7 +51,7 @@ from .model import (
 )
 from .library import capture_scenario, compare_scenarios, list_templates, load_template, save_template
 from .metrics import compute_metrics, validate_metrics
-from .pipeline.runner import dryrun_pipeline, preview_datasets
+from .pipeline.runner import dryrun_pipeline, preview_datasets, profile_datasets
 from .pipeline.runner import run_pipeline as execute_pipeline
 from .qa import run_document_qa
 from .render import render_format
@@ -87,6 +87,7 @@ ACTION_NAMES = (
     "checklist",
     "build",
     "pipeline",
+    "pipeline_profile",
     "dryrun",
     "theme_extract",
     "bundle",
@@ -431,6 +432,7 @@ def describe() -> dict[str, Any]:
             "checklist": "Run the cross-modal pre-flight gate.",
             "build": "Run the pipeline, bind data, and render requested formats.",
             "pipeline": "Run and preview the pipeline datasets.",
+            "pipeline_profile": "Run the pipeline and profile published datasets (dtypes, nulls, distincts, sample rows).",
             "theme_extract": "Extract theme.json and THEME.md from sample documents.",
             "bundle": "Generate a self-contained bundle directory or zip.",
             "save": "Normalize and save a blueprint; optionally copy it into Studio projects.",
@@ -732,6 +734,56 @@ def pipeline(
         }
     except Exception as exc:
         return _error("pipeline", exc)
+
+
+def pipeline_profile(
+    source: str | Path | dict[str, Any],
+    *,
+    params: dict[str, Any] | None = None,
+    base_dir: str | Path | None = None,
+    sample_rows: int = 5,
+    scan_rows: int = 100_000,
+    max_columns: int = 200,
+) -> dict[str, Any]:
+    """Run the pipeline and profile each published dataset.
+
+    Profiling executes the pipeline once and scans at most ``scan_rows`` rows per
+    dataset, so it is a verification step, not a free schema peek.
+    """
+    try:
+        bp, path = _load_source(source)
+        root = Path(base_dir).expanduser().resolve() if base_dir is not None else _base_dir(path)
+        if not (bp.get("pipeline") or {}).get("nodes"):
+            return {
+                "ok": True,
+                "action": "pipeline_profile",
+                "datasets": {},
+                "datasetCount": 0,
+                "totals": {"datasets": 0, "rows": 0, "columns": 0},
+                "log": ["Pipeline is empty; nothing to profile."],
+            }
+        res = execute_pipeline(bp, params=dict(params or {}), base_dir=root)
+        profiles = profile_datasets(
+            res.datasets,
+            max_sample_rows=int(sample_rows),
+            max_scan_rows=int(scan_rows),
+            max_columns=int(max_columns),
+        )
+        totals = {
+            "datasets": len(profiles),
+            "rows": sum(int(item.get("rowCount") or 0) for item in profiles.values()),
+            "columns": sum(int(item.get("columnCount") or 0) for item in profiles.values()),
+        }
+        return {
+            "ok": True,
+            "action": "pipeline_profile",
+            "datasets": profiles,
+            "datasetCount": len(profiles),
+            "totals": totals,
+            "log": res.log,
+        }
+    except Exception as exc:
+        return _error("pipeline_profile", exc)
 
 
 def dryrun(
@@ -1416,6 +1468,15 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 params=kwargs.get("params"),
                 preview_rows=int(kwargs.get("preview_rows", 10)),
             )
+        if action == "pipeline_profile":
+            return pipeline_profile(
+                kwargs["blueprint"],
+                params=kwargs.get("params"),
+                base_dir=kwargs.get("base_dir"),
+                sample_rows=int(kwargs.get("sample_rows", 5)),
+                scan_rows=int(kwargs.get("scan_rows", 100_000)),
+                max_columns=int(kwargs.get("max_columns", 200)),
+            )
         if action == "dryrun":
             return dryrun(
                 kwargs["blueprint"],
@@ -1649,6 +1710,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_pipe.add_argument("blueprint", help="Path to *.blueprint.json")
     p_pipe.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
     p_pipe.add_argument("--rows", type=int, default=10, help="Preview rows per dataset")
+
+    p_prof = sub.add_parser(
+        "pipeline-profile", parents=[common], help="Run and profile published datasets."
+    )
+    p_prof.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_prof.add_argument("--param", action="append", default=[], help="Parameter override (key=value)")
+    p_prof.add_argument("--sample-rows", type=int, default=5, help="Sample rows per dataset (max 5)")
+    p_prof.add_argument(
+        "--scan-rows", type=int, default=100_000, help="Rows scanned per dataset (max 100000)"
+    )
+    p_prof.add_argument("--columns", type=int, default=200, help="Columns profiled per dataset (max 200)")
+    p_prof.add_argument("--base-dir", default=None, help="Optional base directory for relative data/assets")
+    p_prof.set_defaults(action="pipeline_profile")
 
     p_dry = sub.add_parser("dryrun", parents=[common], help="Validate pipeline SQL and schemas without scanning data.")
     p_dry.add_argument("blueprint", help="Path to *.blueprint.json")
@@ -1923,6 +1997,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 blueprint=args.blueprint,
                 params=_params_from_items(args.param),
                 preview_rows=args.rows,
+            )
+        elif action in {"pipeline-profile", "pipeline_profile"}:
+            result = run(
+                "pipeline_profile",
+                blueprint=args.blueprint,
+                params=_params_from_items(args.param),
+                base_dir=args.base_dir,
+                sample_rows=args.sample_rows,
+                scan_rows=args.scan_rows,
+                max_columns=args.columns,
             )
         elif action == "dryrun":
             result = run(

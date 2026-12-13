@@ -49,6 +49,22 @@ ordered `argv` plan (`import` → `theme_extract` → `validate` → `checklist`
 `workflow_prepare` → `workflow_run` → `workflow_verify`) with `ready` or
 `waiting` status per step. The contract is in [`INTAKE.md`](INTAKE.md).
 
+### Profiling before binding
+
+`pipeline_profile` executes the pipeline once and returns per-dataset
+`rowCount`, `columnCount`, per-column `dtype`/`nullCount`/`distinctCount`,
+and sample rows. Use it to confirm exact column names before writing a
+KPI/chart/table binding:
+
+```bash
+PYTHONPATH=engine .venv/bin/python -m blueprint_studio.agent pipeline-profile \
+  examples/workforce.blueprint.json --sample-rows 3 --pretty
+```
+
+Caps: 5 sample rows, 100,000 scanned rows, 200 columns per dataset; the
+`truncated` flag reports when a cap applied. This is a real pipeline run, not a
+free schema peek.
+
 ## Actions
 
 | Action | CLI | What it does |
@@ -63,6 +79,7 @@ ordered `argv` plan (`import` → `theme_extract` → `validate` → `checklist`
 | `checklist` | `agent checklist <blueprint>` | Run the cross-modal pre-flight gate |
 | `build` | `agent build <blueprint> --out DIR` | Run pipeline, bind data, render formats, hash outputs |
 | `pipeline` | `agent pipeline <blueprint>` | Run and preview published datasets |
+| `pipeline_profile` | `agent pipeline-profile <blueprint>` | Run and profile datasets: dtypes, nulls, distincts, sample rows |
 | `theme_extract` | `agent theme-extract <files...> --name NAME --out DIR` | Extract `theme.json` + `THEME.md` |
 | `bundle` | `agent bundle <blueprint> --out DIR` | Generate a self-contained bundle directory or zip |
 | `save` | `agent save <blueprint> --out FILE` | Normalize and save; optionally copy into Studio projects |
