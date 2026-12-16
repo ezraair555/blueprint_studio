@@ -25,6 +25,7 @@
       <button class="ws-tab" data-ws="flow"><span data-icon="git-branch"></span>Data Flow</button>
       <button class="ws-tab" data-ws="themes"><span data-icon="palette"></span>Themes</button>
       <button class="ws-tab" data-ws="blueprint"><span data-icon="file-code"></span>Blueprint &amp; Build</button>
+      <button class="ws-tab" data-ws="airflow" title="Portable Apache Airflow integration &amp; swappable server profiles"><span data-icon="clock"></span>Airflow</button>
     </nav>
 
     <div class="topbar-right">
@@ -341,7 +342,307 @@
   <script src="js/panels.js"></script>
   <script src="js/flow.js"></script>
   <script src="js/themes.js"></script>
+  
+  <!-- ==================== WORKSPACE: AIRFLOW AUTOMATION ==================== -->
+  <section id="ws-airflow" class="workspace hidden">
+    <div class="af">
+      <!-- Top Portable Server & Actions Bar -->
+      <div class="af-topbar">
+        <div class="af-topbar-left">
+          <div class="af-kicker-pill"><span data-icon="wind" data-sm></span>AIRFLOW INTEGRATION</div>
+          <label class="af-inline-label" for="af-active-select">Active Server</label>
+          <select id="af-active-select" class="af-select" title="Swap active Airflow server profile with one click"></select>
+          <span id="af-conn-badge" class="af-pill muted">Not tested</span>
+        </div>
+        <div class="af-topbar-actions">
+          <button type="button" class="btn sm" id="af-btn-test" title="Test live Airflow REST API (v1 / v2)">Test Server</button>
+          <button type="button" class="btn sm" id="af-btn-generate" title="Generate AST-verified portable DAG .py">Generate DAG</button>
+          <button type="button" class="btn sm" id="af-btn-bundle" title="Build self-contained server-agnostic ZIP bundle">Download Portable ZIP</button>
+          <button type="button" class="btn sm primary" id="af-btn-deploy" title="Deploy portable DAG + bundle to active server profile">Deploy to Server</button>
+          <button type="button" class="btn sm" id="af-btn-trigger" title="Trigger a live run on the active Airflow server">Trigger Run</button>
+        </div>
+      </div>
+
+      <!-- Main 2-Column Body -->
+      <div class="af-body">
+        <!-- LEFT COLUMN: Swappable Airflow Server Profiles -->
+        <aside class="af-left">
+          <div class="af-panel-head">
+            <div>
+              <div class="af-eyebrow">PORTABLE SERVER REGISTRY</div>
+              <h2 class="af-title">Airflow Servers</h2>
+            </div>
+            <button type="button" class="btn sm primary" id="af-btn-new-profile">+ Add Server</button>
+          </div>
+          <p class="af-hint">Swap between Local Docker, Self-Hosted Linux, AWS MWAA, Cloud Composer, or Astronomer without editing DAG code. Secrets stay in env vars.</p>
+
+          <div id="af-profile-list" class="af-profile-list"></div>
+
+          <div class="af-portable-io">
+            <button type="button" class="btn sm" id="af-btn-export-profiles" title="Download secret-free portable server profiles JSON">Export Profiles (No Secrets)</button>
+            <button type="button" class="btn sm" id="af-btn-import-profiles" title="Import portable Airflow server profiles JSON">Import Profiles</button>
+            <input type="file" id="af-import-file" accept=".json" class="hidden" />
+          </div>
+
+          <!-- Profile Editor Drawer (hidden until Add/Edit clicked) -->
+          <div id="af-profile-editor" class="af-card af-editor hidden">
+            <div class="af-card-head">
+              <strong id="af-ed-title">Add Airflow Server</strong>
+              <button type="button" class="btn sm" id="af-ed-cancel">Close</button>
+            </div>
+            <div class="af-field">
+              <label>Provider Preset</label>
+              <select id="af-ed-preset" class="af-input"></select>
+            </div>
+            <div class="af-grid2">
+              <div class="af-field">
+                <label>Profile Name</label>
+                <input id="af-ed-name" class="af-input" placeholder="e.g. Prod AWS MWAA" />
+              </div>
+              <div class="af-field">
+                <label>Provider</label>
+                <select id="af-ed-provider" class="af-input">
+                  <option value="local">Local Docker / Standalone</option>
+                  <option value="self_hosted">Self-Hosted Linux / Corp</option>
+                  <option value="mwaa">AWS MWAA</option>
+                  <option value="composer">Google Cloud Composer</option>
+                  <option value="astronomer">Astronomer Astro</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+            </div>
+            <div class="af-field">
+              <label>Airflow Base URL</label>
+              <input id="af-ed-url" class="af-input" placeholder="http://127.0.0.1:8080" />
+            </div>
+            <div class="af-grid2">
+              <div class="af-field">
+                <label>REST API Version</label>
+                <select id="af-ed-apiver" class="af-input">
+                  <option value="auto">Auto-detect (v2 → v1)</option>
+                  <option value="v1">Airflow 2.x (/api/v1)</option>
+                  <option value="v2">Airflow 3.x (/api/v2)</option>
+                </select>
+              </div>
+              <div class="af-field">
+                <label>Auth Mode</label>
+                <select id="af-ed-auth" class="af-input">
+                  <option value="none">None (Local Dev)</option>
+                  <option value="basic">Basic Auth</option>
+                  <option value="bearer">Bearer Token / JWT</option>
+                  <option value="airflow3_token">Airflow 3 Token</option>
+                </select>
+              </div>
+            </div>
+            <div class="af-grid2">
+              <div class="af-field">
+                <label>Username (Basic)</label>
+                <input id="af-ed-user" class="af-input" placeholder="airflow" />
+              </div>
+              <div class="af-field">
+                <label>Password Env Var</label>
+                <input id="af-ed-pwdenv" class="af-input" placeholder="AIRFLOW_LOCAL_PASSWORD" />
+              </div>
+            </div>
+            <div class="af-grid2">
+              <div class="af-field">
+                <label>Token Env Var (Bearer)</label>
+                <input id="af-ed-tokenv" class="af-input" placeholder="AIRFLOW_API_TOKEN" />
+              </div>
+              <div class="af-field">
+                <label>Local Secret (optional, never exported)</label>
+                <input id="af-ed-secret" type="password" class="af-input" placeholder="Leave blank to use env var" />
+              </div>
+            </div>
+            <div class="af-grid2">
+              <div class="af-field">
+                <label>Deploy Mode</label>
+                <select id="af-ed-deploy" class="af-input">
+                  <option value="bundle_zip">Portable ZIP Bundle (Any Server)</option>
+                  <option value="local_dags_dir">Local / Mounted DAGs Folder</option>
+                  <option value="git_sync">Git-Sync Repo DAGs Folder</option>
+                </select>
+              </div>
+              <div class="af-field">
+                <label>Default Execution Backend</label>
+                <select id="af-ed-exec" class="af-input">
+                  <option value="python_bundle">Python Bundle (Standalone)</option>
+                  <option value="docker">Docker Container</option>
+                  <option value="http_studio">Blueprint Studio HTTP API</option>
+                </select>
+              </div>
+            </div>
+            <div class="af-field">
+              <label>DAGs Directory (for Local / Git-Sync deploy)</label>
+              <input id="af-ed-dagsdir" class="af-input" placeholder="/opt/airflow/dags or ./airflow/dags" />
+            </div>
+            <div class="af-grid2">
+              <div class="af-field">
+                <label>Python Executable</label>
+                <input id="af-ed-pybin" class="af-input" placeholder="python3" />
+              </div>
+              <div class="af-field">
+                <label>Bundles Subfolder</label>
+                <input id="af-ed-subdir" class="af-input" placeholder="blueprint_bundles" />
+              </div>
+            </div>
+            <div class="af-field">
+              <label>Notes</label>
+              <input id="af-ed-notes" class="af-input" placeholder="e.g. Prod finance MWAA cluster" />
+            </div>
+            <div class="af-ed-actions">
+              <label class="af-check"><input type="checkbox" id="af-ed-tls" checked /> Verify TLS</label>
+              <div class="af-ed-btns">
+                <button type="button" class="btn sm" id="af-ed-test">Test</button>
+                <button type="button" class="btn sm primary" id="af-ed-save">Save Server Profile</button>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- RIGHT COLUMN: Blueprint DAG Config + Generated Preview + Live Runs -->
+        <main class="af-right">
+          <!-- Blueprint & Schedule Card -->
+          <div class="af-card">
+            <div class="af-card-head">
+              <div>
+                <div class="af-eyebrow">DOCUMENT &amp; WORKFLOW AUTOMATION</div>
+                <h2 class="af-title">DAG Schedule, Execution &amp; Parameter Mapping</h2>
+              </div>
+              <div class="af-head-right">
+                <label class="af-inline-label" for="af-project-select">Target</label>
+                <select id="af-project-select" class="af-select"></select>
+                <button type="button" class="btn sm" id="af-btn-save-cfg">Save Config</button>
+              </div>
+            </div>
+
+            <div class="af-grid4">
+              <div class="af-field">
+                <label>DAG ID</label>
+                <input id="af-dag-id" class="af-input mono" placeholder="bp_board_report" />
+              </div>
+              <div class="af-field">
+                <label>Schedule Preset</label>
+                <select id="af-sched-preset" class="af-input"></select>
+              </div>
+              <div class="af-field">
+                <label>Cron Expression</label>
+                <input id="af-schedule" class="af-input mono" placeholder="0 6 1 * *" />
+              </div>
+              <div class="af-field">
+                <label>Timezone</label>
+                <input id="af-timezone" class="af-input" value="America/New_York" />
+              </div>
+            </div>
+
+            <div class="af-grid4">
+              <div class="af-field">
+                <label>Execution Mode</label>
+                <select id="af-exec-mode" class="af-input">
+                  <option value="inherit">Inherit from Active Server</option>
+                  <option value="python_bundle">Python Bundle (Portable)</option>
+                  <option value="docker">Docker Container</option>
+                  <option value="http_studio">Blueprint Studio API</option>
+                </select>
+              </div>
+              <div class="af-field">
+                <label>AI Text Boxes</label>
+                <select id="af-ai-mode" class="af-input">
+                  <option value="reuse">Reuse Checked-In Answers / Fallback</option>
+                  <option value="require">Require ai_answers.json (Fail if Missing)</option>
+                  <option value="skip">Skip AI Text Step</option>
+                </select>
+              </div>
+              <div class="af-field">
+                <label>Owner</label>
+                <input id="af-owner" class="af-input" value="blueprint_studio" />
+              </div>
+              <div class="af-field">
+                <label>Retries / Delay (min)</label>
+                <div class="af-inline-pair">
+                  <input id="af-retries" type="number" min="0" max="10" class="af-input" value="1" />
+                  <input id="af-retry-delay" type="number" min="1" max="120" class="af-input" value="5" />
+                </div>
+              </div>
+            </div>
+
+            <div class="af-formats-row">
+              <div class="af-formats-group">
+                <span class="af-inline-label">Build Outputs</span>
+                <label class="af-check"><input type="checkbox" class="af-fmt" value="pdf" checked /> PDF</label>
+                <label class="af-check"><input type="checkbox" class="af-fmt" value="pptx" checked /> PPTX</label>
+                <label class="af-check"><input type="checkbox" class="af-fmt" value="docx" /> DOCX</label>
+                <label class="af-check"><input type="checkbox" class="af-fmt" value="xlsx" /> XLSX</label>
+                <label class="af-check"><input type="checkbox" class="af-fmt" value="html" /> HTML</label>
+                <label class="af-check"><input type="checkbox" class="af-fmt" value="md" /> BLUEPRINT.md</label>
+              </div>
+              <div class="af-formats-group">
+                <label class="af-check"><input type="checkbox" id="af-catchup" /> Catchup</label>
+                <label class="af-inline-label" for="af-tags">Tags</label>
+                <input id="af-tags" class="af-input sm" placeholder="blueprint-studio, finance" />
+              </div>
+            </div>
+
+            <!-- Dynamic Parameter Mapping -->
+            <div class="af-params-box">
+              <div class="af-params-head">
+                <span><strong>Runtime Parameter Mapping</strong> <span class="af-muted">(supports Airflow macros <code>{{ ds }}</code>, <code>{{ ds[:7] }}</code> &amp; <code>dag_run.conf</code> overrides)</span></span>
+                <button type="button" class="btn sm" id="af-btn-add-param">+ Add Param</button>
+              </div>
+              <div id="af-params-list" class="af-params-list"></div>
+            </div>
+          </div>
+
+          <!-- Output / Preview / Live Runs Tabs -->
+          <div class="af-card af-tabs-card">
+            <div class="af-subtabs">
+              <button type="button" class="af-subtab active" data-aftab="dag">Generated DAG (.py)</button>
+              <button type="button" class="af-subtab" data-aftab="vars">Variables &amp; Swap Guide</button>
+              <button type="button" class="af-subtab" data-aftab="runs">Live Server Runs</button>
+              <div class="af-subtabs-right">
+                <span id="af-ast-badge" class="af-pill ok hidden">AST Valid</span>
+                <button type="button" class="btn sm" id="af-btn-copy-code">Copy</button>
+                <a id="af-btn-dl-dag" class="btn sm hidden" download>Download .py</a>
+                <a id="af-btn-dl-zip" class="btn sm primary hidden" download>Download ZIP</a>
+              </div>
+            </div>
+
+            <div id="af-pane-dag" class="af-pane">
+              <div id="af-bundle-banner" class="af-banner hidden"></div>
+              <pre id="af-dag-code" class="af-code"># Click "Generate DAG" to preview the portable Airflow 2.x/3.x DAG.</pre>
+            </div>
+
+            <div id="af-pane-vars" class="af-pane hidden">
+              <div class="af-swap-grid">
+                <div>
+                  <div class="af-eyebrow">AIRFLOW_VARIABLES.JSON</div>
+                  <pre id="af-vars-json" class="af-code">{}</pre>
+                </div>
+                <div>
+                  <div class="af-eyebrow">SWAP AIRFLOW SERVERS IN 30 SECONDS</div>
+                  <pre id="af-swap-guide" class="af-code"></pre>
+                </div>
+              </div>
+            </div>
+
+            <div id="af-pane-runs" class="af-pane hidden">
+              <div class="af-runs-toolbar">
+                <div id="af-dag-live-meta" class="af-muted">Click "Refresh Runs" to query the active Airflow server.</div>
+                <div class="af-ed-btns">
+                  <button type="button" class="btn sm" id="af-btn-pause-toggle" disabled>Pause / Unpause</button>
+                  <button type="button" class="btn sm" id="af-btn-refresh-runs">Refresh Runs</button>
+                </div>
+              </div>
+              <div id="af-runs-list" class="af-runs-list"></div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </section>
+
   <script src="js/workbench.js"></script>
+  <script src="js/airflow.js"></script>
   <script src="js/blueprint.js"></script>
   <script src="js/app.js"></script>
 </body>

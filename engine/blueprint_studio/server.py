@@ -62,6 +62,7 @@ from .review import (
 )
 from .theme.extract import extract_theme
 from .theme.markdown import parse_theme_markdown, render_theme_markdown
+from . import airflow as airflow_engine
 from . import workbench as workbench_engine
 from .workflow import (
     apply_ai_answers,
@@ -520,6 +521,18 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/files/"):
                 self._serve_file(self.server.output_dir, path[len("/files/") :])
+                return
+
+            if path.startswith("/airflow-files/"):
+                self._serve_file(self.server.workspace_dir / airflow_engine.BUNDLES_DIRNAME, path[len("/airflow-files/") :])
+                return
+
+            if path == "/api/airflow/profiles":
+                self._send_json(airflow_engine.list_profiles(self.server.workspace_dir))
+                return
+
+            if path == "/api/airflow/profiles/export":
+                self._send_json(airflow_engine.export_profiles_portable(self.server.workspace_dir))
                 return
 
             if path == "/api/workbench/projects":
@@ -1386,6 +1399,118 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 self._send_json(workbench_engine.build_project(
                     self.server.workspace_dir, slug,
                     answers=answers, formats=formats, params=params_ov))
+                return
+
+            if path == "/api/airflow/profiles":
+                action = str(body.get("action") or "upsert").strip().lower()
+                if action == "set_active":
+                    pid = str(body.get("profileId") or body.get("id") or "").strip()
+                    if not pid:
+                        self._send_error_json("Provide 'profileId'", HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(airflow_engine.set_active_profile(self.server.workspace_dir, pid))
+                    return
+                if action == "delete":
+                    pid = str(body.get("profileId") or body.get("id") or "").strip()
+                    if not pid:
+                        self._send_error_json("Provide 'profileId'", HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(airflow_engine.delete_profile(self.server.workspace_dir, pid))
+                    return
+                if action == "import":
+                    payload = body.get("payload") if isinstance(body.get("payload"), dict) else body
+                    self._send_json(airflow_engine.import_profiles_portable(
+                        self.server.workspace_dir, payload, replace=bool(body.get("replace", False))
+                    ))
+                    return
+                prof_data = body.get("profile") if isinstance(body.get("profile"), dict) else body
+                self._send_json(airflow_engine.upsert_profile(
+                    self.server.workspace_dir, prof_data, set_active=bool(body.get("setActive", False))
+                ))
+                return
+
+            if path == "/api/airflow/test":
+                pid = str(body.get("profileId") or "").strip() or None
+                override = body.get("profile") if isinstance(body.get("profile"), dict) else None
+                self._send_json(airflow_engine.test_connection(
+                    self.server.workspace_dir, profile_id=pid, profile_override=override
+                ))
+                return
+
+            if path in ("/api/airflow/generate", "/api/airflow/bundle", "/api/airflow/deploy"):
+                slug = str(body.get("projectId") or "").strip()
+                pid = str(body.get("profileId") or "").strip() or None
+                cfg_patch = body.get("config") if isinstance(body.get("config"), dict) else None
+                bp_raw = body.get("blueprint") if isinstance(body.get("blueprint"), dict) else None
+                wb_dir = None
+                if slug:
+                    cand_dir = workbench_engine.project_dir(self.server.workspace_dir, slug)
+                    if (cand_dir / "blueprint.json").exists():
+                        wb_dir = cand_dir
+                        if bp_raw is None:
+                            bp_raw = json.loads((cand_dir / "blueprint.json").read_text(encoding="utf-8"))
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Provide 'blueprint' or an existing 'projectId'", HTTPStatus.BAD_REQUEST)
+                    return
+                # Persist airflow config back into Workbench blueprint.json when saveConfig is true
+                if bool(body.get("saveConfig", False)) and wb_dir is not None and isinstance(cfg_patch, dict):
+                    merged_cfg = airflow_engine.merge_airflow_config(bp_raw, cfg_patch, project_id=slug)
+                    bp_raw["airflow"] = merged_cfg
+                    (wb_dir / "blueprint.json").write_text(json.dumps(bp_raw, indent=2), encoding="utf-8")
+                if path == "/api/airflow/generate":
+                    prof = airflow_engine.get_profile(self.server.workspace_dir, pid)
+                    self._send_json(airflow_engine.generate_dag_code(
+                        bp_raw, prof, cfg_patch, project_id=slug or None, is_workbench=wb_dir is not None
+                    ))
+                    return
+                if path == "/api/airflow/bundle":
+                    self._send_json(airflow_engine.build_airflow_bundle(
+                        self.server.workspace_dir, bp_raw,
+                        profile_id=pid, config_patch=cfg_patch,
+                        project_id=slug or None, workbench_project_dir=wb_dir,
+                    ))
+                    return
+                self._send_json(airflow_engine.deploy_to_profile(
+                    self.server.workspace_dir, bp_raw,
+                    profile_id=pid, config_patch=cfg_patch,
+                    project_id=slug or None, workbench_project_dir=wb_dir,
+                ))
+                return
+
+            if path == "/api/airflow/runs":
+                dag_id = str(body.get("dagId") or "").strip()
+                if not dag_id:
+                    self._send_error_json("Provide 'dagId'", HTTPStatus.BAD_REQUEST)
+                    return
+                pid = str(body.get("profileId") or "").strip() or None
+                limit = int(body.get("limit") or 10)
+                self._send_json(airflow_engine.get_dag_status_and_runs(
+                    self.server.workspace_dir, dag_id, profile_id=pid, limit=limit
+                ))
+                return
+
+            if path == "/api/airflow/trigger":
+                dag_id = str(body.get("dagId") or "").strip()
+                if not dag_id:
+                    self._send_error_json("Provide 'dagId'", HTTPStatus.BAD_REQUEST)
+                    return
+                pid = str(body.get("profileId") or "").strip() or None
+                params_ov = body.get("params") if isinstance(body.get("params"), dict) else {}
+                formats = body.get("formats") if isinstance(body.get("formats"), list) else None
+                self._send_json(airflow_engine.trigger_dag_run(
+                    self.server.workspace_dir, dag_id, profile_id=pid, params=params_ov, formats=formats
+                ))
+                return
+
+            if path == "/api/airflow/toggle":
+                dag_id = str(body.get("dagId") or "").strip()
+                if not dag_id:
+                    self._send_error_json("Provide 'dagId'", HTTPStatus.BAD_REQUEST)
+                    return
+                pid = str(body.get("profileId") or "").strip() or None
+                self._send_json(airflow_engine.toggle_dag_pause(
+                    self.server.workspace_dir, dag_id, is_paused=bool(body.get("isPaused", False)), profile_id=pid
+                ))
                 return
 
             if path == "/api/import":

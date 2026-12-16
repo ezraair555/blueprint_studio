@@ -8,7 +8,7 @@
   A.switchWorkspace = function (ws) {
     BP.state.ui.ws = ws;
     document.querySelectorAll('.ws-tab').forEach(b => b.classList.toggle('active', b.dataset.ws === ws));
-    ['workbench', 'design', 'flow', 'themes', 'blueprint'].forEach(k => {
+    ['workbench', 'design', 'flow', 'themes', 'blueprint', 'airflow'].forEach(k => {
       const el = document.getElementById('ws-' + k);
       if (el) el.classList.toggle('hidden', k !== ws);
     });
@@ -17,6 +17,7 @@
     else if (ws === 'flow') BP.flow.render();
     else if (ws === 'themes') BP.themes.render();
     else if (ws === 'blueprint') BP.blueprint.render();
+    else if (ws === 'airflow') { if (BP.airflow) BP.airflow.open(); }
     if (BP.textbar && BP.textbar.update) BP.textbar.update();
   };
 
