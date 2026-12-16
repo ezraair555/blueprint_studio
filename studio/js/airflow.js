@@ -1,7 +1,8 @@
 /* ==========================================================================
    Blueprint Studio — Portable Apache Airflow Integration Workspace
    Swappable Airflow server profiles (Local / Self-Hosted / AWS MWAA /
-   Google Cloud Composer / Astronomer), AST-verified DAG generation,
+   Google Cloud Composer / Astronomer), Interactive Process Flow Cards +
+   Offline SVG Flowchart + Two-Way Mermaid Editor, AST-verified DAG codegen,
    self-contained portable ZIP bundles, and live Airflow v1/v2 REST control.
    ========================================================================== */
 (function () {
@@ -9,21 +10,38 @@
   const BP = window.BP;
   const AF = (BP.airflow = {});
 
+  const KIND_META = {
+    params:   { badge: 'PARAMS',   color: '#38bdf8', bg: 'rgba(56,189,248,.16)' },
+    pipeline: { badge: 'PIPELINE', color: '#a78bfa', bg: 'rgba(167,139,250,.16)' },
+    ai_text:  { badge: 'AI TEXT',  color: '#f472b6', bg: 'rgba(244,114,182,.16)' },
+    build:    { badge: 'BUILD',    color: '#34d399', bg: 'rgba(52,211,153,.16)' },
+    publish:  { badge: 'PUBLISH',  color: '#fbbf24', bg: 'rgba(251,191,36,.16)' },
+    sensor:   { badge: 'SENSOR',   color: '#60a5fa', bg: 'rgba(96,165,250,.16)' },
+    branch:   { badge: 'GATE',     color: '#fb923c', bg: 'rgba(251,146,60,.16)' },
+    python:   { badge: 'PYTHON',   color: '#2dd4bf', bg: 'rgba(45,212,191,.16)' },
+    bash:     { badge: 'BASH',     color: '#94a3b8', bg: 'rgba(148,163,184,.16)' },
+    notify:   { badge: 'NOTIFY',   color: '#c084fc', bg: 'rgba(192,132,252,.16)' },
+  };
+
   const state = {
     initialized: false,
     profiles: [],
     activeProfileId: '',
     presets: [],
     schedulePresets: [],
+    flowTemplates: [],
+    taskKinds: [],
     projects: [],
     selectedTarget: '__active__',
     editingProfileId: null,
+    graph: null,
+    selectedTaskId: null,
     lastGen: null,
     lastBundle: null,
     lastRuns: null,
     connStatus: {},
     paramRows: [],
-    activeTab: 'dag',
+    activeTab: 'flow',
   };
 
   function el(id) { return document.getElementById(id); }
@@ -49,22 +67,14 @@
 
   function providerLabel(p) {
     const map = {
-      local: 'Local',
-      self_hosted: 'Self-Hosted',
-      mwaa: 'AWS MWAA',
-      composer: 'Cloud Composer',
-      astronomer: 'Astronomer',
-      custom: 'Custom',
+      local: 'Local', self_hosted: 'Self-Hosted', mwaa: 'AWS MWAA',
+      composer: 'Cloud Composer', astronomer: 'Astronomer', custom: 'Custom',
     };
     return map[p] || p || 'Custom';
   }
 
   function deployLabel(d) {
-    const map = {
-      bundle_zip: 'Portable ZIP',
-      local_dags_dir: 'Local DAGs Dir',
-      git_sync: 'Git-Sync Repo',
-    };
+    const map = { bundle_zip: 'Portable ZIP', local_dags_dir: 'Local DAGs Dir', git_sync: 'Git-Sync Repo' };
     return map[d] || d || 'Portable ZIP';
   }
 
@@ -81,7 +91,7 @@
       const v = (row.querySelector('.af-pv').value || '').trim();
       if (k) paramMappings[k] = v;
     });
-    return {
+    const out = {
       dag_id: (el('af-dag-id').value || '').trim(),
       schedule: (el('af-schedule').value || '').trim() || 'none',
       timezone: (el('af-timezone').value || 'America/New_York').trim(),
@@ -95,6 +105,8 @@
       formats: formats.length ? formats : ['pdf', 'pptx'],
       param_mappings: paramMappings,
     };
+    if (state.graph) out.graph = state.graph;
+    return out;
   }
 
   function applyConfigToForm(cfg) {
@@ -125,6 +137,13 @@
       ];
     }
     renderParamRows();
+
+    if (cfg.graph) {
+      state.graph = JSON.parse(JSON.stringify(cfg.graph));
+      if (el('af-flow-dir')) el('af-flow-dir').value = state.graph.direction || 'LR';
+      if (cfg.mermaid && el('af-mermaid-input')) el('af-mermaid-input').value = cfg.mermaid;
+      renderFlowCanvas();
+    }
   }
 
   function renderParamRows() {
@@ -151,6 +170,391 @@
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Interactive Process Flow Cards + Offline SVG Flowchart + Card Inspector
+  // -------------------------------------------------------------------------
+
+  function computeLocalLayers(graph) {
+    const nodes = (graph && graph.nodes) || [];
+    const edges = (graph && graph.edges) || [];
+    const byId = {};
+    const preds = {};
+    const adj = {};
+    const indeg = {};
+    nodes.forEach(n => { byId[n.id] = n; preds[n.id] = []; adj[n.id] = []; indeg[n.id] = 0; });
+    edges.forEach(e => {
+      if (byId[e.from] && byId[e.to] && e.from !== e.to) {
+        adj[e.from].push(e.to);
+        preds[e.to].push(e.from);
+        indeg[e.to]++;
+      }
+    });
+    const q = nodes.map(n => n.id).filter(id => indeg[id] === 0);
+    const order = [];
+    while (q.length) {
+      const u = q.shift();
+      order.push(u);
+      adj[u].forEach(v => {
+        indeg[v]--;
+        if (indeg[v] === 0) q.push(v);
+      });
+    }
+    const layers = {};
+    order.forEach(id => {
+      layers[id] = preds[id].length ? (1 + Math.max.apply(null, preds[id].map(p => layers[p] || 0))) : 0;
+    });
+    nodes.forEach(n => { n.layer = layers[n.id] != null ? layers[n.id] : 0; });
+    return layers;
+  }
+
+  function cardMetaSummary(node) {
+    const cfg = node.config || {};
+    if (node.kind === 'build') {
+      const fmts = (cfg.formats || []).filter(Boolean);
+      return fmts.length ? ('outputs: ' + fmts.join(', ').toUpperCase()) : 'outputs: default formats';
+    }
+    if (node.kind === 'sensor') return 'watch: ' + (cfg.path || 'data');
+    if (node.kind === 'branch') return 'gate: ' + (cfg.condition || 'ok');
+    if (node.kind === 'bash') return '$ ' + (cfg.command || 'echo ok').slice(0, 24);
+    if (node.kind === 'notify') return 'msg: ' + (cfg.message || node.label || '').slice(0, 24);
+    if (node.kind === 'params') return '{{ ds }} / dag_run.conf';
+    if (node.kind === 'pipeline') return 'DuckDB + pandas ELT';
+    if (node.kind === 'ai_text') return 'ai_answers.json check';
+    if (node.kind === 'publish') return 'verify + publish outputs';
+    return 'custom python callable';
+  }
+
+  function renderFlowCanvas() {
+    const stage = el('af-flow-stage');
+    const svg = el('af-flow-svg');
+    const cardsHost = el('af-flow-cards');
+    const statsEl = el('af-flow-stats');
+    if (!stage || !svg || !cardsHost || !state.graph) return;
+
+    const g = state.graph;
+    const nodes = g.nodes || [];
+    const edges = g.edges || [];
+    computeLocalLayers(g);
+
+    if (statsEl) {
+      statsEl.className = 'af-pill ok';
+      statsEl.textContent = 'Valid DAG · ' + nodes.length + ' tasks · ' + edges.length + ' edges';
+    }
+
+    const dir = (g.direction || 'LR').toUpperCase();
+    const isTD = dir === 'TD';
+    const cardW = 176;
+    const cardH = 82;
+    const colGap = 54;
+    const rowGap = 24;
+    const padX = 20;
+    const padY = 20;
+
+    // Group nodes by layer
+    const buckets = {};
+    let maxLayer = 0;
+    nodes.forEach(n => {
+      const l = n.layer || 0;
+      if (l > maxLayer) maxLayer = l;
+      if (!buckets[l]) buckets[l] = [];
+      buckets[l].push(n);
+    });
+
+    const maxPerLayer = Math.max(1, ...Object.values(buckets).map(arr => arr.length));
+    const pos = {};
+    let canvasW = 0;
+    let canvasH = 0;
+
+    if (!isTD) {
+      const totalH = padY * 2 + maxPerLayer * cardH + Math.max(0, maxPerLayer - 1) * rowGap;
+      for (let l = 0; l <= maxLayer; l++) {
+        const list = buckets[l] || [];
+        const colH = list.length * cardH + Math.max(0, list.length - 1) * rowGap;
+        const startY = Math.max(padY, Math.round((totalH - colH) / 2));
+        const x = padX + l * (cardW + colGap);
+        list.forEach((n, i) => {
+          pos[n.id] = { x, y: startY + i * (cardH + rowGap), w: cardW, h: cardH };
+        });
+      }
+      canvasW = padX * 2 + (maxLayer + 1) * cardW + maxLayer * colGap;
+      canvasH = Math.max(245, totalH);
+    } else {
+      const totalW = padX * 2 + maxPerLayer * cardW + Math.max(0, maxPerLayer - 1) * colGap;
+      for (let l = 0; l <= maxLayer; l++) {
+        const list = buckets[l] || [];
+        const rowW = list.length * cardW + Math.max(0, list.length - 1) * colGap;
+        const startX = Math.max(padX, Math.round((totalW - rowW) / 2));
+        const y = padY + l * (cardH + 46);
+        list.forEach((n, i) => {
+          pos[n.id] = { x: startX + i * (cardW + colGap), y, w: cardW, h: cardH };
+        });
+      }
+      canvasW = Math.max(540, totalW);
+      canvasH = Math.max(260, padY * 2 + (maxLayer + 1) * cardH + maxLayer * 46);
+    }
+
+    cardsHost.style.width = canvasW + 'px';
+    cardsHost.style.height = canvasH + 'px';
+    svg.setAttribute('width', String(canvasW));
+    svg.setAttribute('height', String(canvasH));
+    svg.setAttribute('viewBox', '0 0 ' + canvasW + ' ' + canvasH);
+
+    // Determine latest live run state if available
+    const latestRunState = (state.lastRuns && state.lastRuns.ok && state.lastRuns.runs && state.lastRuns.runs[0])
+      ? state.lastRuns.runs[0].state : '';
+    const dotStateCls = latestRunState === 'success' ? 'ok' : (latestRunState === 'failed' ? 'err' : 'muted');
+
+    // Render SVG connectors with cubic Bezier curves + arrowheads + labels
+    let svgParts = [
+      '<defs><marker id="af-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">',
+      '<path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/></marker></defs>',
+    ];
+    edges.forEach(e => {
+      const a = pos[e.from];
+      const b = pos[e.to];
+      if (!a || !b) return;
+      let d = '';
+      let mx = 0;
+      let my = 0;
+      if (!isTD) {
+        const x1 = a.x + a.w;
+        const y1 = a.y + a.h / 2;
+        const x2 = b.x - 4;
+        const y2 = b.y + b.h / 2;
+        const dx = Math.max(26, Math.abs(x2 - x1) * 0.48);
+        d = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+        mx = (x1 + x2) / 2;
+        my = (y1 + y2) / 2 - 6;
+      } else {
+        const x1 = a.x + a.w / 2;
+        const y1 = a.y + a.h;
+        const x2 = b.x + b.w / 2;
+        const y2 = b.y - 4;
+        const dy = Math.max(22, Math.abs(y2 - y1) * 0.48);
+        d = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 + dy) + ', ' + x2 + ' ' + (y2 - dy) + ', ' + x2 + ' ' + y2;
+        mx = (x1 + x2) / 2 + 8;
+        my = (y1 + y2) / 2;
+      }
+      const isHighlight = state.selectedTaskId && (e.from === state.selectedTaskId || e.to === state.selectedTaskId);
+      svgParts.push(
+        '<path d="' + d + '" fill="none" stroke="' + (isHighlight ? '#93c5fd' : '#475569') + '" stroke-width="' + (isHighlight ? '2.4' : '1.8') + '" marker-end="url(#af-arrow)"/>'
+      );
+      if (e.label) {
+        svgParts.push(
+          '<text x="' + Math.round(mx) + '" y="' + Math.round(my) + '" text-anchor="middle" fill="#cbd5e1" font-size="10" font-family="monospace">' + esc(e.label) + '</text>'
+        );
+      }
+    });
+    svg.innerHTML = svgParts.join('');
+
+    // Render interactive Task Cards
+    cardsHost.innerHTML = nodes.map(n => {
+      const p = pos[n.id];
+      const km = KIND_META[n.kind] || KIND_META.python;
+      const selCls = state.selectedTaskId === n.id ? ' selected' : '';
+      return (
+        '<div class="af-task-card' + selCls + '" data-tid="' + esc(n.id) + '" style="left:' + p.x + 'px;top:' + p.y + 'px;border-top:3px solid ' + km.color + '">' +
+          '<div class="af-tc-head">' +
+            '<span class="af-tc-badge" style="color:' + km.color + ';background:' + km.bg + '">' + km.badge + '</span>' +
+            '<span class="af-dot ' + dotStateCls + '" title="Latest server run state"></span>' +
+          '</div>' +
+          '<div class="af-tc-title" title="' + esc(n.label) + '">' + esc(n.label) + '</div>' +
+          '<div class="af-tc-id">' + esc(n.id) + '</div>' +
+          '<div class="af-tc-meta">' + esc(cardMetaSummary(n)) + '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    cardsHost.querySelectorAll('.af-task-card').forEach(card => {
+      card.addEventListener('click', () => {
+        const tid = card.dataset.tid;
+        state.selectedTaskId = (state.selectedTaskId === tid) ? null : tid;
+        renderFlowCanvas();
+        renderCardInspector();
+      });
+    });
+  }
+
+  function renderCardInspector() {
+    const box = el('af-card-inspector');
+    if (!box) return;
+    if (!state.graph || !state.selectedTaskId) {
+      box.classList.add('hidden');
+      return;
+    }
+    const node = (state.graph.nodes || []).find(n => n.id === state.selectedTaskId);
+    if (!node) {
+      box.classList.add('hidden');
+      return;
+    }
+    const others = (state.graph.nodes || []).filter(n => n.id !== node.id);
+    const upstreamSet = new Set((state.graph.edges || []).filter(e => e.to === node.id).map(e => e.from));
+    const kindOpts = Object.keys(KIND_META).map(k => (
+      '<option value="' + k + '"' + (node.kind === k ? ' selected' : '') + '>' + KIND_META[k].badge + ' (' + k + ')</option>'
+    )).join('');
+
+    let extraField = '';
+    const cfg = node.config || {};
+    if (node.kind === 'build') {
+      extraField = '<div class="af-field"><label>Card Output Formats (comma-separated, blank = inherit)</label><input id="af-ci-extra" class="af-input mono" value="' + esc((cfg.formats || []).join(', ')) + '" placeholder="pdf, pptx" /></div>';
+    } else if (node.kind === 'sensor') {
+      extraField = '<div class="af-field"><label>Watch File / Dir Path (relative to bundle)</label><input id="af-ci-extra" class="af-input mono" value="' + esc(cfg.path || 'data') + '" placeholder="data/actuals.csv" /></div>';
+    } else if (node.kind === 'branch') {
+      extraField = '<div class="af-field"><label>Gate Condition Label</label><input id="af-ci-extra" class="af-input mono" value="' + esc(cfg.condition || 'rows > 0') + '" /></div>';
+    } else if (node.kind === 'bash') {
+      extraField = '<div class="af-field"><label>Shell Command</label><input id="af-ci-extra" class="af-input mono" value="' + esc(cfg.command || '') + '" placeholder="python3 scripts/check.py" /></div>';
+    } else if (node.kind === 'notify') {
+      extraField = '<div class="af-field"><label>Notification Message</label><input id="af-ci-extra" class="af-input" value="' + esc(cfg.message || '') + '" placeholder="Report ready" /></div>';
+    }
+
+    box.innerHTML =
+      '<div class="af-card-head">' +
+        '<strong>Edit Task Card — <span class="mono">' + esc(node.id) + '</span></strong>' +
+        '<div class="af-ed-btns">' +
+          '<button type="button" class="btn sm primary" id="af-ci-save">Apply Card</button>' +
+          ((state.graph.nodes || []).length > 1 ? '<button type="button" class="btn sm" id="af-ci-del">Delete</button>' : '') +
+          '<button type="button" class="btn sm" id="af-ci-close">Close</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="af-insp-grid">' +
+        '<div class="af-field"><label>Task ID</label><input id="af-ci-id" class="af-input mono" value="' + esc(node.id) + '" /></div>' +
+        '<div class="af-field"><label>Card Label</label><input id="af-ci-label" class="af-input" value="' + esc(node.label) + '" /></div>' +
+        '<div class="af-field"><label>Task Kind</label><select id="af-ci-kind" class="af-input">' + kindOpts + '</select></div>' +
+      '</div>' +
+      extraField +
+      '<div class="af-field"><label>Upstream Dependencies (runs after checked cards)</label>' +
+        '<div class="af-dep-list">' +
+          others.map(o => (
+            '<label class="af-dep-chip ' + (upstreamSet.has(o.id) ? 'on' : '') + '">' +
+              '<input type="checkbox" class="af-ci-up" value="' + esc(o.id) + '"' + (upstreamSet.has(o.id) ? ' checked' : '') + ' />' +
+              esc(o.label) +
+            '</label>'
+          )).join('') +
+        '</div>' +
+      '</div>';
+    box.classList.remove('hidden');
+
+    el('af-ci-close').addEventListener('click', () => {
+      state.selectedTaskId = null;
+      renderFlowCanvas();
+      box.classList.add('hidden');
+    });
+    if (el('af-ci-del')) {
+      el('af-ci-del').addEventListener('click', () => {
+        const rmId = node.id;
+        state.graph.nodes = state.graph.nodes.filter(n => n.id !== rmId);
+        state.graph.edges = state.graph.edges.filter(e => e.from !== rmId && e.to !== rmId);
+        state.selectedTaskId = null;
+        box.classList.add('hidden');
+        AF.syncGraphToMermaidAndDag();
+      });
+    }
+    el('af-ci-save').addEventListener('click', () => {
+      const oldId = node.id;
+      const newId = (el('af-ci-id').value || oldId).trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || oldId;
+      node.id = newId;
+      node.label = (el('af-ci-label').value || newId).trim();
+      node.kind = el('af-ci-kind').value || node.kind;
+      node.config = node.config || {};
+      const extraEl = el('af-ci-extra');
+      if (extraEl) {
+        const v = extraEl.value.trim();
+        if (node.kind === 'build') node.config.formats = v ? v.split(',').map(x => x.trim().toLowerCase()).filter(Boolean) : [];
+        else if (node.kind === 'sensor') node.config.path = v || 'data';
+        else if (node.kind === 'branch') node.config.condition = v || 'ok';
+        else if (node.kind === 'bash') node.config.command = v;
+        else if (node.kind === 'notify') node.config.message = v;
+      }
+      if (newId !== oldId) {
+        state.graph.edges.forEach(e => {
+          if (e.from === oldId) e.from = newId;
+          if (e.to === oldId) e.to = newId;
+        });
+      }
+      // Rebuild incoming edges for this node from checked upstream chips
+      const checkedUps = Array.from(box.querySelectorAll('.af-ci-up:checked')).map(c => c.value);
+      state.graph.edges = state.graph.edges.filter(e => e.to !== newId);
+      checkedUps.forEach(u => state.graph.edges.push({ from: u, to: newId, label: '' }));
+      state.selectedTaskId = newId;
+      AF.syncGraphToMermaidAndDag();
+    });
+  }
+
+  AF.syncGraphToMermaidAndDag = async function () {
+    const errEl = el('af-mermaid-err');
+    if (errEl) errEl.classList.add('hidden');
+    try {
+      const exp = await api('/api/airflow/mermaid/export', {
+        method: 'POST',
+        body: JSON.stringify({ graph: state.graph }),
+      });
+      state.graph = exp.graph;
+      if (el('af-mermaid-input')) el('af-mermaid-input').value = exp.mermaid;
+      renderFlowCanvas();
+      renderCardInspector();
+      await AF.generateDag(true, false);
+    } catch (e) {
+      if (errEl) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+      BP.toast('Flow error: ' + e.message, true);
+    }
+  };
+
+  AF.applyMermaid = async function () {
+    const errEl = el('af-mermaid-err');
+    const txt = (el('af-mermaid-input') && el('af-mermaid-input').value) || '';
+    if (errEl) errEl.classList.add('hidden');
+    try {
+      const parsed = await api('/api/airflow/mermaid/parse', {
+        method: 'POST',
+        body: JSON.stringify({ mermaid: txt, graph: state.graph }),
+      });
+      state.graph = parsed.graph;
+      if (el('af-flow-dir')) el('af-flow-dir').value = state.graph.direction || 'LR';
+      if (el('af-mermaid-input')) el('af-mermaid-input').value = parsed.mermaid;
+      state.selectedTaskId = null;
+      renderFlowCanvas();
+      renderCardInspector();
+      await AF.generateDag(true, false);
+      BP.toast('Applied Mermaid → ' + parsed.stats.nodes + ' cards, ' + parsed.stats.edges + ' edges & recompiled DAG');
+    } catch (e) {
+      if (errEl) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+      const statsEl = el('af-flow-stats');
+      if (statsEl) { statsEl.className = 'af-pill err'; statsEl.textContent = 'Invalid Mermaid / Cycle'; }
+      BP.toast('Mermaid parse error: ' + e.message, true);
+    }
+  };
+
+  AF.loadFlowTemplate = async function (tplId) {
+    const tpl = state.flowTemplates.find(t => t.id === tplId);
+    if (!tpl || !tpl.graph) return;
+    state.graph = JSON.parse(JSON.stringify(tpl.graph));
+    state.selectedTaskId = null;
+    if (el('af-flow-dir')) el('af-flow-dir').value = state.graph.direction || 'LR';
+    await AF.syncGraphToMermaidAndDag();
+    BP.toast('Loaded flow template: ' + tpl.label);
+  };
+
+  AF.addTaskCard = async function () {
+    if (!state.graph) return;
+    const n = (state.graph.nodes || []).length + 1;
+    const tid = 'custom_task_' + n;
+    const lastNode = state.graph.nodes[state.graph.nodes.length - 1];
+    state.graph.nodes.push({ id: tid, label: 'Custom Task ' + n, kind: 'python', config: { code: "print('ok')" } });
+    if (lastNode) state.graph.edges.push({ from: lastNode.id, to: tid, label: '' });
+    state.selectedTaskId = tid;
+    await AF.syncGraphToMermaidAndDag();
+  };
+
+  // -------------------------------------------------------------------------
+  // Server Profiles, DAG Generation, Bundles & Live Server Runs
+  // -------------------------------------------------------------------------
+
   function renderTopBar() {
     const sel = el('af-active-select');
     if (sel) {
@@ -163,16 +567,9 @@
     const ap = activeProfile();
     const cs = ap ? state.connStatus[ap.id] : null;
     if (badge) {
-      if (!cs) {
-        badge.className = 'af-pill muted';
-        badge.textContent = 'Not tested';
-      } else if (cs.ok) {
-        badge.className = 'af-pill ok';
-        badge.textContent = cs.label;
-      } else {
-        badge.className = 'af-pill err';
-        badge.textContent = cs.label;
-      }
+      if (!cs) { badge.className = 'af-pill muted'; badge.textContent = 'Not tested'; }
+      else if (cs.ok) { badge.className = 'af-pill ok'; badge.textContent = cs.label; }
+      else { badge.className = 'af-pill err'; badge.textContent = cs.label; }
     }
   }
 
@@ -380,10 +777,11 @@
   function switchSubtab(tab) {
     state.activeTab = tab;
     document.querySelectorAll('#ws-airflow .af-subtab').forEach(b => b.classList.toggle('active', b.dataset.aftab === tab));
-    ['dag', 'vars', 'runs'].forEach(k => {
+    ['flow', 'dag', 'vars', 'runs'].forEach(k => {
       const p = el('af-pane-' + k);
       if (p) p.classList.toggle('hidden', k !== tab);
     });
+    if (tab === 'flow') renderFlowCanvas();
   }
 
   function buildTargetPayload(saveConfig) {
@@ -408,6 +806,8 @@
       state.activeProfileId = profRes.active_profile_id || (state.profiles[0] && state.profiles[0].id) || '';
       state.presets = profRes.presets || [];
       state.schedulePresets = profRes.schedule_presets || [];
+      state.flowTemplates = profRes.flow_templates || [];
+      state.taskKinds = profRes.task_kinds || [];
       state.projects = projRes.projects || [];
 
       const pSel = el('af-ed-preset');
@@ -419,6 +819,11 @@
       if (sSel) {
         sSel.innerHTML = state.schedulePresets.map(sp => '<option value="' + esc(sp.value) + '">' + esc(sp.label) + '</option>').join('') +
           '<option value="__custom__">Custom Cron Expression</option>';
+      }
+      const fSel = el('af-flow-template');
+      if (fSel) {
+        fSel.innerHTML = '<option value="__current__">— Load a process flow template —</option>' +
+          state.flowTemplates.map(ft => '<option value="' + esc(ft.id) + '">' + esc(ft.label) + '</option>').join('');
       }
 
       if (BP.workbench && BP.workbench.state && BP.workbench.state.projectId) {
@@ -519,6 +924,11 @@
       const res = await api('/api/airflow/generate', { method: 'POST', body: JSON.stringify(body) });
       state.lastGen = res;
       if (initForm || saveConfig) applyConfigToForm(res.config);
+      if (res.graph) {
+        state.graph = res.graph;
+        if (el('af-mermaid-input') && res.mermaid) el('af-mermaid-input').value = res.mermaid;
+        renderFlowCanvas();
+      }
       if (!getSelectedProjectId() && saveConfig && BP.state.doc) {
         BP.state.doc.airflow = res.config;
       }
@@ -589,6 +999,7 @@
       });
       state.lastRuns = res;
       renderRunsPanel(res);
+      renderFlowCanvas();
     } catch (e) {
       renderRunsPanel({ ok: false, error: e.message });
     }
@@ -725,6 +1136,32 @@
       renderParamRows();
     });
 
+    // Process Flow & Two-Way Mermaid events
+    el('af-flow-template').addEventListener('change', e => {
+      if (e.target.value && e.target.value !== '__current__') {
+        AF.loadFlowTemplate(e.target.value);
+        e.target.value = '__current__';
+      }
+    });
+    el('af-flow-dir').addEventListener('change', e => {
+      if (!state.graph) return;
+      state.graph.direction = e.target.value || 'LR';
+      AF.syncGraphToMermaidAndDag();
+    });
+    el('af-btn-add-task').addEventListener('click', () => AF.addTaskCard());
+    el('af-btn-apply-mermaid').addEventListener('click', () => AF.applyMermaid());
+    el('af-btn-format-mermaid').addEventListener('click', () => AF.syncGraphToMermaidAndDag());
+    el('af-btn-copy-mermaid').addEventListener('click', () => {
+      navigator.clipboard.writeText((el('af-mermaid-input') && el('af-mermaid-input').value) || '')
+        .then(() => BP.toast('Copied Mermaid flowchart'));
+    });
+    el('af-mermaid-input').addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        AF.applyMermaid();
+      }
+    });
+
     document.querySelectorAll('#ws-airflow .af-subtab').forEach(btn => {
       btn.addEventListener('click', () => {
         switchSubtab(btn.dataset.aftab);
@@ -733,7 +1170,9 @@
     });
 
     el('af-btn-copy-code').addEventListener('click', () => {
-      const txt = state.activeTab === 'vars' ? el('af-vars-json').textContent : el('af-dag-code').textContent;
+      const txt = state.activeTab === 'flow'
+        ? ((el('af-mermaid-input') && el('af-mermaid-input').value) || '')
+        : (state.activeTab === 'vars' ? el('af-vars-json').textContent : el('af-dag-code').textContent);
       navigator.clipboard.writeText(txt || '').then(() => BP.toast('Copied to clipboard'));
     });
     el('af-btn-refresh-runs').addEventListener('click', () => AF.refreshRuns());

@@ -582,10 +582,12 @@
           <!-- Output / Preview / Live Runs Tabs -->
           <div class="af-card af-tabs-card">
             <div class="af-subtabs">
-              <button type="button" class="af-subtab active" data-aftab="dag">Generated DAG (.py)</button>
+              <button type="button" class="af-subtab active" data-aftab="flow">Process Flow &amp; Mermaid</button>
+              <button type="button" class="af-subtab" data-aftab="dag">Generated DAG (.py)</button>
               <button type="button" class="af-subtab" data-aftab="vars">Variables &amp; Swap Guide</button>
               <button type="button" class="af-subtab" data-aftab="runs">Live Server Runs</button>
               <div class="af-subtabs-right">
+                <span id="af-flow-stats" class="af-pill ok">Valid DAG · 5 tasks · 4 edges</span>
                 <span id="af-ast-badge" class="af-pill ok hidden">AST Valid</span>
                 <button type="button" class="btn sm" id="af-btn-copy-code">Copy</button>
                 <a id="af-btn-dl-dag" class="btn sm hidden" download>Download .py</a>
@@ -593,7 +595,56 @@
               </div>
             </div>
 
-            <div id="af-pane-dag" class="af-pane">
+            <div id="af-pane-flow" class="af-pane">
+              <div class="af-flow-toolbar">
+                <div class="af-flow-tb-group">
+                  <label class="af-inline-label" for="af-flow-template">Flow Template</label>
+                  <select id="af-flow-template" class="af-select"></select>
+                  <select id="af-flow-dir" class="af-select" title="Flowchart layout direction">
+                    <option value="LR">Left → Right (LR)</option>
+                    <option value="TD">Top → Down (TD)</option>
+                  </select>
+                </div>
+                <div class="af-flow-tb-group">
+                  <button type="button" class="btn sm" id="af-btn-add-task">+ Add Task Card</button>
+                  <button type="button" class="btn sm primary" id="af-btn-apply-mermaid" title="Parse Mermaid text into cards &amp; recompile Airflow DAG">Apply Mermaid → Cards</button>
+                </div>
+              </div>
+
+              <div class="af-flow-split">
+                <!-- Interactive Offline Process Flow Cards + SVG Connectors -->
+                <div class="af-flow-stage-wrap">
+                  <div class="af-stage-head">
+                    <span class="af-eyebrow">INTERACTIVE PROCESS FLOW CARDS (CLICK ANY CARD TO EDIT)</span>
+                    <span class="af-muted" id="af-stage-hint">100% offline SVG · parallel branches supported</span>
+                  </div>
+                  <div id="af-flow-stage" class="af-flow-stage">
+                    <svg id="af-flow-svg" class="af-flow-svg"></svg>
+                    <div id="af-flow-cards" class="af-flow-cards"></div>
+                  </div>
+                  <!-- Selected Task Card Inspector -->
+                  <div id="af-card-inspector" class="af-card-insp hidden"></div>
+                </div>
+
+                <!-- Two-Way Mermaid Editor -->
+                <div class="af-mermaid-wrap">
+                  <div class="af-stage-head">
+                    <span class="af-eyebrow">TWO-WAY MERMAID EDITOR (FLOWCHART LR / TD)</span>
+                    <div class="af-ed-btns">
+                      <button type="button" class="btn sm" id="af-btn-format-mermaid" title="Format Mermaid from current cards">Reset from Cards</button>
+                      <button type="button" class="btn sm" id="af-btn-copy-mermaid">Copy Mermaid</button>
+                    </div>
+                  </div>
+                  <textarea id="af-mermaid-input" class="af-mermaid-editor" spellcheck="false" placeholder="flowchart LR&#10;    resolve_params([Resolve Params]) --> run_data_pipeline[(Run Data Pipeline)]"></textarea>
+                  <div id="af-mermaid-err" class="af-mermaid-err hidden"></div>
+                  <div class="af-mermaid-tips">
+                    Supports chained <code>a --&gt; b --&gt; c</code>, parallel fan-out <code>a --&gt; b &amp; c</code> or <code>a --&gt; [b, c]</code>, labels <code>--&gt;|pass|</code>, and shapes <code>[Task]</code>, <code>[(Pipeline)]</code>, <code>{Gate}</code>, <code>([Notify])</code>, <code>[[Sensor]]</code>.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="af-pane-dag" class="af-pane hidden">
               <div id="af-bundle-banner" class="af-banner hidden"></div>
               <pre id="af-dag-code" class="af-code"># Click "Generate DAG" to preview the portable Airflow 2.x/3.x DAG.</pre>
             </div>

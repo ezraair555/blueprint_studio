@@ -1502,6 +1502,31 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 ))
                 return
 
+            if path == "/api/airflow/mermaid/parse":
+                mermaid_txt = str(body.get("mermaid") or "")
+                existing_g = body.get("graph") if isinstance(body.get("graph"), dict) else None
+                try:
+                    parsed = airflow_engine.parse_mermaid_to_graph(mermaid_txt, existing_g)
+                except ValueError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(parsed)
+                return
+
+            if path == "/api/airflow/mermaid/export":
+                g_in = body.get("graph") if isinstance(body.get("graph"), dict) else airflow_engine.default_airflow_graph()
+                try:
+                    norm_g = airflow_engine.normalize_airflow_graph(g_in)
+                except ValueError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({
+                    "ok": True,
+                    "graph": norm_g,
+                    "mermaid": airflow_engine.graph_to_mermaid(norm_g),
+                })
+                return
+
             if path == "/api/airflow/toggle":
                 dag_id = str(body.get("dagId") or "").strip()
                 if not dag_id:

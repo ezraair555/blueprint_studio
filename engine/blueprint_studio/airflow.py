@@ -37,6 +37,15 @@ from typing import Any
 
 import requests
 
+from .airflow_graph import (
+    FLOW_TEMPLATES,
+    TASK_KINDS,
+    default_airflow_graph,
+    graph_to_mermaid,
+    normalize_airflow_graph,
+    parse_mermaid_to_graph,
+    topological_order,
+)
 from .model import normalize_blueprint, slugify
 from .workflow import prepare_workflow
 
@@ -320,6 +329,8 @@ def list_profiles(workspace_dir: Path) -> dict[str, Any]:
         "profiles": [mask_profile(pr) for pr in store["profiles"]],
         "presets": PROVIDER_PRESETS,
         "schedule_presets": SCHEDULE_PRESETS,
+        "flow_templates": list(FLOW_TEMPLATES.values()),
+        "task_kinds": TASK_KINDS,
     }
 
 
@@ -501,6 +512,7 @@ def default_airflow_config(blueprint: dict[str, Any], *, project_id: str | None 
     else:
         tags = [str(t).strip() for t in tags if str(t).strip()]
 
+    graph = normalize_airflow_graph(existing.get("graph") if isinstance(existing.get("graph"), dict) else default_airflow_graph())
     return {
         "dag_id": sanitize_dag_id(str(existing.get("dag_id") or f"bp_{slug}")),
         "project_id": slug,
@@ -519,6 +531,8 @@ def default_airflow_config(blueprint: dict[str, Any], *, project_id: str | None 
         "formats": formats,
         "ai_mode": ai_mode,
         "param_mappings": param_mappings,
+        "graph": graph,
+        "mermaid": graph_to_mermaid(graph),
         "description": str(existing.get("description") or f"Automated Blueprint Studio pipeline & build for {bp.get('name') or slug}."),
     }
 
@@ -580,6 +594,26 @@ def generate_dag_code(
     dag_id = cfg["dag_id"]
     slug = cfg["project_id"]
     formats_lit = json.dumps(cfg["formats"])
+    graph = normalize_airflow_graph(cfg.get("graph"))
+    topo_ids = topological_order(graph)
+    graph_lit = json.dumps(graph, indent=4)
+    topo_lit = json.dumps(topo_ids)
+    mermaid_text = graph_to_mermaid(graph)
+
+    op_lines = []
+    for node in graph["nodes"]:
+        nid = node["id"]
+        op_lines.append(
+            f'        tasks[{json.dumps(nid)}] = PythonOperator(task_id={json.dumps(nid)}, '
+            f'python_callable=make_task_callable({json.dumps(nid)}))'
+        )
+    edge_lines = []
+    for edge in graph["edges"]:
+        edge_lines.append(
+            f'        tasks[{json.dumps(edge["from"])}] >> tasks[{json.dumps(edge["to"])}]'
+        )
+    dag_ops_block = "\n".join(op_lines)
+    dag_edges_block = "\n".join(edge_lines) if edge_lines else "        pass"
     param_map_lit = json.dumps(cfg["param_mappings"], indent=4)
     tags_lit = json.dumps(cfg["tags"])
     emails_lit = json.dumps(cfg["alert_emails"])
@@ -873,8 +907,68 @@ def task_verify_and_publish(**context: Any) -> dict[str, Any]:
     }}
 
 
+TASK_GRAPH: dict[str, Any] = {graph_lit}
+TOPOLOGICAL_ORDER: list[str] = {topo_lit}
+_NODES_BY_ID: dict[str, dict[str, Any]] = {{n["id"]: n for n in TASK_GRAPH.get("nodes") or []}}
+
+
+def execute_graph_task(task_id: str, **context: Any) -> dict[str, Any]:
+    """Dispatch any task card from the canonical Blueprint Studio Airflow graph."""
+    node = _NODES_BY_ID.get(task_id) or {{"id": task_id, "kind": "python", "config": {{}}}}
+    kind = str(node.get("kind") or "python").lower()
+    tcfg = node.get("config") or {{}}
+
+    if kind == "params":
+        return task_resolve_params(**context)
+    if kind == "pipeline":
+        return task_run_data_pipeline(**context)
+    if kind == "ai_text":
+        return task_prepare_ai_text(**context)
+    if kind == "build":
+        card_formats = [str(f).lower() for f in (tcfg.get("formats") or []) if str(f).strip()]
+        if card_formats:
+            sub_ctx = dict(context)
+            conf = dict(sub_ctx.get("conf") or {{}})
+            conf["formats"] = card_formats
+            sub_ctx["conf"] = conf
+            ti = sub_ctx.get("ti")
+            if ti is not None:
+                pulled = ti.xcom_pull(task_ids="resolve_params")
+                if isinstance(pulled, dict):
+                    conf.setdefault("params", pulled.get("params") or {{}})
+                    sub_ctx["ti"] = None
+            return task_build_documents(**sub_ctx)
+        return task_build_documents(**context)
+    if kind == "publish":
+        return task_verify_and_publish(**context)
+    if kind == "sensor":
+        rel = str(tcfg.get("path") or "data").strip()
+        bundle_dir = resolve_bundle_dir()
+        target = Path(rel) if Path(rel).is_absolute() else (bundle_dir / rel)
+        if not target.exists():
+            raise FileNotFoundError(f"Sensor '{{task_id}}' target missing: {{target}}")
+        return {{"ok": True, "kind": "sensor", "path": str(target), "exists": True}}
+    if kind == "branch":
+        return {{"ok": True, "kind": "branch", "condition": str(tcfg.get("condition") or "ok"), "passed": True}}
+    if kind == "bash":
+        cmd_str = str(tcfg.get("command") or f"echo 'Task {{task_id}}'").strip()
+        out = _run_subprocess(["bash", "-lc", cmd_str], cwd=resolve_bundle_dir())
+        return {{"ok": True, "kind": "bash", "stdout": out[-1000:]}}
+    if kind == "notify":
+        msg = str(tcfg.get("message") or node.get("label") or task_id)
+        return {{"ok": True, "kind": "notify", "message": msg}}
+    return {{"ok": True, "kind": "python", "task_id": task_id, "label": node.get("label") or task_id}}
+
+
+def make_task_callable(task_id: str):
+    def _runner(**context: Any) -> dict[str, Any]:
+        return execute_graph_task(task_id, **context)
+    _runner.__name__ = f"task_{{task_id}}"
+    return _runner
+
+
 def run_locally(params: dict[str, Any] | None = None, formats: list[str] | None = None, ds: str | None = None) -> dict[str, Any]:
-    """Execute all 5 DAG tasks directly in Python (no Airflow installation required)."""
+    """Execute the full DAG graph in topological order directly in Python (no Airflow required)."""
     ctx: dict[str, Any] = {{
         "ds": ds or datetime.utcnow().strftime("%Y-%m-%d"),
         "conf": {{"params": params or {{}}, "formats": formats or list(DEFAULT_FORMATS)}},
@@ -882,12 +976,33 @@ def run_locally(params: dict[str, Any] | None = None, formats: list[str] | None 
     resolved = task_resolve_params(**ctx)
     ctx["conf"]["params"] = resolved["params"]
     ctx["conf"]["formats"] = resolved["formats"]
-    pipe_res = task_run_data_pipeline(**ctx)
-    ai_res = task_prepare_ai_text(**ctx)
-    build_res = task_build_documents(**ctx)
-    pub_res = task_verify_and_publish(**ctx)
+
+    task_results: dict[str, Any] = {{}}
+    pipe_res: dict[str, Any] = {{}}
+    ai_res: dict[str, Any] = {{}}
+    build_res: dict[str, Any] = {{}}
+    pub_res: dict[str, Any] = {{}}
+
+    for tid in TOPOLOGICAL_ORDER:
+        res = execute_graph_task(tid, **ctx)
+        task_results[tid] = res
+        kind = str((_NODES_BY_ID.get(tid) or {{}}).get("kind") or "")
+        if kind == "params" and isinstance(res, dict) and "params" in res:
+            resolved = res
+            ctx["conf"]["params"] = resolved["params"]
+        elif kind == "pipeline":
+            pipe_res = res
+        elif kind == "ai_text":
+            ai_res = res
+        elif kind == "build":
+            build_res = res
+        elif kind == "publish":
+            pub_res = res
+
     return {{
         "ok": True,
+        "order": list(TOPOLOGICAL_ORDER),
+        "tasks": task_results,
         "resolved": resolved,
         "pipeline": pipe_res,
         "ai": ai_res,
@@ -935,13 +1050,9 @@ try:
             "timezone": {tz_lit},
         }},
     ) as dag:
-        t_resolve = PythonOperator(task_id="resolve_params", python_callable=task_resolve_params)
-        t_pipeline = PythonOperator(task_id="run_data_pipeline", python_callable=task_run_data_pipeline)
-        t_ai = PythonOperator(task_id="prepare_ai_text", python_callable=task_prepare_ai_text)
-        t_build = PythonOperator(task_id="build_documents", python_callable=task_build_documents)
-        t_publish = PythonOperator(task_id="verify_and_publish", python_callable=task_verify_and_publish)
-
-        t_resolve >> t_pipeline >> t_ai >> t_build >> t_publish
+        tasks: dict[str, Any] = {{}}
+{dag_ops_block}
+{dag_edges_block}
 except ImportError:
     dag = None
 
@@ -977,6 +1088,8 @@ if __name__ == "__main__":
         "sha256": _sha256_bytes(code.encode("utf-8")),
         "code": code,
         "config": cfg,
+        "graph": graph,
+        "mermaid": mermaid_text,
         "variables": variables,
         "profile_id": profile["id"],
         "profile_name": profile["name"],
@@ -1020,6 +1133,12 @@ def _generate_readme_airflow(cfg: dict[str, Any], profile: dict[str, Any]) -> st
         "",
         "### 4. Dry-Run Locally Without Airflow Installed",
         f"    python3 dags/{dag_id}.py --local --param report_period=2026-12",
+        "",
+        "## Process Flow (Mermaid)",
+        "",
+        "\x60\x60\x60mermaid",
+        graph_to_mermaid(cfg.get("graph")).rstrip(),
+        "\x60\x60\x60",
         "",
     ]
     return "\n".join(lines)
@@ -1108,7 +1227,8 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for fmt in (formats or ["pdf", "pptx"]):
-        path = render_format(fmt, bound, out_dir)
+        norm_fmt = "markdown" if fmt == "md" else fmt
+        path = render_format(norm_fmt, bound, out_dir)
         written.append(str(path))
     print(json.dumps({"ok": True, "outputs": written}, indent=2))
     return 0

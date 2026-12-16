@@ -355,3 +355,133 @@ def test_06_http_server_airflow_routes_and_zip_download(tmp_path):
     finally:
         srv.shutdown()
         mock_srv.shutdown()
+
+
+def test_07_mermaid_two_way_parse_parallel_fanout_and_shapes():
+    from blueprint_studio import airflow_graph as ag
+
+    mermaid_in = """flowchart LR
+        wait_data[[Wait for Source CSV]] -->|ready| resolve_params([Resolve Params])
+        resolve_params --> run_pipeline[(DuckDB Pipeline)]
+        run_pipeline --> qa_check{QA Gate}
+        qa_check -->|pass| build_pdf[Build PDF] & build_html[Build HTML]
+        build_pdf & build_html --> verify_and_publish([Verify & Publish]) --> notify_exec([Notify Exec Team])
+    """
+    parsed = ag.parse_mermaid_to_graph(mermaid_in)
+    assert parsed["ok"] is True
+    assert parsed["stats"]["nodes"] == 8
+    assert parsed["stats"]["edges"] == 8
+
+    by_id = {n["id"]: n for n in parsed["graph"]["nodes"]}
+    assert by_id["wait_data"]["kind"] == "sensor"
+    assert by_id["run_pipeline"]["kind"] == "pipeline"
+    assert by_id["qa_check"]["kind"] == "branch"
+    assert by_id["build_pdf"]["kind"] == "build" and by_id["build_pdf"]["config"]["formats"] == ["pdf"]
+    assert by_id["build_html"]["kind"] == "build" and by_id["build_html"]["config"]["formats"] == ["html"]
+    assert by_id["notify_exec"]["kind"] == "notify"
+
+    # Roundtrip export -> parse preserves node/edge counts and direction
+    exported = ag.graph_to_mermaid(parsed["graph"])
+    reparsed = ag.parse_mermaid_to_graph(exported, parsed["graph"])
+    assert reparsed["stats"] == parsed["stats"]
+
+
+def test_08_mermaid_bracket_fanout_and_cycle_rejection():
+    from blueprint_studio import airflow_graph as ag
+
+    # Bracket fan-out syntax a --> [b, c] --> d
+    res = ag.parse_mermaid_to_graph("flowchart TD\n  prep[Prep] --> [build_pdf, build_pptx] --> ship([Ship])")
+    assert res["graph"]["direction"] == "TD"
+    assert res["stats"]["nodes"] == 4 and res["stats"]["edges"] == 4
+
+    # Cyclic Mermaid must raise ValueError clearly
+    with pytest.raises(ValueError, match="cycle"):
+        ag.parse_mermaid_to_graph("flowchart LR\n  a[Step A] --> b[Step B] --> a")
+
+
+def test_09_parallel_graph_compiles_to_airflow_dag_and_runs_locally(tmp_path):
+    from blueprint_studio import airflow_graph as ag
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    bp = _sample_blueprint("Parallel Multi-Format Deck")
+
+    mermaid = """flowchart LR
+        resolve_params([Resolve Params]) --> run_data_pipeline[(Run Data Pipeline)]
+        run_data_pipeline --> build_html[Build HTML] & build_md[Build Markdown]
+        build_html & build_md --> verify_and_publish([Verify & Publish]) --> notify_team([Notify Team])
+    """
+    parsed = ag.parse_mermaid_to_graph(mermaid)
+    bundle = af.build_airflow_bundle(
+        ws,
+        bp,
+        config_patch={"dag_id": "bp_parallel_test", "graph": parsed["graph"], "formats": ["html", "md"]},
+    )
+    assert bundle["ok"] is True
+
+    zpath = Path(bundle["zip_path"])
+    with zipfile.ZipFile(zpath, "r") as zf:
+        dag_src = zf.read("dags/bp_parallel_test.py").decode("utf-8")
+        readme_src = zf.read("README_AIRFLOW.md").decode("utf-8")
+        ast.parse(dag_src)
+        assert 'tasks["run_data_pipeline"] >> tasks["build_html"]' in dag_src
+        assert 'tasks["run_data_pipeline"] >> tasks["build_md"]' in dag_src
+        assert 'tasks["build_html"] >> tasks["verify_and_publish"]' in dag_src
+        assert 'tasks["verify_and_publish"] >> tasks["notify_team"]' in dag_src
+        assert "flowchart LR" in readme_src
+
+        extract_dir = tmp_path / "parallel_server"
+        zf.extractall(extract_dir)
+
+    dag_file = extract_dir / "dags" / "bp_parallel_test.py"
+    spec = importlib.util.spec_from_file_location("bp_parallel_test_mod", str(dag_file))
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    res = mod.run_locally(params={"report_period": "2026-10"}, ds="2026-10-31")
+    assert res["ok"] is True
+    assert "notify_team" in res["tasks"] and res["tasks"]["notify_team"]["kind"] == "notify"
+    artifacts = res["publish"]["artifacts"]
+    assert any(a.endswith(".html") for a in artifacts)
+    assert any(a.endswith(".md") for a in artifacts)
+
+
+def test_10_http_mermaid_parse_and_export_routes(tmp_path):
+    ws = tmp_path / "http_m_ws"
+    ws.mkdir()
+    srv = create_server(host="127.0.0.1", port=0, workspace_dir=ws)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    token = srv.auth_token
+
+    def call(path, payload=None):
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            base + path,
+            data=data,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            method="POST" if data is not None else "GET",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        parsed = call("/api/airflow/mermaid/parse", {
+            "mermaid": "flowchart LR\n  start([Params]) --> pipe[(ELT)] --> build_pdf[PDF] & build_pptx[PPTX] --> pub([Publish])"
+        })
+        assert parsed["ok"] is True
+        assert parsed["stats"]["nodes"] == 5 and parsed["stats"]["edges"] == 5
+
+        exported = call("/api/airflow/mermaid/export", {"graph": parsed["graph"]})
+        assert exported["ok"] is True
+        assert "flowchart LR" in exported["mermaid"]
+        assert "build_pdf & build_pptx" in exported["mermaid"]
+
+        # Cycle returns HTTP 400 cleanly
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            call("/api/airflow/mermaid/parse", {"mermaid": "flowchart LR\n  x --> y --> x"})
+        assert exc.value.code == 400
+    finally:
+        srv.shutdown()
