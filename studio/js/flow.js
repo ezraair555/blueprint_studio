@@ -50,6 +50,7 @@
   let drawerTab = 'code';
   let selEdgeId = null;
   let generatedCode = '';
+  let pinnedCode = '';
   let lastRun = null;
 
   // Data Flow selection: flowSel is the primary/edited card, flowSelSet is the
@@ -1216,8 +1217,26 @@
     bindConfigFields(box.querySelector('#f-cfg-sec'), n, () => F.renderInspector());
   };
 
+  /** Hydrate the drawer with code produced elsewhere (Workbench wiring). */
+  F.setGeneratedCode = function (code) {
+    pinnedCode = String(code || '');
+    generatedCode = pinnedCode;
+    drawerTab = 'code';
+    updateDrawerTabs();
+    F.renderDrawer();
+  };
+
+  F.clearGeneratedCode = function () { pinnedCode = ''; };
+
   F.refreshCode = async function () {
     const st = document.getElementById('flow-drawer-status');
+    const hasGraphNodes = ((BP.state.doc && BP.state.doc.pipeline && BP.state.doc.pipeline.nodes) || []).length > 0;
+    if (pinnedCode && !hasGraphNodes) {
+      generatedCode = pinnedCode;
+      if (st) st.textContent = 'Workbench wiring';
+      F.renderDrawer();
+      return;
+    }
     if (BP.state.engine.online) {
       try {
         if (st) st.textContent = 'Generating…';
@@ -1509,7 +1528,7 @@
     document.getElementById('btn-flow-arrange').onclick = F.autoArrange;
     document.getElementById('btn-flow-validate').onclick = F.validatePipeline;
     document.getElementById('btn-flow-profile').onclick = F.profilePipeline;
-    document.getElementById('btn-flow-refresh').onclick = F.refreshCode;
+    document.getElementById('btn-flow-refresh').onclick = () => { F.clearGeneratedCode(); F.refreshCode(); };
     document.getElementById('btn-flow-run').onclick = F.runPipeline;
     document.getElementById('btn-flow-copy').onclick = () => {
       U.copy(drawerTab === 'mermaid' ? F.mermaid() : (generatedCode || F.fallbackCode()), drawerTab === 'mermaid' ? 'Mermaid' : 'pipeline.py');

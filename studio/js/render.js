@@ -314,20 +314,20 @@
     if (n.type === 'text') {
       const txt = U.esc(T.params(n.text || ''));
       return `<div class="node n-text" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh}">
-        <div class="tx" style="${fontCss}justify-content:${valignCss(ts.valign)};padding:2px 4px">${txt}</div>${aiTextBadge}
+        <div class="tx" style="${fontCss}justify-content:${valignCss(ts.valign)};padding:2px 4px">${txt}</div>${bindDot}${aiTextBadge}
       </div>`;
     }
 
     if (n.type === 'rect' || n.type === 'ellipse' || n.type === 'note') {
       const txt = n.text ? `<div class="tx" style="${fontCss}justify-content:${valignCss(n.type === 'note' ? 'top' : ts.valign)};padding:${n.type === 'note' ? '12px 14px' : '14px 16px'}">${U.esc(T.params(n.text))}</div>` : '';
-      return `<div class="node n-${n.type}" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh}">${txt}${aiTextBadge}</div>`;
+      return `<div class="node n-${n.type}" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}${op}${rot}${sh}">${txt}${bindDot}${aiTextBadge}</div>`;
     }
 
     if (n.type === 'image') {
       const inner = n.src
         ? `<img class="img" src="${U.esc(n.src)}" style="object-fit:${n.fit || 'cover'};display:block;${radCss}" draggable="false" />`
         : `<div class="img-ph">${BP.icon('image')}</div>`;
-      return `<div class="node n-image" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}overflow:hidden;${op}${rot}${sh}">${inner}${intentBadge}</div>`;
+      return `<div class="node n-image" data-id="${U.esc(n.id)}" style="left:${x}px;top:${y}px;width:${n.w}px;height:${n.h}px;background:${fill};${borderCss}${radCss}overflow:hidden;${op}${rot}${sh}">${inner}${bindDot}${intentBadge}</div>`;
     }
 
     if (n.type === 'icon') {

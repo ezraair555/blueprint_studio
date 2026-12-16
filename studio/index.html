@@ -20,8 +20,9 @@
     <button class="folder-pill hidden" id="project-folder-pill" title="Active project folder — click to manage"><span data-icon="folder" data-sm></span><span class="lbl"></span></button>
 
     <nav class="ws-tabs" aria-label="Workspaces">
-      <button class="ws-tab" data-ws="flow"><span data-icon="git-branch"></span>Data Flow</button>
+      <button class="ws-tab active" data-ws="workbench" title="Template-first intake, data wiring, and build"><span data-icon="sparkles"></span>Workbench</button>
       <button class="ws-tab" data-ws="design"><span data-icon="frame"></span>Design</button>
+      <button class="ws-tab" data-ws="flow"><span data-icon="git-branch"></span>Data Flow</button>
       <button class="ws-tab" data-ws="themes"><span data-icon="palette"></span>Themes</button>
       <button class="ws-tab" data-ws="blueprint"><span data-icon="file-code"></span>Blueprint &amp; Build</button>
     </nav>
@@ -43,6 +44,152 @@
   </header>
 
   <main>
+    <!-- ================= WORKBENCH (default) ================= -->
+    <section class="ws" id="ws-workbench">
+      <div class="wb-shell">
+        <!-- Connected 5-stage workflow strip -->
+        <div class="wb-strip" id="wb-strip">
+          <div class="wb-step" data-step="template">
+            <span class="wb-step-num">1</span>
+            <div class="wb-step-body">
+              <div class="wb-step-k">Template</div>
+              <div class="wb-step-v" id="wb-st-template">Drop a file or sync blueprint</div>
+            </div>
+          </div>
+          <span class="wb-arrow">→</span>
+          <button type="button" class="wb-step wb-step-btn" data-goto="flow" title="Open the live ELT DAG in Data Flow">
+            <span class="wb-step-num">2</span>
+            <div class="wb-step-body">
+              <div class="wb-step-k">Data Flow</div>
+              <div class="wb-step-v" id="wb-st-flow">0 sources · 0 datasets</div>
+            </div>
+          </button>
+          <span class="wb-arrow">→</span>
+          <div class="wb-step" title="Slots wired to Data Flow datasets (Design canvas is optional)">
+            <span class="wb-step-num">3</span>
+            <div class="wb-step-body">
+              <div class="wb-step-k">Slot Wiring</div>
+              <div class="wb-step-v" id="wb-st-wiring">0 / 0 linked</div>
+            </div>
+          </div>
+          <span class="wb-arrow">→</span>
+          <button type="button" class="wb-step wb-step-btn" data-goto="themes" title="Edit extracted fonts, colors, and chart palette">
+            <span class="wb-step-num">4</span>
+            <div class="wb-step-body">
+              <div class="wb-step-k">Themes</div>
+              <div class="wb-step-v" id="wb-st-theme">Default theme</div>
+            </div>
+          </button>
+          <span class="wb-arrow">→</span>
+          <button type="button" class="wb-step wb-step-btn" data-goto="blueprint" title="Open Blueprint &amp; Build outputs">
+            <span class="wb-step-num">5</span>
+            <div class="wb-step-body">
+              <div class="wb-step-k">Blueprint &amp; Build</div>
+              <div class="wb-step-v" id="wb-st-build">Not built yet</div>
+            </div>
+          </button>
+          <div class="grow"></div>
+          <div class="wb-strip-actions">
+            <button class="btn sm" data-goto="design" title="Optional: tweak layout visually on the Design canvas"><span data-icon="frame" data-sm></span>Design (optional)</button>
+            <button class="btn sm" id="wb-sync-doc" title="Inspect &amp; wire the currently open blueprint (including edits from Design, Data Flow, or Themes)"><span data-icon="refresh" data-sm></span>Sync Active Blueprint</button>
+            <button class="btn sm primary" id="wb-build-top" disabled><span data-icon="play" data-sm></span>Build &amp; Open →</button>
+          </div>
+        </div>
+
+        <div class="wb">
+          <!-- Left Pane: Template Inventory -->
+          <aside class="wb-pane wb-left">
+            <div class="wb-head">
+              <div>
+                <div class="wb-eyebrow">Template-first intake</div>
+                <div class="wb-title">Template Inventory</div>
+              </div>
+              <div class="row">
+                <button class="btn sm" id="wb-new" title="Upload a new .pptx, .xlsx, .docx, or .pdf">New Template</button>
+              </div>
+            </div>
+
+            <div class="wb-project-row">
+              <select class="inp" id="wb-projects" title="Open a workbench project"></select>
+              <span class="wb-badge" id="wb-status">—</span>
+            </div>
+
+            <div class="dropzone" id="wb-drop">
+              <div data-icon="upload" class="wb-drop-ic"></div>
+              <div class="wb-drop-text">
+                <b>Drop a deck, sheet, doc, or PDF</b>
+                <span class="hint">.pptx · .xlsx · .docx · .pdf — layout preserved, dynamic elements become live slots</span>
+              </div>
+            </div>
+            <input type="file" id="wb-file" accept=".pptx,.potx,.xlsx,.xltx,.docx,.dotx,.pdf" class="hidden" />
+
+            <div class="wb-summary" id="wb-summary"></div>
+
+            <div class="wb-filter-bar">
+              <input class="inp wb-search" id="wb-search" placeholder="Filter slots by name, id, or value…" />
+              <div class="wb-filters" id="wb-filters">
+                <button class="wb-fchip active" data-f="all">All</button>
+                <button class="wb-fchip" data-f="unlinked">Needs data</button>
+                <button class="wb-fchip" data-f="linked">Linked</button>
+                <button class="wb-fchip" data-f="metric">Metric</button>
+                <button class="wb-fchip" data-f="table">Table</button>
+                <button class="wb-fchip" data-f="visual">Visual</button>
+                <button class="wb-fchip" data-f="text">AI Text</button>
+                <button class="wb-fchip" data-f="ignored">Ignored</button>
+              </div>
+            </div>
+
+            <div class="wb-slots scroll" id="wb-slots">
+              <div class="empty">Drop a template file or click <b>Sync Active Blueprint</b> to inspect slots.</div>
+            </div>
+          </aside>
+
+          <!-- Right Pane: Data Flow Wiring & Interactive Slot Inspector -->
+          <div class="wb-pane wb-right">
+            <div class="wb-head">
+              <div>
+                <div class="wb-eyebrow">Data flow wiring &amp; live verification</div>
+                <div class="wb-title">Pipeline &amp; Slot Inspector</div>
+              </div>
+              <div class="row">
+                <button class="btn sm" id="wb-open-prompt" title="View or copy the AI agent wiring prompt">Agent prompt</button>
+                <button class="btn sm" id="wb-refresh" title="Reload manifest &amp; sync tabs"><span data-icon="refresh" data-sm></span></button>
+              </div>
+            </div>
+
+            <div class="wb-ds-card">
+              <div class="wb-ds-top">
+                <label class="wb-ds-lbl">Data source</label>
+                <select class="inp" id="wb-ds-select"><option value="">— attach CSV, Parquet, Excel, DuckDB, or SQL —</option></select>
+                <button class="btn sm" id="wb-ds-upload"><span data-icon="upload" data-sm></span>Attach file</button>
+                <button class="btn sm primary" id="wb-generate" disabled><span data-icon="sparkles" data-sm></span>Auto-Wire &amp; Sync Data Flow</button>
+                <input type="file" id="wb-ds-file" accept=".csv,.tsv,.parquet,.xlsx,.duckdb,.db,.sql,.ddl" class="hidden" />
+              </div>
+              <div class="wb-schema" id="wb-schema"></div>
+            </div>
+
+            <div class="wb-code-head">
+              <div class="seg" id="wb-code-tabs">
+                <button data-c="inspector" class="active">Slot Inspector &amp; Test</button>
+                <button data-c="dataflow">Data Flow Map</button>
+                <button data-c="code">pipeline.py</button>
+                <button data-c="md">blueprint.md</button>
+              </div>
+              <div class="grow"></div>
+              <span class="muted mono" id="wb-code-status"></span>
+              <button class="btn sm" id="wb-build" disabled><span data-icon="play" data-sm></span>Build Blueprint</button>
+              <button class="btn sm" id="wb-copy" title="Copy current code or markdown"><span data-icon="copy" data-sm></span>Copy</button>
+            </div>
+
+            <div class="wb-inspector scroll" id="wb-inspector"></div>
+            <div class="wb-dfmap scroll hidden" id="wb-dfmap"></div>
+            <pre class="wb-code scroll hidden" id="wb-code">Attach a data source, then click Auto-Wire &amp; Sync Data Flow.</pre>
+            <pre class="wb-md scroll hidden" id="wb-md"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ================= DESIGN ================= -->
     <section class="ws" id="ws-design">
       <aside class="panel left">
@@ -188,6 +335,7 @@
   <script src="js/panels.js"></script>
   <script src="js/flow.js"></script>
   <script src="js/themes.js"></script>
+  <script src="js/workbench.js"></script>
   <script src="js/blueprint.js"></script>
   <script src="js/app.js"></script>
 </body>

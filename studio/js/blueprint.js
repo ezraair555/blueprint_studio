@@ -7,6 +7,7 @@
 
   let files = {};
   let activeFile = 'BLUEPRINT.md';
+  let workbenchMarkdownLoaded = false;
   let viewMode = 'preview';
   let lastBuild = null;
   let lastQa = null;
@@ -609,6 +610,7 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
         </div>
         <label class="check" style="margin-bottom:8px"><input type="checkbox" id="bp-run-pipe" checked /> Run ELT pipeline &amp; apply bindings</label>
         ${destHtml}
+        ${BP.state.manifest ? `<div class="row" style="margin-bottom:6px"><button class="btn grow" id="bp-btn-compile" title="Bake Workbench slot values into this blueprint, then render every enabled format">${BP.icon('sparkles', true)}Compile Final Output (Workbench)</button></div>` : ''}
         <div class="row">
           <button class="btn primary grow" id="bp-btn-build">${BP.icon('play', true)}Build Selected</button>
           <button class="btn" id="bp-btn-dl-folder" title="Download built outputs to a folder">${BP.icon('folder', true)}To Folder…</button>
@@ -699,6 +701,22 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
 
     box.querySelectorAll('[data-bo]').forEach(el => el.onchange = () => { d.outputs[el.dataset.bo] = { enabled: el.checked }; BP.commit('Outputs'); });
     box.querySelector('#bp-btn-build').onclick = B.renderOutputs;
+    const compileBtn = box.querySelector('#bp-btn-compile');
+    if (compileBtn) compileBtn.onclick = async () => {
+      if (!BP.workbench) return;
+      compileBtn.disabled = true;
+      const label = compileBtn.innerHTML;
+      compileBtn.innerHTML = BP.icon('refresh', true) + 'Compiling…';
+      try {
+        await BP.workbench.build(false);
+        await B.renderOutputs();
+      } catch (e) {
+        BP.toast('Compile failed: ' + e.message, true);
+      } finally {
+        compileBtn.disabled = false;
+        compileBtn.innerHTML = label;
+      }
+    };
     box.querySelector('#bp-btn-zip').onclick = B.downloadBundle;
     const dlFolderBtn = box.querySelector('#bp-btn-dl-folder');
     if (dlFolderBtn) dlFolderBtn.onclick = () => B.downloadOutputsToFolder();
@@ -800,6 +818,28 @@ ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
   B.render = function () {
     B.renderLeft();
     B.generateFiles();
+    B.loadWorkbenchMarkdown();
+  };
+
+  /** Pull the Workbench-authored blueprint.md into the file viewer. */
+  B.loadWorkbenchMarkdown = async function () {
+    const m = BP.state.manifest;
+    if (!m || !m.project_id) return;
+    try {
+      const res = await fetch(BP.state.engine.base + '/blueprint-files/' + encodeURIComponent(m.project_id) + '/blueprint.md',
+        { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const text = await res.text();
+      if (!text) return;
+      files['blueprint.md'] = text;
+      if (!workbenchMarkdownLoaded) {
+        workbenchMarkdownLoaded = true;
+        activeFile = 'blueprint.md';
+        viewMode = 'preview';
+        document.querySelectorAll('#bp-view-mode button').forEach(x => x.classList.toggle('active', x.dataset.m === 'preview'));
+      }
+      if (BP.state.ui.ws === 'blueprint') B.renderViewer();
+    } catch (e) { /* engine offline */ }
   };
 
   B.init = function () {

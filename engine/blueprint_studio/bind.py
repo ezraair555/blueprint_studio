@@ -134,13 +134,15 @@ def _bind_node(
     df = datasets[ds_name]
     ntype = node.get("type")
 
-    if ntype == "kpi":
+    if ntype in ("kpi", "text", "rect", "ellipse", "note"):
         col = bind.get("column")
         agg = str(bind.get("agg") or "first")
         fmt = bind.get("format")
         val = _aggregate_series(df, col, agg)
         node["text"] = _format_value(val, fmt)
-        log.append(f"[bind] kpi {node.get('name')!r} <- {ds_name}.{col or '*'} ({agg}) = {node['text']}")
+        if ntype == "kpi":
+            node["value"] = val
+        log.append(f"[bind] {ntype} {node.get('name')!r} <- {ds_name}.{col or '*'} ({agg}) = {node['text']}")
 
     elif ntype == "table":
         req_cols = bind.get("columns")

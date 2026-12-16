@@ -14,3 +14,7 @@ beautifulsoup4>=4.12.0
 fonttools>=4.40.0
 
 zstandard>=0.22.0
+
+# Optional — Workbench chart/table renderers (fall back to matplotlib/pandas)
+# plotnine>=0.13.0
+# great-tables>=0.10.0

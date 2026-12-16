@@ -8,10 +8,12 @@
   A.switchWorkspace = function (ws) {
     BP.state.ui.ws = ws;
     document.querySelectorAll('.ws-tab').forEach(b => b.classList.toggle('active', b.dataset.ws === ws));
-    ['design', 'flow', 'themes', 'blueprint'].forEach(k => {
-      document.getElementById('ws-' + k).classList.toggle('hidden', k !== ws);
+    ['workbench', 'design', 'flow', 'themes', 'blueprint'].forEach(k => {
+      const el = document.getElementById('ws-' + k);
+      if (el) el.classList.toggle('hidden', k !== ws);
     });
-    if (ws === 'design') { BP.render.world(); BP.panels.renderInspector(); }
+    if (ws === 'workbench') { if (BP.workbench) BP.workbench.render(); }
+    else if (ws === 'design') { BP.render.world(); BP.panels.renderInspector(); }
     else if (ws === 'flow') BP.flow.render();
     else if (ws === 'themes') BP.themes.render();
     else if (ws === 'blueprint') BP.blueprint.render();
@@ -33,6 +35,17 @@
     if (BP.flow && BP.flow.focusNode) BP.flow.focusNode(target.id);
     BP.toast(`Data Flow → ${dataset}`);
     return true;
+  };
+
+  /** Jump from Design or Data Flow straight to a Workbench slot in the Binding Inspector. */
+  A.openSlot = function (slotId) {
+    if (!slotId) return false;
+    A.switchWorkspace('workbench');
+    if (BP.workbench && BP.workbench.selectSlot) {
+      BP.workbench.selectSlot(slotId);
+      return true;
+    }
+    return false;
   };
 
   /** Jump from a Data Flow dataset to a bound canvas layer, opening the Data tab. */
@@ -532,6 +545,7 @@
     BP.panels.init();
     BP.flow.init();
     BP.themes.init();
+    if (BP.workbench) BP.workbench.init();
     BP.blueprint.init();
     initTopbar();
 
@@ -562,8 +576,9 @@
     BP.panels.renderPages();
     BP.panels.renderLayers();
     BP.panels.renderInspector();
-    A.switchWorkspace('design');
-    setTimeout(() => BP.canvas.fit(), 30);
+    const startWs = (BP.state.ui && BP.state.ui.ws) || 'workbench';
+    A.switchWorkspace(startWs);
+    setTimeout(() => { if (startWs === 'design') BP.canvas.fit(); }, 30);
 
     // Allow dragging & dropping a PDF/PPTX/DOCX/XLSX/CSV/HTML file directly onto the Design stage
     const stage = document.getElementById('stage');

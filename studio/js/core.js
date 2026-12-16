@@ -618,12 +618,13 @@
   BP.state = {
     doc: null,
     ui: {
-      ws: 'design', pageId: null, selection: [], tool: 'select', framePreset: 'slide-16x9',
+      ws: 'workbench', pageId: null, selection: [], tool: 'select', framePreset: 'slide-16x9',
       zoom: 0.5, panX: 80, panY: 80, enteredGroup: null, leftTab: 'layers', rightTab: 'design',
       showGrid: false, snap: true, expanded: {}, flowSel: null, flowSelSet: [], uiTheme: 'dark',
       referenceMode: 'blueprint', referenceOpacity: 0.5
     },
-    engine: { online: false, caps: {}, base: '' }
+    engine: { online: false, caps: {}, base: '' },
+    manifest: null
   };
   const S = BP.state;
 
@@ -712,6 +713,8 @@
   };
   BP.setDoc = function (doc) {
     S.doc = BP.normalizeDoc(doc);
+    const wbId = S.doc && S.doc.meta && S.doc.meta.workbench && S.doc.meta.workbench.project_id;
+    if (S.manifest && S.manifest.project_id !== wbId) S.manifest = null;
     S.ui.pageId = S.doc.pages[0].id;
     S.ui.selection = [];
     S.ui.enteredGroup = null;

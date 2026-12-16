@@ -62,6 +62,7 @@ from .review import (
 )
 from .theme.extract import extract_theme
 from .theme.markdown import parse_theme_markdown, render_theme_markdown
+from . import workbench as workbench_engine
 from .workflow import (
     apply_ai_answers,
     collect_ai_prompts,
@@ -198,8 +199,10 @@ class BlueprintStudioServer(ThreadingHTTPServer):
         self.workflows_dir = self.workspace_dir / "workflows"
         self.imports_dir = self.workspace_dir / "imports"
         self.blocks_dir = self.workspace_dir / "blocks"
+        self.blueprints_dir = self.workspace_dir / "blueprints"
         self.auth_token = auth_token or secrets.token_urlsafe(32)
-        for d in (self.output_dir, self.themes_dir, self.projects_dir, self.workflows_dir, self.imports_dir, self.blocks_dir):
+        for d in (self.output_dir, self.themes_dir, self.projects_dir, self.workflows_dir,
+                  self.imports_dir, self.blocks_dir, self.blueprints_dir):
             d.mkdir(parents=True, exist_ok=True)
         super().__init__(server_address, BlueprintStudioHandler)
 
@@ -403,7 +406,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     return
 
             if (
-                path == "/api" or path.startswith(("/api/", "/files/", "/workflow-files/", "/import-files/"))
+                path == "/api" or path.startswith(("/api/", "/files/", "/workflow-files/", "/import-files/", "/blueprint-files/"))
             ) and not self._is_authenticated():
                 self._send_error_json("Authentication required", HTTPStatus.UNAUTHORIZED)
                 return
@@ -517,6 +520,67 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/files/"):
                 self._serve_file(self.server.output_dir, path[len("/files/") :])
+                return
+
+            if path == "/api/workbench/projects":
+                self._send_json({"ok": True,
+                                 "projects": workbench_engine.list_projects(self.server.workspace_dir)})
+                return
+
+            if path == "/api/workbench/manifest":
+                qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+                slug = (qs.get("project") or qs.get("projectId") or [""])[0].strip()
+                if not slug:
+                    self._send_error_json("Provide ?project=<slug>", HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    manifest = workbench_engine.load_manifest(self.server.workspace_dir, slug)
+                except FileNotFoundError:
+                    self._send_error_json(f"Workbench project not found: {slug}", HTTPStatus.NOT_FOUND)
+                    return
+                root = workbench_engine.project_dir(self.server.workspace_dir, slug)
+                pipeline_path = root / "pipeline.py"
+                blueprint = None
+                if (root / "blueprint.json").exists():
+                    try:
+                        blueprint = json.loads((root / "blueprint.json").read_text(encoding="utf-8"))
+                    except Exception:
+                        blueprint = None
+                theme = None
+                if (root / "theme.yaml").exists():
+                    try:
+                        import yaml as _yaml
+                        theme = _yaml.safe_load((root / "theme.yaml").read_text(encoding="utf-8"))
+                    except Exception:
+                        theme = None
+                markdown = ""
+                if (root / "blueprint.md").exists():
+                    markdown = (root / "blueprint.md").read_text(encoding="utf-8")
+                self._send_json({
+                    "ok": True,
+                    "manifest": manifest,
+                    "pipeline": pipeline_path.read_text(encoding="utf-8") if pipeline_path.exists() else "",
+                    "blueprint": blueprint,
+                    "theme": theme,
+                    "markdown": markdown,
+                })
+                return
+
+            if path.startswith("/blueprint-files/"):
+                rel = urllib.parse.unquote(path[len("/blueprint-files/"):]).lstrip("/")
+                if "/" not in rel:
+                    self._send_error_json("Invalid blueprint file path", HTTPStatus.BAD_REQUEST)
+                    return
+                raw_slug, subpath = rel.split("/", 1)
+                if (not raw_slug or raw_slug in (".", "..") or "\\" in raw_slug
+                        or "\\" in subpath or not subpath.strip("/")):
+                    self._send_error_json("Forbidden path", HTTPStatus.FORBIDDEN)
+                    return
+                bp_dir = _safe_child(self.server.blueprints_dir, raw_slug)
+                if bp_dir is None or bp_dir == self.server.blueprints_dir.resolve():
+                    self._send_error_json("Forbidden path", HTTPStatus.FORBIDDEN)
+                    return
+                self._serve_file(bp_dir, subpath)
                 return
 
             if path.startswith("/workflow-files/"):
@@ -1179,6 +1243,121 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                         "dataFiles": _list_workspace_data_files(self.server.workspace_dir),
                     }
                 )
+                return
+
+            if path == "/api/workbench/ingest":
+                name = str(body.get("name") or "").strip()
+                data_b64 = str(body.get("data") or "").strip()
+                if not name or not data_b64:
+                    self._send_error_json("Provide 'name' and base64 'data'", HTTPStatus.BAD_REQUEST)
+                    return
+                raw = _decode_upload_b64(data_b64, max_bytes=MAX_UPLOAD_BYTES)
+                manifest = workbench_engine.ingest_template(
+                    self.server.workspace_dir,
+                    name,
+                    raw,
+                    project_id=str(body.get("projectId") or "").strip() or None,
+                    name_hint=str(body.get("nameHint") or "").strip() or None,
+                )
+                root_dir = workbench_engine.project_dir(self.server.workspace_dir, manifest["project_id"])
+                bp_doc = json.loads((root_dir / "blueprint.json").read_text(encoding="utf-8")) if (root_dir / "blueprint.json").exists() else None
+                self._send_json({
+                    "ok": True,
+                    "action": "workbench_ingest",
+                    "manifest": manifest,
+                    "blueprint": bp_doc,
+                    "theme": bp_doc.get("theme") if isinstance(bp_doc, dict) else None,
+                })
+                return
+
+            if path == "/api/workbench/manifest":
+                slug = str(body.get("projectId") or body.get("project") or "").strip()
+                if not slug:
+                    self._send_error_json("Provide 'projectId'", HTTPStatus.BAD_REQUEST)
+                    return
+                updates = body.get("slots") if isinstance(body.get("slots"), list) else []
+                self._send_json(workbench_engine.update_slots(
+                    self.server.workspace_dir, slug, updates))
+                return
+
+            if path == "/api/workbench/wiring":
+                slug = str(body.get("projectId") or "").strip()
+                if not slug:
+                    self._send_error_json("Provide 'projectId'", HTTPStatus.BAD_REQUEST)
+                    return
+                data_source = str(body.get("dataSource") or "").strip() or None
+                upload_name = str(body.get("dataName") or "").strip()
+                upload_b64 = str(body.get("data") or "").strip()
+                profile = None
+                if upload_name and upload_b64:
+                    raw = _decode_upload_b64(upload_b64, max_bytes=MAX_UPLOAD_BYTES)
+                    profile = workbench_engine.attach_data_source(
+                        self.server.workspace_dir, slug, upload_name, raw)
+                    data_source = profile["path"]
+                if bool(body.get("attachOnly")):
+                    self._send_json({"ok": True, "action": "workbench_attach",
+                                     "profile": profile,
+                                     "manifest": workbench_engine.load_manifest(
+                                         self.server.workspace_dir, slug)})
+                    return
+                answers = body.get("answers") if isinstance(body.get("answers"), dict) else None
+                result = workbench_engine.generate_wiring(
+                    self.server.workspace_dir, slug,
+                    data_source=data_source, answers=answers,
+                    mode="answers" if answers else None,
+                )
+                payload = {k: v for k, v in result.items() if k != "pipeline"}
+                payload["pipeline"] = {"path": result["pipeline"]["path"],
+                                       "slots": result["pipeline"]["slots"]}
+                payload["code"] = result["pipeline"]["code"]
+                self._send_json(payload)
+                return
+
+            if path == "/api/workbench/slot-binding":
+                slug = str(body.get("projectId") or "").strip()
+                slot_id = str(body.get("slotId") or "").strip()
+                if not slug or not slot_id:
+                    self._send_error_json("Provide 'projectId' and 'slotId'", HTTPStatus.BAD_REQUEST)
+                    return
+                patch = body.get("patch") if isinstance(body.get("patch"), dict) else body
+                theme_ov = body.get("theme") if isinstance(body.get("theme"), dict) else None
+                self._send_json(workbench_engine.update_slot_binding(
+                    self.server.workspace_dir, slug, slot_id, patch, theme_override=theme_ov))
+                return
+
+            if path == "/api/workbench/sync-doc":
+                bp_raw = body.get("blueprint")
+                if not isinstance(bp_raw, dict):
+                    self._send_error_json("Provide 'blueprint' object", HTTPStatus.BAD_REQUEST)
+                    return
+                slug = str(body.get("projectId") or "").strip() or None
+                self._send_json(workbench_engine.sync_from_blueprint(
+                    self.server.workspace_dir, bp_raw, project_id=slug))
+                return
+
+            if path == "/api/workbench/test-slot":
+                slug = str(body.get("projectId") or "").strip()
+                slot_id = str(body.get("slotId") or "").strip()
+                if not slug or not slot_id:
+                    self._send_error_json("Provide 'projectId' and 'slotId'", HTTPStatus.BAD_REQUEST)
+                    return
+                theme_ov = body.get("theme") if isinstance(body.get("theme"), dict) else None
+                self._send_json(workbench_engine.test_slot(
+                    self.server.workspace_dir, slug, slot_id, theme_override=theme_ov))
+                return
+
+            if path == "/api/workbench/build":
+                slug = str(body.get("projectId") or "").strip()
+                if not slug:
+                    self._send_error_json("Provide 'projectId'", HTTPStatus.BAD_REQUEST)
+                    return
+                answers = body.get("answers") if isinstance(body.get("answers"), dict) else None
+                formats = body.get("formats")
+                if not isinstance(formats, list):
+                    formats = []
+                formats = [str(f).lower() for f in formats if str(f).lower() in ALL_FORMATS]
+                self._send_json(workbench_engine.build_project(
+                    self.server.workspace_dir, slug, answers=answers, formats=formats))
                 return
 
             if path == "/api/import":

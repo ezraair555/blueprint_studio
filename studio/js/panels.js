@@ -776,11 +776,20 @@
       return;
     }
     const n = sel[0];
-    const bindable = ['kpi', 'table', 'chart'].includes(n.type);
+    const bindable = ['kpi', 'table', 'chart', 'text', 'rect', 'ellipse', 'note', 'image'].includes(n.type);
+    const isScalarBind = ['kpi', 'text', 'rect', 'ellipse', 'note'].includes(n.type);
+    const isChartBind = ['chart', 'image'].includes(n.type);
     const canAiText = ['text', 'rect', 'ellipse', 'note'].includes(n.type);
     const b = n.bind || {};
     const intentState = BP.intent ? BP.intent.classify(n) : '';
     box.innerHTML = `
+      ${n.workbenchSlotId ? `<div class="section wb-inspector-card">
+        <div class="section-head"><span>Workbench Slot</span><code class="mono" style="font-size:10px;color:var(--accent)">{{ ${U.esc(n.workbenchSlotId)} }}</code></div>
+        <div class="row" style="gap:6px">
+          <button class="btn sm grow" id="d-open-wb">${BP.icon('sparkles', true)}Edit in Workbench</button>
+          ${b.dataset ? `<button class="btn sm" id="d-open-flow-top">${BP.icon('git-branch', true)}Data Flow</button>` : ''}
+        </div>
+      </div>` : ''}
       <div class="section">
         <div class="section-head"><span>AI / Developer Build Intent</span></div>
         <textarea class="inp" rows="4" id="d-intent" placeholder="Explain how this layer should behave, calculate or render when built by AI or Python…">${U.esc(n.intent || '')}</textarea>
@@ -809,7 +818,7 @@
           </select>
         </div>
         ${b.dataset ? `<div class="row" style="margin:-2px 0 10px"><button class="btn sm" id="d-open-flow">${BP.icon('git-branch', true)}Open ${U.esc(b.dataset)} in Data Flow</button></div>` : ''}
-        ${b.dataset && n.type === 'kpi' ? `
+        ${b.dataset && isScalarBind ? `
           <div class="field"><label>Column</label><input class="inp mono" data-bk="column" value="${U.esc(b.column || '')}" placeholder="e.g. headcount" /></div>
           <div class="grid2">
             <div class="field"><label>Aggregation</label><select class="inp" data-bk="agg">${['sum', 'avg', 'count', 'min', 'max', 'first', 'last'].map(a => `<option value="${a}" ${(b.agg || 'sum') === a ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
@@ -818,7 +827,7 @@
         ${b.dataset && n.type === 'table' ? `
           <div class="field"><label>Columns (comma-separated, blank = all)</label><input class="inp mono" id="d-cols" value="${U.esc((b.columns || []).join(', '))}" /></div>
           <div class="field"><label>Max rows</label><input class="inp mono" type="number" data-bk="limit" value="${b.limit || 25}" /></div>` : ''}
-        ${b.dataset && n.type === 'chart' ? `
+        ${b.dataset && isChartBind ? `
           <div class="field"><label>Category column (X axis)</label><input class="inp mono" data-bk="categoryColumn" value="${U.esc(b.categoryColumn || '')}" placeholder="e.g. month" /></div>
           <div class="field"><label>Value columns (comma-separated)</label><input class="inp mono" id="d-vcols" value="${U.esc((b.valueColumns || []).join(', '))}" placeholder="e.g. voluntary, involuntary" /></div>` : ''}
       </div>` : `<div class="section"><div class="hint">Text layers support <code>{{param_name}}</code>, <code>{{meta.name}}</code> and <code>{{today}}</code> placeholders.</div></div>`}
@@ -861,6 +870,10 @@
     };
     const unb = box.querySelector('#d-unbind');
     if (unb) unb.onclick = () => { n.bind = null; BP.render.world(); BP.commit('Unbind'); P.renderInspector(); };
+    const openWbBtn = box.querySelector('#d-open-wb');
+    if (openWbBtn) openWbBtn.onclick = () => BP.app && BP.app.openSlot && BP.app.openSlot(n.workbenchSlotId);
+    const openFlowTopBtn = box.querySelector('#d-open-flow-top');
+    if (openFlowTopBtn) openFlowTopBtn.onclick = () => BP.app && BP.app.openDataset && BP.app.openDataset(b.dataset);
     const openFlow = box.querySelector('#d-open-flow');
     if (openFlow) openFlow.onclick = () => BP.app.openDataset(b.dataset);
     box.querySelectorAll('[data-bk]').forEach(el => el.onchange = () => {
