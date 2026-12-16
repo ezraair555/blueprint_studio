@@ -160,10 +160,16 @@
             <div class="wb-ds-card">
               <div class="wb-ds-top">
                 <label class="wb-ds-lbl">Data source</label>
-                <select class="inp" id="wb-ds-select"><option value="">— attach CSV, Parquet, Excel, DuckDB, or SQL —</option></select>
+                <select class="inp" id="wb-ds-select" title="Pick a published Data Flow dataset or an attached file"><option value="">— choose Data Flow dataset or attach file —</option></select>
+                <button class="btn sm" id="wb-ds-refresh" title="Refresh &amp; profile published datasets from Data Flow"><span data-icon="git-branch" data-sm></span>Sync Data Flow</button>
                 <button class="btn sm" id="wb-ds-upload"><span data-icon="upload" data-sm></span>Attach file</button>
                 <button class="btn sm primary" id="wb-generate" disabled><span data-icon="sparkles" data-sm></span>Auto-Wire &amp; Sync Data Flow</button>
                 <input type="file" id="wb-ds-file" accept=".csv,.tsv,.parquet,.xlsx,.duckdb,.db,.sql,.ddl" class="hidden" />
+              </div>
+              <div class="wb-params-bar" id="wb-params-bar">
+                <span class="wb-ds-lbl">Parameters</span>
+                <div class="wb-params-list" id="wb-params"></div>
+                <button class="btn xs" id="wb-param-add" title="Add a custom build/filter parameter">+ Param</button>
               </div>
               <div class="wb-schema" id="wb-schema"></div>
             </div>

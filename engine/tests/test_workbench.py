@@ -455,3 +455,169 @@ def test_18_http_slot_binding_and_sync_doc_routes(tmp_path):
         assert synced["ok"] is True and synced["manifest"]["dataflow"]["publish_count"] >= 1
     finally:
         srv.shutdown()
+
+
+def test_19_period_parameter_filters_slots_dataflow_and_substitutes_titles(workspace):
+    """Changing report_period filters test_slot, Data Flow SQL, and substitutes {{report_period}} in outputs."""
+    from blueprint_studio.pipeline.runner import run_pipeline
+
+    ws, slug = workspace
+    profile = wb.attach_data_source(ws, slug, "operations.csv", CSV.encode())
+    wired = wb.generate_wiring(ws, slug, data_source=profile["path"])
+    bp = wired["blueprint"]
+
+    # Default report_period auto-seeded to latest CSV period (2026-12)
+    param_map = {p["name"]: p["default"] for p in wired["manifest"]["params"]}
+    assert param_map["report_period"] == "2026-12"
+    assert "as_of_date" in param_map
+
+    # Verify Data Flow SQL filter node respects report_period=2026-09 natively
+    pipe_res = run_pipeline(bp, params={"report_period": "2026-09"}, base_dir=ws)
+    assert len(pipe_res.datasets["operations"]) == 3
+    assert pipe_res.datasets["operations"]["period"].iloc[-1] == "2026-09"
+
+    # Verify Workbench test_slot filters metric, table, and visual to <= 2026-09
+    slots = wired["manifest"]["slots"]
+    rev = next(s for s in slots if s["kind"] == "metric" and (s["meta"].get("label") or "") == "Revenue")
+    tbl = next(s for s in slots if s["kind"] == "table")
+    vis = next(s for s in slots if s["kind"] == "visual")
+
+    rev_09 = wb.test_slot(ws, slug, rev["id"], params={"report_period": "2026-09"})
+    assert rev_09["ok"] and rev_09["value"] == pytest.approx(1190000.0)
+    assert rev_09["display"] == "$1,190,000"
+
+    tbl_09 = wb.test_slot(ws, slug, tbl["id"], params={"report_period": "2026-09"})
+    assert tbl_09["ok"] and len(tbl_09["rows"]) == 3
+
+    vis_09 = wb.test_slot(ws, slug, vis["id"], params={"report_period": "2026-09"})
+    assert vis_09["ok"] and vis_09["chart"]["categories"] == ["2026-07", "2026-08", "2026-09"]
+
+    # Put {{report_period}} inside a text slot override and build HTML -> verify substitution!
+    txt = next(s for s in slots if s["kind"] == "text" and s["status"] == "linked")
+    wb.update_slot_binding(ws, slug, txt["id"], {"text": "Operations Review — {{report_period}}"})
+    built = wb.build_project(ws, slug, formats=["html"], params={"report_period": "2026-09"})
+    assert built["ok"] is True
+    html_text = (wb.project_dir(ws, slug) / "output" / f"{slug}.html").read_text(encoding="utf-8")
+    assert "Operations Review — 2026-09" in html_text
+    assert "$1,190,000" in html_text
+
+
+def test_20_dataflow_published_dataset_links_to_template_elements(workspace):
+    """Published Data Flow datasets appear as Workbench sources and bind directly to template elements."""
+    ws, slug = workspace
+    bp_path = wb.project_dir(ws, slug) / "blueprint.json"
+    bp = json.loads(bp_path.read_text(encoding="utf-8"))
+
+    # Author a multi-step custom pipeline in Data Flow: Inline -> SQL -> Publish(regional_summary)
+    bp["pipeline"] = {
+        "engine": "duckdb",
+        "nodes": [
+            {
+                "id": "n_in", "kind": "extract", "op": "inline", "name": "regions_raw",
+                "x": 40, "y": 60,
+                "config": {
+                    "columns": ["region", "sales"],
+                    "rows": [["East", 500000], ["West", 750000]],
+                },
+            },
+            {
+                "id": "n_sql", "kind": "transform", "op": "sql", "name": "regions_total",
+                "x": 280, "y": 60,
+                "config": {"sql": "SELECT region, CAST(sales AS DOUBLE) AS sales FROM regions_raw"},
+            },
+            {
+                "id": "n_pub", "kind": "publish", "op": "dataset", "name": "regional_summary",
+                "x": 520, "y": 60,
+                "config": {"name": "regional_summary"},
+            },
+        ],
+        "edges": [
+            {"id": "e1", "from": "n_in", "to": "n_sql"},
+            {"id": "e2", "from": "n_sql", "to": "n_pub"},
+        ],
+    }
+
+    prof = wb.profile_dataflow_datasets(ws, slug, blueprint=bp)
+    assert prof["ok"] is True
+    assert any(d["path"] == "dataflow://regional_summary" and d["tables"][0]["rows"] == 2 for d in prof["datasets"])
+
+    # Link the Revenue metric slot directly to dataflow://regional_summary (sum of sales = 1,250,000)
+    rev = next(s for s in prof["manifest"]["slots"] if s["kind"] == "metric")
+    linked = wb.update_slot_binding(ws, slug, rev["id"], {
+        "table": "regional_summary",
+        "source": "dataflow://regional_summary",
+        "column": "sales",
+        "agg": "sum",
+        "format": "currency",
+    })
+    assert linked["ok"] is True
+    assert linked["slot"]["dataset"] == "regional_summary"
+    # Must NOT duplicate the user's Data Flow nodes with wb_ext_ cards
+    assert not any(n["id"].startswith("wb_ext_") for n in linked["blueprint"]["pipeline"]["nodes"])
+
+    live = wb.test_slot(ws, slug, rev["id"])
+    assert live["ok"] is True
+    assert live["value"] == pytest.approx(1250000.0)
+    assert live["display"] == "$1,250,000"
+
+
+def test_21_http_params_and_dataflow_datasets_routes(tmp_path):
+    from blueprint_studio.server import create_server
+
+    ws = tmp_path / "http_v3_ws"
+    ws.mkdir()
+    deck = _make_template(tmp_path)
+    srv = create_server(host="127.0.0.1", port=0, workspace_dir=ws)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    token = srv.auth_token
+
+    def call(path, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(
+            base + path, data=data,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            method="POST" if data else "GET",
+        )
+        with urllib.request.urlopen(req, timeout=180) as response:
+            return json.loads(response.read().decode())
+
+    try:
+        call("/api/workbench/ingest", {
+            "name": deck.name,
+            "data": base64.b64encode(deck.read_bytes()).decode(),
+            "projectId": "v3_deck",
+        })
+        wired = call("/api/workbench/wiring", {
+            "projectId": "v3_deck",
+            "dataName": "operations.csv",
+            "data": base64.b64encode(CSV.encode()).decode(),
+        })
+        rev = next(s for s in wired["manifest"]["slots"]
+                   if s["kind"] == "metric" and (s["meta"].get("label") or "") == "Revenue")
+
+        # Update params via HTTP
+        p_res = call("/api/workbench/params", {
+            "projectId": "v3_deck",
+            "params": {"report_period": "2026-08", "as_of_date": "2026-08-31"},
+        })
+        assert p_res["ok"] is True
+
+        # Profile published Data Flow datasets via HTTP
+        df_res = call("/api/workbench/dataflow-datasets", {
+            "projectId": "v3_deck",
+            "params": {"report_period": "2026-08"},
+        })
+        assert df_res["ok"] is True
+        assert any(d["dataset"] == "operations" and d["tables"][0]["rows"] == 2 for d in df_res["datasets"])
+
+        # test-slot respects updated report_period=2026-08 -> $1,120,000
+        live = call("/api/workbench/test-slot", {
+            "projectId": "v3_deck",
+            "slotId": rev["id"],
+            "params": {"report_period": "2026-08"},
+        })
+        assert live["ok"] is True and live["display"] == "$1,120,000"
+    finally:
+        srv.shutdown()

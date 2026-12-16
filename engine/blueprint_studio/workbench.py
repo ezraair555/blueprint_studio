@@ -13,6 +13,7 @@ Everything here is deterministic and side-effect scoped to
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
@@ -30,7 +31,7 @@ from typing import Any
 import yaml
 
 from .importer import import_document
-from .model import normalize_blueprint, normalize_theme, resolve_chart_palette, slugify
+from .model import build_param_map, normalize_blueprint, normalize_theme, resolve_chart_palette, slugify, substitute_blueprint_texts
 from .theme.extract import extract_theme
 
 WORKBENCH_SCHEMA = "blueprint-studio/workbench/1"
@@ -979,7 +980,30 @@ def resolve_source(path):
     return (ROOT / p).resolve()
 
 
-def load_source(path, table=None):
+def load_source(path, table=None, params=None):
+    raw_path = str(path or "").strip()
+    if raw_path.startswith("dataflow://"):
+        ds_name = raw_path[len("dataflow://"):].strip() or str(table or "")
+        # Try executing the live Data Flow DAG from blueprint.json with current params
+        bp_file = ROOT / "blueprint.json"
+        if bp_file.exists():
+            try:
+                import sys as _sys
+                for cand in (ROOT.parent.parent.parent / "engine", ROOT.parent.parent / "engine"):
+                    if cand.exists() and str(cand) not in _sys.path:
+                        _sys.path.insert(0, str(cand))
+                from blueprint_studio.pipeline.runner import run_pipeline as _run_pipe
+                bp_obj = json.loads(bp_file.read_text(encoding="utf-8"))
+                ws_base = ROOT.parent.parent if ROOT.parent.name == "blueprints" else ROOT
+                res = _run_pipe(bp_obj, params=params or {}, base_dir=ws_base)
+                if ds_name in res.datasets:
+                    return res.datasets[ds_name].copy()
+            except Exception:
+                pass
+        cached = ROOT / "data" / f"_df_{ds_name}.csv"
+        if cached.exists():
+            return pd.read_csv(cached)
+        raise ValueError(f"Data Flow dataset not found: {ds_name}")
     p = resolve_source(path)
     ext = p.suffix.lower()
     if ext in ("{dot_csv}", "{dot_tsv}"):
@@ -1048,22 +1072,70 @@ def _fmt(value, fmt):
     return f"{num:,.2f}"
 
 
+def _detect_period_col(df, hint=None):
+    import re as _re
+    if hint and hint in df.columns:
+        return hint
+    for c in df.columns:
+        if _re.search(r"(period|date|month|year|quarter|week)", str(c), _re.I):
+            return c
+    return None
+
+
+def _filter_period(df, period_col, params):
+    if not params or not len(df):
+        return df
+    col = _detect_period_col(df, period_col)
+    if not col:
+        return df
+    cutoff = str(params.get("report_period") or params.get("period") or params.get("as_of_date") or params.get("end_date") or "").strip()
+    if not cutoff:
+        return df
+    try:
+        s_dt = pd.to_datetime(df[col], errors="coerce")
+        c_dt = pd.to_datetime(cutoff, errors="coerce")
+        if pd.notna(c_dt) and s_dt.notna().any():
+            if len(cutoff) == 7 and cutoff[4] == "-":
+                end_dt = c_dt + pd.offsets.MonthEnd(0)
+                return df[s_dt <= end_dt]
+            return df[s_dt <= c_dt]
+    except Exception:
+        pass
+    return df[df[col].astype(str) <= cutoff]
+
+
+def _sub_params(text, params):
+    import datetime as _dt
+    import re as _re
+    s = str(text or "")
+    if "{{" not in s:
+        return s
+    eff = dict(params or {})
+    eff.setdefault("today", _dt.date.today().isoformat())
+    return _re.sub(
+        "\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}",
+        lambda m: str(eff[m.group(1)]) if m.group(1) in eff and eff[m.group(1)] is not None else m.group(0),
+        s,
+    )
+
+
 def slot_value(slot_id, params=None):
     spec = SLOT_SPECS.get(slot_id)
     if spec is None:
         raise KeyError(f"unknown slot: {slot_id}")
     params = params or {}
     if spec["kind"] == "metric":
-        df = load_source(spec["source"], spec.get("table"))
+        df = _filter_period(load_source(spec["source"], spec.get("table"), params), spec.get("period"), params)
         series = _series(df, spec["column"], spec.get("period"))
         value = _aggregate(series, spec.get("agg"))
         return {"ok": True, "slot": slot_id, "kind": "metric",
                 "value": value, "format": spec.get("format", "number"),
                 "display": _fmt(value, spec.get("format", "number")),
+                "params": params,
                 "source": {"table": spec.get("table"), "column": spec["column"],
                            "agg": spec.get("agg"), "rows": int(len(df))}}
     if spec["kind"] == "table":
-        df = load_source(spec["source"], spec.get("table"))
+        df = _filter_period(load_source(spec["source"], spec.get("table"), params), spec.get("period"), params)
         req_cols = [c for c in (spec.get("columns") or []) if c in df.columns]
         if req_cols:
             df = df[req_cols]
@@ -1075,9 +1147,10 @@ def slot_value(slot_id, params=None):
                 "columns": [str(c) for c in sub.columns],
                 "rows": [[("" if pd.isna(v) else v) for v in row]
                          for row in sub.itertuples(index=False, name=None)],
+                "params": params,
                 "artifact": str(out.relative_to(ROOT))}
     if spec["kind"] == "visual":
-        df = load_source(spec["source"], spec.get("table"))
+        df = _filter_period(load_source(spec["source"], spec.get("table"), params), spec.get("period"), params)
         cat = spec.get("category")
         val = spec.get("column")
         limit = int(spec.get("limit") or 24)
@@ -1087,11 +1160,12 @@ def slot_value(slot_id, params=None):
         out = ARTIFACTS / f"{slot_id}.png"
         _render_chart(categories, values, spec, out)
         return {"ok": True, "slot": slot_id, "kind": "visual",
+                "params": params,
                 "artifact": str(out.relative_to(ROOT)),
                 "chart": {"categories": categories,
                           "series": [{"name": spec.get("series_name") or val or "value", "values": values}]}}
     if spec["kind"] == "text":
-        if spec.get("parts"):
+        if spec.get("parts") and not spec.get("text"):
             chunks = []
             for part in spec["parts"]:
                 ref = slot_value(part["slot"], params)
@@ -1103,6 +1177,7 @@ def slot_value(slot_id, params=None):
                 text += "."
         else:
             text = spec.get("text") or ""
+        text = _sub_params(text, params)
         return {"ok": True, "slot": slot_id, "kind": "text", "value": text, "display": text}
     raise ValueError(f"unsupported slot kind: {spec['kind']}")
 
@@ -1168,14 +1243,28 @@ def main(argv=None):
     ap.add_argument("--slot")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--params", default="", help="JSON parameter map")
+    ap.add_argument("--param", action="append", default=[], help="Override key=value")
     args = ap.parse_args(argv)
+    params = {}
+    if args.params:
+        try:
+            loaded = json.loads(args.params)
+            if isinstance(loaded, dict):
+                params.update(loaded)
+        except Exception:
+            pass
+    for item in args.param or []:
+        if "=" in item:
+            k, v = item.split("=", 1)
+            params[k.strip()] = v.strip()
     if args.list:
         print(json.dumps(SLOT_SPECS, indent=2))
         return 0
     if args.slot:
-        print(json.dumps(slot_value(args.slot)))
+        print(json.dumps(slot_value(args.slot, params)))
         return 0
-    print(json.dumps(run_all()))
+    print(json.dumps(run_all(params)))
     return 0
 
 
@@ -1247,12 +1336,20 @@ def generate_wiring(
 
     profile = None
     if data_source:
-        source_path = Path(data_source)
-        if not source_path.is_absolute():
-            source_path = Path(workspace_dir).resolve() / data_source
-        profile = profile_data_source(workspace_dir, source_path)
-        existing = [d for d in manifest.get("data_sources") or [] if d.get("path") != profile["path"]]
-        manifest["data_sources"] = (existing + [profile])[-4:]
+        if str(data_source).strip().startswith("dataflow://"):
+            df_res = profile_dataflow_datasets(workspace_dir, slug)
+            manifest = df_res["manifest"]
+            profile = next(
+                (d for d in (manifest.get("data_sources") or []) if d.get("path") == str(data_source).strip()),
+                None,
+            )
+        else:
+            source_path = Path(data_source)
+            if not source_path.is_absolute():
+                source_path = Path(workspace_dir).resolve() / data_source
+            profile = profile_data_source(workspace_dir, source_path)
+            existing = [d for d in manifest.get("data_sources") or [] if d.get("path") != profile["path"]]
+            manifest["data_sources"] = (existing + [profile])[-8:]
 
     tables = (profile or {}).get("tables") or []
     if not tables:
@@ -1260,6 +1357,9 @@ def generate_wiring(
             tables.extend(ds.get("tables") or [])
 
     ds_paths: dict[str, str] = {}
+    if profile:
+        for table in profile.get("tables") or []:
+            ds_paths[str(table.get("name"))] = str(profile.get("path") or "")
     for ds in manifest.get("data_sources") or []:
         for table in ds.get("tables") or []:
             ds_paths.setdefault(str(table.get("name")), str(ds.get("path") or ""))
@@ -1440,12 +1540,23 @@ def _source_for_table(manifest: dict[str, Any], table_name: str | None, fallback
 
 def _load_table_frame(workspace_dir: str | Path, ds_path: str | None,
                       table_name: str | None) -> Any:
-    """Load the real dataframe for a table so aggregation choice is data-driven."""
+    """Load the real dataframe for a table (file or dataflow://<dataset>)."""
     import pandas as pd
 
     if not ds_path:
         return None
-    path = Path(workspace_dir).resolve() / ds_path
+    raw_s = str(ds_path).strip()
+    if raw_s.startswith("dataflow://"):
+        dname = raw_s[len("dataflow://"):].strip() or str(table_name or "")
+        # Locate cached CSV under workspace/blueprints/*/data/_df_<dname>.csv if available
+        bp_base = Path(workspace_dir).resolve() / "blueprints"
+        for cand in sorted(bp_base.glob(f"*/data/_df_{dname}.csv")):
+            try:
+                return pd.read_csv(cand)
+            except Exception:
+                pass
+        return None
+    path = Path(workspace_dir).resolve() / raw_s
     if not path.exists():
         return None
     ext = path.suffix.lower()
@@ -1467,6 +1578,83 @@ def _load_table_frame(workspace_dir: str | Path, ds_path: str | None,
     except Exception:
         return None
     return None
+
+
+def profile_dataflow_datasets(
+    workspace_dir: str | Path,
+    slug: str,
+    *,
+    blueprint: dict[str, Any] | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run the blueprint's Data Flow pipeline and profile every published dataset for Workbench linking."""
+    from .pipeline.runner import run_pipeline
+
+    manifest = load_manifest(workspace_dir, slug)
+    root = project_dir(workspace_dir, slug)
+    bp_path = root / "blueprint.json"
+    if isinstance(blueprint, dict):
+        bp = normalize_blueprint(blueprint)
+        bp_path.write_text(json.dumps(bp, indent=2, ensure_ascii=False), encoding="utf-8")
+    elif bp_path.exists():
+        bp = normalize_blueprint(json.loads(bp_path.read_text(encoding="utf-8")))
+    else:
+        return {"ok": True, "datasets": [], "manifest": manifest}
+
+    pipe_nodes = (bp.get("pipeline") or {}).get("nodes") or []
+    pub_nodes = [n for n in pipe_nodes if n.get("op") == "dataset" and n.get("name")]
+    if not pub_nodes:
+        return {"ok": True, "datasets": [], "manifest": manifest}
+
+    eff_params = _effective_params(manifest, params)
+    datasets_map: dict[str, Any] = {}
+    run_error = ""
+    try:
+        res = run_pipeline(bp, params=eff_params, base_dir=Path(workspace_dir).resolve())
+        datasets_map = res.datasets or {}
+    except Exception as exc:
+        run_error = str(exc)
+
+    (root / "data").mkdir(parents=True, exist_ok=True)
+    df_sources: list[dict[str, Any]] = []
+    for pub in pub_nodes:
+        dname = str(pub.get("name") or "").strip()
+        if not dname:
+            continue
+        ds_path = f"dataflow://{dname}"
+        df = datasets_map.get(dname)
+        if df is not None:
+            table_prof = _profile_dataframe(df, dname)
+            try:
+                df.to_csv(root / "data" / f"_df_{dname}.csv", index=False)
+            except Exception:
+                pass
+        else:
+            table_prof = {"name": dname, "rows": None, "columns": [], "sample": []}
+        df_sources.append({
+            "id": f"df_{_safe_ident(dname, 'ds')}",
+            "name": f"{dname} (Data Flow)",
+            "kind": "dataflow",
+            "dataset": dname,
+            "publish_node_id": str(pub.get("id") or ""),
+            "path": ds_path,
+            "tables": [table_prof],
+            "profiled_at": _now(),
+        })
+
+    # Keep file sources + refresh Data Flow dataset entries cleanly
+    file_sources = [d for d in (manifest.get("data_sources") or []) if str(d.get("kind") or "") != "dataflow"]
+    manifest["data_sources"] = file_sources + df_sources
+    manifest["params"] = _ensure_workbench_params(workspace_dir, manifest, bp.get("params"))
+    save_manifest(workspace_dir, manifest)
+    return {
+        "ok": True,
+        "action": "workbench_dataflow_datasets",
+        "project_id": slug,
+        "datasets": df_sources,
+        "warning": run_error or None,
+        "manifest": manifest,
+    }
 
 
 def attach_data_source(workspace_dir: str | Path, slug: str, name: str, raw: bytes) -> dict[str, Any]:
@@ -1547,6 +1735,143 @@ def _iter_bp_nodes_with_page(bp: dict[str, Any]):
 
     for page in bp.get("pages") or []:
         yield from walk(page, page.get("nodes") or [])
+
+
+def _latest_period_value(workspace_dir: str | Path, manifest: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Return (period_col, latest_period_str) from attached data sources, if any."""
+    for ds in manifest.get("data_sources") or []:
+        ds_path = ds.get("path")
+        for tbl in ds.get("tables") or []:
+            cols = [c["name"] for c in tbl.get("columns") or []]
+            pcol = next((c for c in cols if re.search(r"(period|date|month|year|quarter|week)", c, re.I)), None)
+            if not pcol:
+                continue
+            frame = _load_table_frame(workspace_dir, ds_path, tbl.get("name"))
+            if frame is not None and pcol in getattr(frame, "columns", []):
+                vals = [str(v).strip() for v in frame[pcol].dropna().tolist() if str(v).strip()]
+                if vals:
+                    vals.sort()
+                    return pcol, vals[-1]
+            sample = tbl.get("sample") or []
+            if sample and pcol in cols:
+                idx = cols.index(pcol)
+                vals = sorted(str(r[idx]).strip() for r in sample if idx < len(r) and str(r[idx]).strip())
+                if vals:
+                    return pcol, vals[-1]
+    return None, None
+
+
+def _ensure_workbench_params(workspace_dir: str | Path, manifest: dict[str, Any],
+                             bp_params: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Merge manifest.params and blueprint.params, seeding report_period + as_of_date when missing."""
+    existing = list(manifest.get("params") or bp_params or [])
+    by_name: dict[str, dict[str, Any]] = {}
+    ordered: list[dict[str, Any]] = []
+    for item in existing:
+        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+            continue
+        name = str(item["name"]).strip()
+        if name in by_name:
+            continue
+        entry = {
+            "name": name,
+            "type": str(item.get("type") or "string"),
+            "default": "" if item.get("default") is None else str(item.get("default")),
+            "description": str(item.get("description") or ""),
+        }
+        by_name[name] = entry
+        ordered.append(entry)
+
+    pcol, latest = _latest_period_value(workspace_dir, manifest)
+    if "report_period" not in by_name:
+        entry = {
+            "name": "report_period",
+            "type": "string",
+            "default": latest or datetime.now(timezone.utc).strftime("%Y-%m"),
+            "description": f"Reporting cutoff ({pcol or 'period'} <= report_period)",
+        }
+        by_name["report_period"] = entry
+        ordered.insert(0, entry)
+    elif latest and not by_name["report_period"]["default"]:
+        by_name["report_period"]["default"] = latest
+
+    if "as_of_date" not in by_name:
+        entry = {
+            "name": "as_of_date",
+            "type": "date",
+            "default": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "description": "Publication as-of date",
+        }
+        by_name["as_of_date"] = entry
+        ordered.append(entry)
+
+    manifest["params"] = ordered
+    return ordered
+
+
+def _effective_params(manifest: dict[str, Any], overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for p in manifest.get("params") or []:
+        if isinstance(p, dict) and p.get("name"):
+            out[str(p["name"])] = "" if p.get("default") is None else str(p.get("default"))
+    for k, v in (overrides or {}).items():
+        if k and v is not None:
+            out[str(k)] = str(v)
+    return out
+
+
+def update_params(workspace_dir: str | Path, slug: str,
+                  params: list[dict[str, Any]] | dict[str, Any]) -> dict[str, Any]:
+    """Persist parameter updates into both manifest.json and blueprint.json."""
+    manifest = load_manifest(workspace_dir, slug)
+    root = project_dir(workspace_dir, slug)
+    bp_path = root / "blueprint.json"
+    bp = json.loads(bp_path.read_text(encoding="utf-8")) if bp_path.exists() else {}
+
+    if isinstance(params, dict):
+        cur = _ensure_workbench_params(workspace_dir, manifest, bp.get("params"))
+        by_name = {p["name"]: p for p in cur}
+        for k, v in params.items():
+            name = re.sub(r"[^a-zA-Z0-9_]+", "_", str(k).strip()).strip("_")
+            if not name:
+                continue
+            if name in by_name:
+                by_name[name]["default"] = "" if v is None else str(v)
+            else:
+                entry = {"name": name, "type": "string", "default": "" if v is None else str(v), "description": ""}
+                cur.append(entry)
+                by_name[name] = entry
+        norm_params = cur
+    else:
+        norm_params = []
+        seen: set[str] = set()
+        for item in params or []:
+            if not isinstance(item, dict):
+                continue
+            name = re.sub(r"[^a-zA-Z0-9_]+", "_", str(item.get("name") or "").strip()).strip("_")
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            norm_params.append({
+                "name": name,
+                "type": str(item.get("type") or "string"),
+                "default": "" if item.get("default") is None else str(item.get("default")),
+                "description": str(item.get("description") or ""),
+            })
+
+    manifest["params"] = norm_params
+    if bp:
+        bp["params"] = norm_params
+        bp_path.write_text(json.dumps(bp, indent=2, ensure_ascii=False), encoding="utf-8")
+    save_manifest(workspace_dir, manifest)
+    return {
+        "ok": True,
+        "action": "workbench_params",
+        "project_id": slug,
+        "params": norm_params,
+        "manifest": manifest,
+        "blueprint": bp or None,
+    }
 
 
 def _specs_from_manifest(manifest: dict[str, Any], theme: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
@@ -1663,7 +1988,15 @@ def _sync_blueprint_dataflow(
     edge_seq = 0
     for ds_idx, ds in enumerate(manifest.get("data_sources") or []):
         ds_kind = str(ds.get("kind") or "csv").lower()
-        if ds_kind == "sql-schema":
+        if ds_kind in ("sql-schema", "dataflow"):
+            if ds_kind == "dataflow":
+                dname = str(ds.get("dataset") or "").strip()
+                if dname:
+                    table_to_dataset.setdefault(dname, {
+                        "dataset": dname,
+                        "extract_id": "",
+                        "publish_id": str(ds.get("publish_node_id") or ""),
+                    })
             continue
         ds_path = str(ds.get("path") or "").strip()
         if not ds_path:
@@ -1686,28 +2019,54 @@ def _sync_blueprint_dataflow(
             elif op == "duckdb":
                 ext_cfg["table"] = tname
 
+            tbl_cols = [c["name"] for c in (tbl.get("columns") or [])]
+            tbl_period = next((c for c in tbl_cols if re.search(r"(period|date|month|year|quarter|week)", c, re.I)), None)
+            ext_name = f"{ds_ident}_raw"
             wb_nodes.append({
                 "id": ext_id,
                 "kind": "extract",
                 "op": op,
-                "name": f"{ds_ident}_raw",
+                "name": ext_name,
                 "x": 40,
                 "y": y_cursor,
                 "config": ext_cfg,
                 "note": f"Workbench source: {ds.get('name') or ds_path}",
             })
+            upstream_id = ext_id
+            pub_x = 380
+            if tbl_period:
+                flt_id = f"wb_flt_{ds_ident}"
+                flt_sql = (
+                    f"SELECT * FROM {ext_name} "
+                    f"WHERE ('${{report_period}}' = '' OR CAST(\"{tbl_period}\" AS VARCHAR) <= '${{report_period}}') "
+                    f"ORDER BY \"{tbl_period}\""
+                )
+                wb_nodes.append({
+                    "id": flt_id,
+                    "kind": "transform",
+                    "op": "sql",
+                    "name": f"{ds_ident}_as_of",
+                    "x": 250,
+                    "y": y_cursor,
+                    "config": {"sql": flt_sql},
+                    "note": f"Period cutoff ({tbl_period} <= {{{{report_period}}}})",
+                })
+                edge_seq += 1
+                wb_edges.append({"id": f"wb_e_{edge_seq}", "from": ext_id, "to": flt_id})
+                upstream_id = flt_id
+                pub_x = 480
             wb_nodes.append({
                 "id": pub_id,
                 "kind": "publish",
                 "op": "dataset",
                 "name": ds_ident,
-                "x": 380,
+                "x": pub_x,
                 "y": y_cursor,
                 "config": {"name": ds_ident},
                 "note": f"Published dataset for Workbench slots ({tname})",
             })
             edge_seq += 1
-            wb_edges.append({"id": f"wb_e_{edge_seq}", "from": ext_id, "to": pub_id})
+            wb_edges.append({"id": f"wb_e_{edge_seq}", "from": upstream_id, "to": pub_id})
             table_to_dataset[tname] = {"dataset": ds_ident, "extract_id": ext_id, "publish_id": pub_id}
             y_cursor += 155
 
@@ -1866,6 +2225,7 @@ def _sync_blueprint_dataflow(
                     node.pop("bind", None)
 
     bp["metrics"] = metrics_list
+    bp["params"] = _ensure_workbench_params(workspace_dir, manifest, bp.get("params"))
     bp.setdefault("meta", {})["workbench"] = {
         "schema": WORKBENCH_SCHEMA,
         "project_id": slug,
@@ -1967,15 +2327,33 @@ def update_slot_binding(
         slot["kind"] = str(patch["kind"])
 
     binding = dict(slot.get("binding") or {})
-    status = str(patch.get("status") or slot.get("status") or "linked").strip().lower()
+    has_binding_input = any(patch.get(k) for k in ("table", "source", "column", "columns", "text", "prompt"))
+    raw_status = patch.get("status")
+    status = str(raw_status if raw_status is not None else ("linked" if has_binding_input else (slot.get("status") or "linked"))).strip().lower()
     if status not in SLOT_STATUSES:
         status = "linked"
 
     chosen_table = str(patch.get("table") or binding.get("table") or "").strip()
+    explicit_src = str(patch.get("source") or "").strip()
+    if chosen_table.startswith("dataflow://"):
+        explicit_src = chosen_table
+        chosen_table = chosen_table[len("dataflow://"):].strip()
     if chosen_table:
         binding["table"] = chosen_table
-        fallback = (manifest.get("data_sources") or [{}])[-1].get("path") or ""
-        binding["source"] = _source_for_table(manifest, chosen_table, fallback)
+        if explicit_src:
+            binding["source"] = explicit_src
+        else:
+            # Prefer a Data Flow dataset if one matches this table name
+            df_match = next(
+                (d for d in (manifest.get("data_sources") or [])
+                 if d.get("kind") == "dataflow" and d.get("dataset") == chosen_table),
+                None,
+            )
+            if df_match:
+                binding["source"] = str(df_match["path"])
+            else:
+                fallback = (manifest.get("data_sources") or [{}])[-1].get("path") or ""
+                binding["source"] = _source_for_table(manifest, chosen_table, fallback)
         for ds in manifest.get("data_sources") or []:
             for t in ds.get("tables") or []:
                 if t.get("name") == chosen_table:
@@ -2207,6 +2585,7 @@ def sync_from_blueprint(
     elif (root / "pipeline.py").exists():
         code = (root / "pipeline.py").read_text(encoding="utf-8")
 
+    bp["params"] = _ensure_workbench_params(workspace_dir, manifest, bp.get("params"))
     (root / "blueprint.json").write_text(json.dumps(bp, indent=2, ensure_ascii=False), encoding="utf-8")
     save_manifest(workspace_dir, manifest)
     return {
@@ -2221,7 +2600,8 @@ def sync_from_blueprint(
 
 # ------------------------------------------------------------------------ test slot
 def test_slot(workspace_dir: str | Path, slug: str, slot_id: str, *,
-              timeout: int = 120, theme_override: dict[str, Any] | None = None) -> dict[str, Any]:
+              timeout: int = 120, theme_override: dict[str, Any] | None = None,
+              params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Execute one slot function in a subprocess and return its JSON result."""
     manifest = load_manifest(workspace_dir, slug)
     slot = next((s for s in manifest["slots"] if s["id"] == slot_id), None)
@@ -2235,8 +2615,12 @@ def test_slot(workspace_dir: str | Path, slug: str, slot_id: str, *,
             pipeline.write_text(_emit_pipeline(manifest, specs), encoding="utf-8")
     if not pipeline.exists():
         return {"ok": False, "error": "pipeline.py not generated yet — run wiring first"}
+    eff_params = _effective_params(manifest, params)
+    cmd = [sys.executable, str(pipeline), "--slot", slot_id]
+    if eff_params:
+        cmd.extend(["--params", json.dumps(eff_params)])
     proc = subprocess.run(
-        [sys.executable, str(pipeline), "--slot", slot_id],
+        cmd,
         cwd=str(root), capture_output=True, text=True, timeout=timeout,
     )
     if proc.returncode != 0:
@@ -2295,16 +2679,24 @@ def build_project(
     *,
     answers: dict[str, Any] | None = None,
     formats: list[str] | None = None,
+    params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run every slot, bake results into the blueprint, write ``blueprint.md``."""
+    """Run every slot, bake results into the blueprint, substitute params, write blueprint.md."""
     manifest = load_manifest(workspace_dir, slug)
     root = project_dir(workspace_dir, slug)
     pipeline = root / "pipeline.py"
     if not pipeline.exists():
         return {"ok": False, "error": "pipeline.py not generated yet — run wiring first"}
 
+    if params:
+        update_params(workspace_dir, slug, params)
+        manifest = load_manifest(workspace_dir, slug)
+    eff_params = _effective_params(manifest, params)
+    cmd = [sys.executable, str(pipeline), "--all"]
+    if eff_params:
+        cmd.extend(["--params", json.dumps(eff_params)])
     proc = subprocess.run(
-        [sys.executable, str(pipeline), "--all"],
+        cmd,
         cwd=str(root), capture_output=True, text=True, timeout=240,
     )
     if proc.returncode != 0:
@@ -2334,13 +2726,14 @@ def build_project(
 
     if formats:
         try:
-            from .model import normalize_blueprint
             from .render import render_format
-            bp = normalize_blueprint(bp)
+            render_bp = normalize_blueprint(copy.deepcopy(bp))
+            pmap = build_param_map(render_bp, eff_params)
+            render_bp = substitute_blueprint_texts(render_bp, pmap)
             out_dir = root / "output"
             out_dir.mkdir(parents=True, exist_ok=True)
             for fmt in formats:
-                render_format(fmt, bp, out_dir, base_dir=Path(workspace_dir).resolve(),
+                render_format(fmt, render_bp, out_dir, base_dir=Path(workspace_dir).resolve(),
                               log=[])
         except Exception as exc:
             manifest.setdefault("report", {})["render_error"] = str(exc)
@@ -2359,7 +2752,8 @@ def build_project(
                     f"{slot['legacy_value'][:60] or '—'} | {wired[:60] or '—'} | {slot['status']} |")
     files = "\n".join(f"- `{k}` → `{v}`" for k, v in (manifest.get("files") or {}).items())
     markdown = PYRAMID.format(
-        name=manifest["name"], slug=slug, built=_now(),
+        name=manifest["name"], slug=slug,
+        built=_now() + (f" · period `{eff_params['report_period']}`" if eff_params.get("report_period") else ""),
         source=manifest.get("source_artifact"),
         situation=situation, complication=complication, decision=decision,
         bindings="\n".join(rows) or "| — | — | — | — | — | — |",
@@ -2384,6 +2778,7 @@ def build_project(
         "markdown": _rel(workspace_dir, md_path),
         "blueprint": _rel(workspace_dir, blueprint_path),
         "blueprint_doc": bp,
+        "params": eff_params,
         "outputs": sorted(p.name for p in (root / "output").glob("*")) if (root / "output").exists() else [],
     }
 

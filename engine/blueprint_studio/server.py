@@ -1335,6 +1335,30 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     self.server.workspace_dir, bp_raw, project_id=slug))
                 return
 
+            if path == "/api/workbench/dataflow-datasets":
+                slug = str(body.get("projectId") or body.get("project") or "").strip()
+                if not slug:
+                    self._send_error_json("Provide 'projectId'", HTTPStatus.BAD_REQUEST)
+                    return
+                bp_ov = body.get("blueprint") if isinstance(body.get("blueprint"), dict) else None
+                params_ov = body.get("params") if isinstance(body.get("params"), dict) else None
+                self._send_json(workbench_engine.profile_dataflow_datasets(
+                    self.server.workspace_dir, slug, blueprint=bp_ov, params=params_ov))
+                return
+
+            if path == "/api/workbench/params":
+                slug = str(body.get("projectId") or body.get("project") or "").strip()
+                if not slug:
+                    self._send_error_json("Provide 'projectId'", HTTPStatus.BAD_REQUEST)
+                    return
+                raw_params = body.get("params")
+                if not isinstance(raw_params, (list, dict)):
+                    self._send_error_json("Provide 'params' list or dict", HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(workbench_engine.update_params(
+                    self.server.workspace_dir, slug, raw_params))
+                return
+
             if path == "/api/workbench/test-slot":
                 slug = str(body.get("projectId") or "").strip()
                 slot_id = str(body.get("slotId") or "").strip()
@@ -1342,8 +1366,10 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     self._send_error_json("Provide 'projectId' and 'slotId'", HTTPStatus.BAD_REQUEST)
                     return
                 theme_ov = body.get("theme") if isinstance(body.get("theme"), dict) else None
+                params_ov = body.get("params") if isinstance(body.get("params"), dict) else None
                 self._send_json(workbench_engine.test_slot(
-                    self.server.workspace_dir, slug, slot_id, theme_override=theme_ov))
+                    self.server.workspace_dir, slug, slot_id,
+                    theme_override=theme_ov, params=params_ov))
                 return
 
             if path == "/api/workbench/build":
@@ -1352,12 +1378,14 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     self._send_error_json("Provide 'projectId'", HTTPStatus.BAD_REQUEST)
                     return
                 answers = body.get("answers") if isinstance(body.get("answers"), dict) else None
+                params_ov = body.get("params") if isinstance(body.get("params"), dict) else None
                 formats = body.get("formats")
                 if not isinstance(formats, list):
                     formats = []
                 formats = [str(f).lower() for f in formats if str(f).lower() in ALL_FORMATS]
                 self._send_json(workbench_engine.build_project(
-                    self.server.workspace_dir, slug, answers=answers, formats=formats))
+                    self.server.workspace_dir, slug,
+                    answers=answers, formats=formats, params=params_ov))
                 return
 
             if path == "/api/import":

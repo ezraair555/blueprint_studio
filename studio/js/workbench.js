@@ -45,27 +45,86 @@
     return BP.api(path, body);
   }
 
-  function allTables() {
+  function dataFlowDatasets() {
+    const pipeNodes = (BP.state.doc && BP.state.doc.pipeline && BP.state.doc.pipeline.nodes) || [];
+    const profiled = {};
+    ((S.manifest && S.manifest.data_sources) || []).forEach((ds) => {
+      if (ds.kind === 'dataflow' && ds.dataset) profiled[ds.dataset] = ds;
+    });
     const out = [];
     const seen = new Set();
-    const sources = (S.manifest && S.manifest.data_sources) || [];
-    sources.forEach((ds) => {
-      (ds.tables || []).forEach((t) => {
-        const key = String(t.name || '');
-        if (!key || seen.has(key)) return;
-        seen.add(key);
-        out.push({ name: key, rows: t.rows, columns: t.columns || [], source: ds });
-      });
-    });
-    // Also include published datasets from Data Flow if any aren't in data_sources
-    const pipeNodes = (BP.state.doc && BP.state.doc.pipeline && BP.state.doc.pipeline.nodes) || [];
     pipeNodes.forEach((n) => {
       if (n.op === 'dataset' && n.name && !seen.has(n.name)) {
         seen.add(n.name);
-        out.push({ name: n.name, rows: null, columns: [], source: null });
+        const prof = profiled[n.name];
+        const tbl = prof && prof.tables && prof.tables[0];
+        out.push({
+          name: n.name,
+          path: 'dataflow://' + n.name,
+          publishNodeId: n.id,
+          rows: tbl ? tbl.rows : null,
+          columns: tbl ? (tbl.columns || []) : [],
+          profiled: !!prof,
+        });
       }
     });
     return out;
+  }
+
+  function allTables() {
+    const out = [];
+    const seen = new Set();
+    dataFlowDatasets().forEach((df) => {
+      seen.add(df.name);
+      out.push({
+        name: df.name,
+        label: '⚡ ' + df.name + ' (Data Flow)',
+        sourcePath: df.path,
+        isDataFlow: true,
+        rows: df.rows,
+        columns: df.columns || [],
+      });
+    });
+    const sources = (S.manifest && S.manifest.data_sources) || [];
+    sources.forEach((ds) => {
+      if (ds.kind === 'dataflow') return;
+      (ds.tables || []).forEach((t) => {
+        const key = String(t.name || '');
+        if (!key) return;
+        if (seen.has(key)) {
+          const existing = out.find((x) => x.name === key);
+          if (existing && !(existing.columns || []).length && (t.columns || []).length) {
+            existing.columns = t.columns;
+            existing.rows = existing.rows == null ? t.rows : existing.rows;
+          }
+          return;
+        }
+        seen.add(key);
+        out.push({
+          name: key,
+          label: key + ' (' + (ds.name || ds.kind) + ')',
+          sourcePath: ds.path,
+          isDataFlow: false,
+          rows: t.rows,
+          columns: t.columns || [],
+        });
+      });
+    });
+    return out;
+  }
+
+  function currentParamsList() {
+    const docParams = (BP.state.doc && BP.state.doc.params) || [];
+    const manParams = (S.manifest && S.manifest.params) || [];
+    return docParams.length ? docParams : manParams;
+  }
+
+  function currentParamsMap() {
+    const map = {};
+    currentParamsList().forEach((p) => {
+      if (p && p.name) map[p.name] = p.default == null ? '' : String(p.default);
+    });
+    return map;
   }
 
   function currentSlot() {
@@ -84,9 +143,46 @@
     renderDropState();
     renderSummary();
     renderSchema();
+    renderParams();
     renderSlots();
     renderRightTab();
     updateActions();
+  }
+
+  function renderParams() {
+    const box = $('wb-params');
+    const bar = $('wb-params-bar');
+    if (!box || !bar) return;
+    const list = currentParamsList();
+    bar.classList.toggle('hidden', !S.manifest && !list.length);
+    if (!list.length) {
+      box.innerHTML = '<span class="muted" style="font-size:11px">No parameters yet — click + Param to add report_period or as_of_date.</span>';
+      return;
+    }
+    box.innerHTML = list.map((p, idx) => {
+      const isDate = p.type === 'date' || /date/i.test(p.name);
+      const isCore = p.name === 'report_period' || p.name === 'as_of_date';
+      return `<div class="wb-param-chip" title="${esc(p.description || ('Use {{' + p.name + '}} in titles or Data Flow'))}">
+        <span class="wb-pk">${esc(p.name)}</span>
+        <input class="wb-pv" data-pidx="${idx}" data-pname="${esc(p.name)}" type="${isDate ? 'date' : 'text'}" value="${esc(p.default || '')}" placeholder="value" />
+        ${isCore ? '' : `<button type="button" class="wb-px" data-pdel="${idx}" title="Remove parameter">×</button>`}
+      </div>`;
+    }).join('');
+
+    box.querySelectorAll('[data-pidx]').forEach((inp) => {
+      inp.onchange = () => {
+        const name = inp.dataset.pname;
+        const val = inp.value;
+        saveParamsOverride({ [name]: val });
+      };
+    });
+    box.querySelectorAll('[data-pdel]').forEach((btn) => {
+      btn.onclick = () => {
+        const listCopy = currentParamsList().map((x) => Object.assign({}, x));
+        listCopy.splice(Number(btn.dataset.pdel), 1);
+        saveParamsList(listCopy);
+      };
+    });
   }
 
   function renderStrip() {
@@ -183,24 +279,37 @@
     const sel = $('wb-ds-select');
     const m = S.manifest;
     if (!box || !sel) return;
-    if (!m) {
-      box.innerHTML = '';
-      sel.innerHTML = '<option value="">— attach CSV, Parquet, Excel, DuckDB, or SQL —</option>';
-      return;
+    const dfList = dataFlowDatasets();
+    const sources = (m && m.data_sources) || [];
+    const fileSources = sources.filter((ds) => ds.kind !== 'dataflow');
+    const activePath = S.selectedDataSource || (m && m.wiring && m.wiring.data_source) || '';
+
+    let opts = '<option value="">— choose Data Flow dataset or attached file —</option>';
+    if (dfList.length) {
+      opts += '<optgroup label="Data Flow Datasets (Published)">' + dfList.map((df) => {
+        const meta = df.rows != null ? ` · ${df.rows} rows` : ' · live DAG';
+        return `<option value="${esc(df.path)}"${activePath === df.path ? ' selected' : ''}>⚡ ${esc(df.name)}${meta}</option>`;
+      }).join('') + '</optgroup>';
     }
-    const sources = m.data_sources || [];
-    sel.innerHTML = '<option value="">— select attached source —</option>' + sources.map((ds) => {
-      const rows = (ds.tables || []).reduce((n, t) => n + (t.rows || 0), 0);
-      return `<option value="${esc(ds.path)}"${m.wiring && m.wiring.data_source === ds.path ? ' selected' : ''}>${esc(ds.name)} · ${esc(ds.kind)}${rows ? ' · ' + rows + ' rows' : ''}</option>`;
-    }).join('');
-    const active = sources.find((ds) => m.wiring && m.wiring.data_source === ds.path) || sources[sources.length - 1];
+    if (fileSources.length) {
+      opts += '<optgroup label="Attached Files">' + fileSources.map((ds) => {
+        const rows = (ds.tables || []).reduce((n, t) => n + (t.rows || 0), 0);
+        return `<option value="${esc(ds.path)}"${activePath === ds.path ? ' selected' : ''}>${esc(ds.name)} · ${esc(ds.kind)}${rows ? ' · ' + rows + ' rows' : ''}</option>`;
+      }).join('') + '</optgroup>';
+    }
+    sel.innerHTML = opts;
+
+    if (!m) { box.innerHTML = ''; return; }
+    const active = sources.find((ds) => ds.path === activePath) || sources[sources.length - 1];
     if (!active) {
-      box.innerHTML = '<div class="hint">Attach a CSV, Parquet, Excel, DuckDB, or SQL schema file to wire slots into Data Flow.</div>';
+      box.innerHTML = dfList.length
+        ? '<div class="hint">Select a published <b>Data Flow dataset</b> above (or attach a file) to wire template slots.</div>'
+        : '<div class="hint">Attach a CSV, Parquet, Excel, DuckDB, or SQL schema file — or publish a dataset in <b>Data Flow</b>.</div>';
       return;
     }
     box.innerHTML = (active.tables || []).slice(0, 4).map((t) => `
       <details class="wb-table">
-        <summary><b>${esc(t.name)}</b> <span class="muted">${t.rows == null ? 'schema only' : t.rows + ' rows'} · ${(t.columns || []).length} cols</span></summary>
+        <summary><b>${esc(t.name)}</b> <span class="muted">${active.kind === 'dataflow' ? 'Data Flow · ' : ''}${t.rows == null ? 'schema only' : t.rows + ' rows'} · ${(t.columns || []).length} cols</span></summary>
         <div class="wb-cols">${(t.columns || []).slice(0, 40).map((c) => `<span class="wb-col"><b>${esc(c.name)}</b><i>${esc(c.type)}</i></span>`).join('')}</div>
       </details>`).join('');
   }
@@ -344,6 +453,23 @@
     const curTable = b.table || slot.dataset || (tables[0] ? tables[0].name : '');
     const tObj = tables.find((t) => t.name === curTable) || tables[0] || { name: curTable, columns: [] };
     const cols = tObj.columns || [];
+    const tableSelectHtml = () => {
+      if (!tables.length) return '<select class="inp" id="wbi-table"><option value="">Choose Data Flow dataset or attach file</option></select>';
+      const dfTables = tables.filter((t) => t.isDataFlow);
+      const fileTables = tables.filter((t) => !t.isDataFlow);
+      let h = '';
+      if (dfTables.length) {
+        h += '<optgroup label="Data Flow Datasets">' + dfTables.map((t) =>
+          `<option value="${esc(t.name)}" data-src="${esc(t.sourcePath || '')}"${t.name === curTable ? ' selected' : ''}>${esc(t.label || t.name)}</option>`
+        ).join('') + '</optgroup>';
+      }
+      if (fileTables.length) {
+        h += '<optgroup label="Attached Files">' + fileTables.map((t) =>
+          `<option value="${esc(t.name)}" data-src="${esc(t.sourcePath || '')}"${t.name === curTable ? ' selected' : ''}>${esc(t.label || t.name)}</option>`
+        ).join('') + '</optgroup>';
+      }
+      return `<select class="inp" id="wbi-table">${h}</select>`;
+    };
     const colOpts = (selected) => {
       const names = cols.map((c) => c.name);
       if (selected && !names.includes(selected)) names.unshift(selected);
@@ -356,7 +482,7 @@
       fieldsHtml = `
         <div class="wb-form-grid">
           <div class="field"><label>Dataset / Table</label>
-            <select class="inp" id="wbi-table">${tables.length ? tables.map((t) => `<option value="${esc(t.name)}"${t.name === curTable ? ' selected' : ''}>${esc(t.name)}</option>`).join('') : '<option value="">Attach a data source first</option>'}</select>
+            ${tableSelectHtml()}
           </div>
           <div class="field"><label>Column</label>
             <select class="inp" id="wbi-col">${colOpts(b.column || '')}</select>
@@ -372,7 +498,7 @@
       fieldsHtml = `
         <div class="wb-form-grid">
           <div class="field"><label>Dataset / Table</label>
-            <select class="inp" id="wbi-table">${tables.length ? tables.map((t) => `<option value="${esc(t.name)}"${t.name === curTable ? ' selected' : ''}>${esc(t.name)}</option>`).join('') : '<option value="">Attach a data source first</option>'}</select>
+            ${tableSelectHtml()}
           </div>
           <div class="field"><label>Max Rows</label>
             <input class="inp" id="wbi-limit" type="number" min="1" max="500" value="${esc(b.limit || 25)}" />
@@ -386,7 +512,7 @@
       fieldsHtml = `
         <div class="wb-form-grid">
           <div class="field"><label>Dataset / Table</label>
-            <select class="inp" id="wbi-table">${tables.length ? tables.map((t) => `<option value="${esc(t.name)}"${t.name === curTable ? ' selected' : ''}>${esc(t.name)}</option>`).join('') : '<option value="">Attach a data source first</option>'}</select>
+            ${tableSelectHtml()}
           </div>
           <div class="field"><label>Chart Type</label>
             <select class="inp" id="wbi-ctype">${[['bar', 'Column / Bar'], ['line', 'Line Trend'], ['area', 'Area'], ['barh', 'Horizontal Bar']].map(([k, l]) => `<option value="${k}"${(b.chart_type || 'bar') === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
@@ -701,7 +827,12 @@
       kind: $('wbi-kind') ? $('wbi-kind').value : slot.kind,
       status: 'linked',
     };
-    if ($('wbi-table')) patch.table = $('wbi-table').value;
+    if ($('wbi-table')) {
+      const selEl = $('wbi-table');
+      patch.table = selEl.value;
+      const opt = selEl.options[selEl.selectedIndex];
+      if (opt && opt.dataset && opt.dataset.src) patch.source = opt.dataset.src;
+    }
     if ($('wbi-col')) patch.column = $('wbi-col').value;
     if ($('wbi-agg')) patch.agg = $('wbi-agg').value;
     if ($('wbi-fmt')) patch.format = $('wbi-fmt').value;
@@ -744,6 +875,7 @@
         projectId: S.manifest.project_id,
         slotId: sid,
         theme: BP.state.doc && BP.state.doc.theme,
+        params: currentParamsMap(),
       });
       S.previews[sid] = res;
       renderSlots();
@@ -815,6 +947,7 @@
       const res = await api('/api/workbench/build', {
         projectId: S.manifest.project_id,
         formats: enabledFormats(),
+        params: currentParamsMap(),
       });
       if (!res.ok) throw new Error(res.error || 'build failed');
       S.manifest = res.manifest;
@@ -829,6 +962,74 @@
       BP.toast('Build failed: ' + e.message, true);
     } finally {
       S.busy = false; updateActions();
+    }
+  }
+
+  async function syncDataFlowDatasets(quiet) {
+    if (!S.manifest) return;
+    try {
+      const res = await api('/api/workbench/dataflow-datasets', {
+        projectId: S.manifest.project_id,
+        blueprint: BP.state.doc,
+        params: currentParamsMap(),
+      });
+      if (res.manifest) {
+        S.manifest = res.manifest;
+        BP.state.manifest = res.manifest;
+      }
+      renderAll();
+      if (!quiet) {
+        const n = (res.datasets || []).length;
+        BP.toast(`Synced ${n} published Data Flow dataset${n === 1 ? '' : 's'}`);
+      }
+    } catch (e) {
+      if (!quiet) BP.toast('Data Flow dataset sync failed: ' + e.message, true);
+    }
+  }
+
+  async function saveParamsOverride(map) {
+    if (!S.manifest) return;
+    try {
+      const res = await api('/api/workbench/params', {
+        projectId: S.manifest.project_id,
+        params: map,
+      });
+      if (res.manifest) {
+        S.manifest = res.manifest;
+        BP.state.manifest = res.manifest;
+      }
+      if (BP.state.doc && res.params) {
+        BP.state.doc.params = res.params;
+        BP.commit('Update Workbench parameters');
+      }
+      renderParams();
+      if (S.selectedSlotId && S.previews[S.selectedSlotId]) {
+        await testSlot(S.selectedSlotId);
+      }
+      BP.toast('Parameters updated → ' + Object.entries(map).map(([k, v]) => `${k}=${v}`).join(', '));
+    } catch (e) {
+      BP.toast('Parameter update failed: ' + e.message, true);
+    }
+  }
+
+  async function saveParamsList(list) {
+    if (!S.manifest) return;
+    try {
+      const res = await api('/api/workbench/params', {
+        projectId: S.manifest.project_id,
+        params: list,
+      });
+      if (res.manifest) {
+        S.manifest = res.manifest;
+        BP.state.manifest = res.manifest;
+      }
+      if (BP.state.doc && res.params) {
+        BP.state.doc.params = res.params;
+        BP.commit('Update Workbench parameters');
+      }
+      renderParams();
+    } catch (e) {
+      BP.toast('Parameter update failed: ' + e.message, true);
     }
   }
 
@@ -905,6 +1106,27 @@
         renderSlots();
       };
     });
+
+    const dsSel = $('wb-ds-select');
+    if (dsSel) dsSel.onchange = async () => {
+      S.selectedDataSource = dsSel.value;
+      if (dsSel.value && dsSel.value.startsWith('dataflow://')) {
+        await syncDataFlowDatasets(true);
+      }
+      renderSchema();
+      renderInspector();
+    };
+    const dsRef = $('wb-ds-refresh');
+    if (dsRef) dsRef.onclick = () => syncDataFlowDatasets(false);
+    const paramAdd = $('wb-param-add');
+    if (paramAdd) paramAdd.onclick = () => {
+      const name = prompt('Parameter name (e.g. region, fiscal_year):');
+      if (!name || !name.trim()) return;
+      const clean = name.trim().replace(/[^a-zA-Z0-9_]+/g, '_');
+      const val = prompt(`Default value for ${clean}:`, '');
+      if (val === null) return;
+      saveParamsOverride({ [clean]: val });
+    };
 
     const gen = $('wb-generate');
     if (gen) gen.onclick = generate;
