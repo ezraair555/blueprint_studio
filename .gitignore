@@ -6,6 +6,7 @@ venv/
 dist/
 workspace/output/
 examples/output/
+output/
 .DS_Store
 Thumbs.db
 
