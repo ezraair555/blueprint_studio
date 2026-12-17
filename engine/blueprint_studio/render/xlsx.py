@@ -15,7 +15,7 @@ from ..model import (
     resolve_color,
     resolve_font,
 )
-from .gaps import as_number, finite_values
+from .gaps import as_number, fmt_delta, finite_values
 
 
 def _patch_xltx_to_xlsx(template_path: Path) -> io.BytesIO:
@@ -387,7 +387,7 @@ def render_xlsx(
             [
                 str(kpi.get("sub") or kpi.get("name") or "KPI"),
                 str(kpi.get("text") or ""),
-                str(kpi.get("delta") or ""),
+                fmt_delta(kpi.get("delta")),
                 str(kpi.get("trend") or "flat"),
                 fname,
             ],

@@ -706,3 +706,113 @@ def test_xlsx_prevents_formula_injection(tmp_path: Path) -> None:
                 xml_text = zf.read(name).decode("utf-8")
                 assert "<f>" not in xml_text and "<f " not in xml_text
 
+
+def test_studio_ui_csp_allows_app_while_files_stay_sandboxed(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    out_dir = ws / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "report.html").write_text("<html><body>hello</body></html>", encoding="utf-8")
+
+    srv = create_server(host="127.0.0.1", port=0, workspace_dir=ws)
+    port = srv.server_address[1]
+    token = srv.auth_token
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st_ui, hdrs_ui, _ = _raw_http(port, "GET", "/")
+        assert st_ui == 200
+        csp_ui = hdrs_ui.get("content-security-policy", "")
+        assert "script-src 'self'" in csp_ui
+        assert "connect-src 'self'" in csp_ui
+        assert "sandbox" not in csp_ui
+
+        st_file, hdrs_file, _ = _raw_http(
+            port,
+            "GET",
+            "/files/report.html",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert st_file == 200
+        csp_file = hdrs_file.get("content-security-policy", "")
+        assert "sandbox allow-downloads" in csp_file
+        assert "default-src 'none'" in csp_file
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import pandas as pd\ndef transform(df, params):\n    return pd.read_csv('/etc/hostname', header=None)\n",
+        "import pandas as pd\ndef transform(df, params):\n    df.to_csv('/tmp/bps_sec_test.csv')\n    return df\n",
+        "import numpy as np\ndef transform(df, params):\n    np.savetxt('/tmp/bps_sec_test.txt', [1])\n    return df\n",
+        "from pandas import read_csv\ndef transform(df, params):\n    return read_csv('/etc/hostname', header=None)\n",
+        "import pandas as pd\ndef transform(df, params):\n    return pd.read_pickle('/tmp/x.pkl')\n",
+        "import pandas as pd\ndef transform(df, params):\n    return pd.DataFrame({'x': ['{0.__class__.__mro__}'.format(df)]})\n",
+        "import pandas as pd\ndef transform(df, params):\n    tpl = '{0.__class__}'\n    return pd.DataFrame({'x': [tpl.format(df)]})\n",
+        "import pandas as pd\ndef transform(df, params):\n    return pd.DataFrame({'x': ['{a}'.format_map({'a': 1})]})\n",
+    ],
+)
+def test_python_transform_blocks_library_io_and_format_escapes(code: str, tmp_path: Path) -> None:
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "Sandbox Test"},
+            "pipeline": {
+                "nodes": [
+                    {"id": "e", "kind": "extract", "op": "inline", "name": "s", "config": {"columns": ["a"], "rows": [[1]]}},
+                    {"id": "t", "kind": "transform", "op": "python", "name": "q", "config": {"code": code}},
+                    {"id": "p", "kind": "publish", "op": "dataset", "name": "o", "config": {}},
+                ],
+                "edges": [{"from": "e", "to": "t"}, {"from": "t", "to": "p"}],
+            },
+        }
+    )
+    with pytest.raises((ValueError, RuntimeError)):
+        run_pipeline(bp, params={}, base_dir=tmp_path)
+
+
+def test_external_sql_source_is_duckdb_hardened(tmp_path: Path) -> None:
+    from blueprint_studio.external_sources import run_all_external_sources
+
+    sql_file = tmp_path / "bad.sql"
+    sql_file.write_text("SELECT * FROM read_text('/etc/hostname')", encoding="utf-8")
+    bp = {
+        "external_sources": [
+            {"id": "ext1", "type": "sql", "path": "bad.sql", "outputs": [{"name": "out"}]}
+        ]
+    }
+    with pytest.raises(Exception):
+        run_all_external_sources(bp, base_dir=tmp_path, params={})
+
+
+def test_airflow_ssrf_and_safe_dag_branch_eval() -> None:
+    from blueprint_studio.airflow import _build_session, generate_dag_code, validate_base_url
+
+    for blocked in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://2852039166/",
+        "http://0xa9fea9fe/",
+        "http://0.0.0.0:8080/",
+        "http://10.0.0.1:8080/",
+        "http://172.16.0.1:8080/",
+        "http://192.168.1.1:8080/",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(ValueError):
+            validate_base_url(blocked)
+
+    assert validate_base_url("http://127.0.0.1:8080/") == "http://127.0.0.1:8080"
+    assert validate_base_url("http://localhost:8080/") == "http://localhost:8080"
+
+    sess, _ = _build_session({"base_url": "http://127.0.0.1:8080", "auth_type": "none"})
+    assert type(sess).__name__ == "_NoRedirectSession"
+
+    bp = normalize_blueprint({"meta": {"name": "Branch Safety", "slug": "branch_safety"}})
+    dag_res = generate_dag_code(bp, {"id": "p1", "name": "Local", "base_url": "http://127.0.0.1:8080"})
+    assert dag_res["ast_valid"] is True
+    dag_code = dag_res["code"]
+    assert "_safe_eval_expr" in dag_code
+    assert "eval(compile(cond" not in dag_code
+

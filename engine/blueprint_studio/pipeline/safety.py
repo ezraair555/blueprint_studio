@@ -25,7 +25,10 @@ from __future__ import annotations
 
 import ast
 import builtins
+import importlib
 import os
+import string
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -112,7 +115,65 @@ _FORBIDDEN_CALLS = frozenset(
 
 #: Pandas/numpy methods that internally call ``eval`` on user text and so
 #: re-open the arbitrary-code hole this module exists to close.
-_FORBIDDEN_METHOD_CALLS = frozenset({"eval", "query"})
+_FORBIDDEN_METHOD_CALLS = frozenset(
+    {
+        "eval",
+        "query",
+        "format_map",
+        "Formatter",
+        # Pandas / numpy host I/O, SQL, and pickle deserialization
+        "read_csv",
+        "read_table",
+        "read_fwf",
+        "read_clipboard",
+        "read_excel",
+        "read_json",
+        "read_html",
+        "read_xml",
+        "read_hdf",
+        "read_feather",
+        "read_parquet",
+        "read_orc",
+        "read_sas",
+        "read_spss",
+        "read_sql",
+        "read_sql_table",
+        "read_sql_query",
+        "read_gbq",
+        "read_stata",
+        "read_pickle",
+        "to_csv",
+        "to_excel",
+        "to_json",
+        "to_html",
+        "to_xml",
+        "to_hdf",
+        "to_feather",
+        "to_parquet",
+        "to_orc",
+        "to_sql",
+        "to_gbq",
+        "to_stata",
+        "to_pickle",
+        "to_clipboard",
+        "to_markdown",
+        "to_latex",
+        "ExcelFile",
+        "ExcelWriter",
+        "HDFStore",
+        "load",
+        "save",
+        "savez",
+        "savez_compressed",
+        "loadtxt",
+        "savetxt",
+        "genfromtxt",
+        "fromfile",
+        "tofile",
+        "memmap",
+        "dump",
+    }
+)
 
 #: Modules a user transform must never reach, even indirectly.
 _FORBIDDEN_MODULES = (
@@ -219,7 +280,9 @@ def allow_user_code() -> bool:
 
 
 #: Bound on how deep the workspace symlink scan walks.
-_SYMLINK_SCAN_DEPTH = 6
+_SYMLINK_SCAN_DEPTH = 3
+
+_SKIP_SYMLINK_DIRS = frozenset({'__pycache__', 'node_modules', 'venv', 'env'})
 
 #: Bound on how many symlink targets are whitelisted.
 _SYMLINK_SCAN_LIMIT = 200
@@ -250,6 +313,8 @@ def symlink_targets(root: str | Path) -> list[str]:
         except OSError:
             continue
         for entry in entries:
+            if entry.name.startswith(".") or entry.name in _SKIP_SYMLINK_DIRS:
+                continue
             if not entry.is_symlink():
                 if entry.is_dir(follow_symlinks=False):
                     stack.append((Path(entry.path), depth + 1))
@@ -268,7 +333,12 @@ def symlink_targets(root: str | Path) -> list[str]:
     return out
 
 
-def harden_duckdb_connection(con: Any, base_dir: str | Path) -> None:
+def harden_duckdb_connection(
+    con: Any,
+    base_dir: str | Path,
+    *,
+    allow_symlinks: bool = True,
+) -> None:
     """Restrict ``con`` to the workspace and lock its configuration.
 
     ``allowed_directories`` is applied *before* ``enable_external_access`` is
@@ -281,7 +351,7 @@ def harden_duckdb_connection(con: Any, base_dir: str | Path) -> None:
         root.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
-    allowed = [str(root), *symlink_targets(root)]
+    allowed = [str(root), *(symlink_targets(root) if allow_symlinks else [])]
     con.execute("SET allowed_directories = ?", [allowed])
     con.execute("SET enable_external_access = false")
     con.execute("SET lock_configuration = true")
@@ -324,7 +394,16 @@ class _SandboxVisitor(ast.NodeVisitor):
         mod = node.module or ""
         self._check_module(mod, node.lineno)
         for alias in node.names:
-            if alias.name in _FORBIDDEN_CALLS:
+            if alias.name == "*":
+                raise UnsafeUserCodeError(
+                    f"line {node.lineno}: wildcard imports are not permitted in a python transform"
+                )
+            if (
+                alias.name in _FORBIDDEN_CALLS
+                or alias.name in _FORBIDDEN_ATTRS
+                or alias.name in _FORBIDDEN_METHOD_CALLS
+                or (alias.name.startswith("__") and alias.name.endswith("__"))
+            ):
                 raise UnsafeUserCodeError(
                     f"line {node.lineno}: importing {alias.name!r} is not permitted in a python transform"
                 )
@@ -350,7 +429,7 @@ class _SandboxVisitor(ast.NodeVisitor):
             raise UnsafeUserCodeError(
                 f"line {node.lineno}: dunder attribute {attr!r} is not permitted in a python transform"
             )
-        if attr in _FORBIDDEN_ATTRS:
+        if attr in _FORBIDDEN_ATTRS or attr in _FORBIDDEN_METHOD_CALLS or attr == "format":
             raise UnsafeUserCodeError(
                 f"line {node.lineno}: attribute {attr!r} is not permitted in a python transform"
             )
@@ -369,10 +448,27 @@ class _SandboxVisitor(ast.NodeVisitor):
             raise UnsafeUserCodeError(
                 f"line {node.lineno}: calling {func.id}() is not permitted in a python transform"
             )
+        if isinstance(func, ast.Attribute) and func.attr == "format":
+            if not (isinstance(func.value, ast.Constant) and isinstance(func.value.value, str)):
+                raise UnsafeUserCodeError(
+                    f"line {node.lineno}: .format() is only permitted on string literals in a python transform"
+                )
+            try:
+                for _, field_name, _, _ in string.Formatter().parse(func.value.value):
+                    if field_name and any(ch in field_name for ch in (".", "[", "]", "__")):
+                        raise UnsafeUserCodeError(
+                            f"line {node.lineno}: format field {field_name!r} is not permitted in a python transform"
+                        )
+            except ValueError as exc:
+                raise UnsafeUserCodeError(f"line {node.lineno}: invalid format string: {exc}") from exc
+            for arg in node.args:
+                self.visit(arg)
+            for kw in node.keywords:
+                self.visit(kw)
+            return
         if isinstance(func, ast.Attribute) and func.attr in _FORBIDDEN_METHOD_CALLS:
             raise UnsafeUserCodeError(
-                f"line {node.lineno}: method {func.attr}() is not permitted in a python transform "
-                "because it evaluates arbitrary expressions; use direct column operations instead"
+                f"line {node.lineno}: method .{func.attr}() is not permitted in a python transform"
             )
         self.generic_visit(node)
 
@@ -420,7 +516,80 @@ def _restricted_import(name: str, globals: Any = None, locals: Any = None, froml
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 
-def run_with_timeout(fn: Any, args: tuple, kwargs: dict, timeout_s: float | None = None) -> Any:
+_SANDBOXED_THREADS: set[int] = set()
+_AUDIT_LOCK = threading.Lock()
+_AUDIT_INSTALLED = False
+
+_BLOCKED_AUDIT_EXACT = frozenset({"open", "compile", "code.__new__", "sys.addaudithook"})
+_BLOCKED_AUDIT_PREFIXES = (
+    "os.",
+    "posix.",
+    "nt.",
+    "subprocess.",
+    "socket.",
+    "urllib.",
+    "http.",
+    "ctypes.",
+    "shutil.",
+    "pickle.",
+    "marshal.",
+    "webbrowser.",
+    "fcntl.",
+    "pty.",
+    "sqlite3.",
+    "tempfile.",
+    "gc.",
+    "winreg.",
+    "ftplib.",
+    "smtplib.",
+    "imaplib.",
+    "poplib.",
+    "telnetlib.",
+    "ssl.",
+)
+
+
+def _sandbox_audit_hook(event: str, args: Any) -> None:
+    if threading.get_ident() not in _SANDBOXED_THREADS:
+        return
+    if event in _BLOCKED_AUDIT_EXACT or event.startswith(_BLOCKED_AUDIT_PREFIXES):
+        raise UnsafeUserCodeError(
+            f"Runtime operation {event!r} is not permitted inside a python transform"
+        )
+
+
+def _ensure_audit_hook() -> None:
+    global _AUDIT_INSTALLED
+    if _AUDIT_INSTALLED:
+        return
+    with _AUDIT_LOCK:
+        if not _AUDIT_INSTALLED:
+            sys.addaudithook(_sandbox_audit_hook)
+            _AUDIT_INSTALLED = True
+
+
+def preimport_allowed_modules(tree: ast.Module) -> None:
+    """Pre-import validated stdlib/numeric modules before enabling the thread audit hook."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in ALLOWED_IMPORT_MODULES:
+                    importlib.import_module(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            root = node.module.split(".")[0]
+            if root in ALLOWED_IMPORT_MODULES:
+                importlib.import_module(node.module)
+
+
+def run_with_timeout(
+    fn: Any,
+    args: tuple,
+    kwargs: dict,
+    timeout_s: float | None = None,
+    *,
+    sandbox: bool | None = None,
+) -> Any:
     """Execute ``fn(*args, **kwargs)`` under a wall-clock ceiling.
 
     Uses a daemon thread so the calling request thread is released even if the
@@ -429,16 +598,25 @@ def run_with_timeout(fn: Any, args: tuple, kwargs: dict, timeout_s: float | None
     the caller sees a clear error instead of hanging.
     """
     budget = DEFAULT_TRANSFORM_TIMEOUT_S if timeout_s is None else float(timeout_s)
-    if budget <= 0:
+    use_sandbox = (not allow_user_code()) if sandbox is None else bool(sandbox)
+    if use_sandbox:
+        _ensure_audit_hook()
+    if budget <= 0 and not use_sandbox:
         return fn(*args, **kwargs)
 
     box: dict[str, Any] = {}
 
     def _target() -> None:
+        tid = threading.get_ident()
+        if use_sandbox:
+            _SANDBOXED_THREADS.add(tid)
         try:
             box["value"] = fn(*args, **kwargs)
         except BaseException as exc:  # noqa: BLE001 - forwarded to the caller
             box["error"] = exc
+        finally:
+            if use_sandbox:
+                _SANDBOXED_THREADS.discard(tid)
 
     worker = threading.Thread(target=_target, name="bp-user-transform", daemon=True)
     worker.start()

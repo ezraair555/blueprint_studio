@@ -18,7 +18,7 @@ from ..model import (
     resolve_text_style,
 )
 from . import load_image_bytes, logo_rect
-from .gaps import GAP_LABEL, as_number, finite_values, segments
+from .gaps import GAP_LABEL, as_number, finite_values, fmt_delta, segments
 
 _CSS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _CSS_ESCAPE_CHARS = frozenset("\\'\"<>/;{}()")
@@ -432,13 +432,15 @@ def _render_node_html(node: dict[str, Any], theme: dict[str, Any], base_dir: Pat
             else resolve_color("token:textMuted", theme, fallback="#57606F")
         )
         prefix = "▲ " if trend == "up" else ("▼ " if trend == "down" else "")
+        _delta_txt = fmt_delta(node.get("delta"))
+        _delta_disp = (prefix + _delta_txt) if (_delta_txt and _delta_txt != GAP_LABEL) else _delta_txt
         shadow_css = "box-shadow:0 4px 14px rgba(0,0,0,0.08);" if node.get("shadow") else ""
         return (
             f'<div class="bp-kpi" style="{base_pos}background:{fill};border:1px solid {stroke};border-top:4px solid var(--color-primary);'
             f'border-radius:{rad}px;{shadow_css}">'
             f'<div class="bp-kpi-sub">{_esc(node.get("sub", ""))}</div>'
             f'<div class="bp-kpi-val">{_esc(node.get("text", ""))}</div>'
-            f'<div class="bp-kpi-delta" style="color:{d_col};">{_esc(prefix + str(node.get("delta", ""))) if node.get("delta") else ""}</div>'
+                        f'<div class="bp-kpi-delta" style="color:{d_col};">{_esc(_delta_disp) if _delta_disp else ""}</div>'
             f"</div>"
         )
 

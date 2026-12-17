@@ -1059,7 +1059,85 @@ def execute_graph_task(task_id: str, **context: Any) -> dict[str, Any]:
             raise ValueError(f"Branch task '{{task_id}}' requires a non-empty config.condition expression")
         payload = _effective_payload(context)
         eval_ns = {{"params": payload.get("params") or {{}}, "ds": payload.get("ds"), "formats": payload.get("formats") or []}}
-        passed = bool(eval(compile(cond, f"<branch:{{task_id}}>", "eval"), {{"__builtins__": {{}}}}, eval_ns))
+        def _safe_eval_expr(expr: str, env: dict[str, Any]) -> Any:
+            import ast as _ast
+            import operator as _op
+
+            _BINOPS = {{
+                _ast.Add: _op.add, _ast.Sub: _op.sub, _ast.Mult: _op.mul,
+                _ast.Div: _op.truediv, _ast.FloorDiv: _op.floordiv, _ast.Mod: _op.mod,
+            }}
+            _UNARY = {{_ast.Not: _op.not_, _ast.UAdd: _op.pos, _ast.USub: _op.neg}}
+            _CMP = {{
+                _ast.Eq: _op.eq, _ast.NotEq: _op.ne, _ast.Lt: _op.lt, _ast.LtE: _op.le,
+                _ast.Gt: _op.gt, _ast.GtE: _op.ge,
+                _ast.In: lambda a, b: a in b, _ast.NotIn: lambda a, b: a not in b,
+                _ast.Is: _op.is_, _ast.IsNot: _op.is_not,
+            }}
+            _SAFE_FUNCS = {{"len": len, "int": int, "float": float, "str": str, "bool": bool, "abs": abs, "min": min, "max": max}}
+            tree = _ast.parse(expr, mode="eval")
+
+            def _visit(node: _ast.AST) -> Any:
+                if isinstance(node, _ast.Expression):
+                    return _visit(node.body)
+                if isinstance(node, _ast.Constant):
+                    return node.value
+                if isinstance(node, _ast.Name):
+                    if node.id in env:
+                        return env[node.id]
+                    if node.id in _SAFE_FUNCS:
+                        return _SAFE_FUNCS[node.id]
+                    raise ValueError(f"Unknown identifier in branch condition: {{node.id!r}}")
+                if isinstance(node, _ast.BoolOp):
+                    if isinstance(node.op, _ast.And):
+                        res: Any = True
+                        for v in node.values:
+                            res = _visit(v)
+                            if not res:
+                                return res
+                        return res
+                    if isinstance(node.op, _ast.Or):
+                        res = False
+                        for v in node.values:
+                            res = _visit(v)
+                            if res:
+                                return res
+                        return res
+                if isinstance(node, _ast.UnaryOp) and type(node.op) in _UNARY:
+                    return _UNARY[type(node.op)](_visit(node.operand))
+                if isinstance(node, _ast.BinOp) and type(node.op) in _BINOPS:
+                    return _BINOPS[type(node.op)](_visit(node.left), _visit(node.right))
+                if isinstance(node, _ast.Compare):
+                    left = _visit(node.left)
+                    for op, comp in zip(node.ops, node.comparators):
+                        if type(op) not in _CMP:
+                            raise ValueError(f"Unsupported operator in branch condition: {{type(op).__name__}}")
+                        right = _visit(comp)
+                        if not _CMP[type(op)](left, right):
+                            return False
+                        left = right
+                    return True
+                if isinstance(node, _ast.Subscript):
+                    return _visit(node.value)[_visit(node.slice)]
+                if isinstance(node, _ast.List):
+                    return [_visit(e) for e in node.elts]
+                if isinstance(node, _ast.Tuple):
+                    return tuple(_visit(e) for e in node.elts)
+                if isinstance(node, _ast.Set):
+                    return {{_visit(e) for e in node.elts}}
+                if isinstance(node, _ast.Dict):
+                    return {{_visit(k): _visit(v) for k, v in zip(node.keys, node.values)}}
+                if isinstance(node, _ast.Call):
+                    if isinstance(node.func, _ast.Name) and node.func.id in _SAFE_FUNCS:
+                        return _SAFE_FUNCS[node.func.id](*[_visit(a) for a in node.args])
+                    if isinstance(node.func, _ast.Attribute) and node.func.attr in ("get", "lower", "upper", "strip", "startswith", "endswith"):
+                        return getattr(_visit(node.func.value), node.func.attr)(*[_visit(a) for a in node.args])
+                    raise ValueError("Unsupported function call in branch condition")
+                raise ValueError(f"Unsupported syntax in branch condition: {{type(node).__name__}}")
+
+            return _visit(tree)
+
+        passed = bool(_safe_eval_expr(cond, eval_ns))
         if not passed and tcfg.get("fail_on_false", True):
             raise RuntimeError(f"Branch condition failed for '{{task_id}}': {{cond!r}}")
         return {{"ok": True, "kind": "branch", "condition": cond, "passed": passed}}
@@ -1608,8 +1686,16 @@ def deploy_to_profile(
 # Live Airflow REST API Client (Supports Airflow 2.x /api/v1 & 3.x /api/v2)
 # ---------------------------------------------------------------------------
 
+class _NoRedirectSession(requests.Session):
+    """Requests session that refuses HTTP redirects to prevent SSRF redirect bypasses."""
+
+    def request(self, *args: Any, **kwargs: Any) -> requests.Response:
+        kwargs["allow_redirects"] = False
+        return super().request(*args, **kwargs)
+
+
 def _build_session(profile: dict[str, Any]) -> tuple[requests.Session, str]:
-    sess = requests.Session()
+    sess = _NoRedirectSession()
     sess.verify = bool(profile.get("verify_tls", True))
     sess.headers.update({"Accept": "application/json", "Content-Type": "application/json"})
 
@@ -1654,23 +1740,90 @@ def _detect_api_prefix(sess: requests.Session, base_url: str, preferred: str = "
 #: Link-local metadata addresses: a profile must never be able to make the
 #: server read instance credentials. Loopback stays allowed because a local
 #: Airflow is the documented default.
-BLOCKED_BASE_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "fd00:ec2::254"})
+BLOCKED_BASE_HOSTS = frozenset({
+    "169.254.169.254",
+    "100.100.100.200",
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "fd00:ec2::254",
+})
+
+
+def _allow_private_airflow_network() -> bool:
+    return os.environ.get("BLUEPRINT_STUDIO_ALLOW_PRIVATE_NETWORK", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _check_ip_allowed(ip_obj: Any) -> None:
+    import ipaddress
+    ip = ip_obj
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return
+    if ip.is_link_local or str(ip) in BLOCKED_BASE_HOSTS:
+        raise ValueError("Airflow base_url points at a link-local metadata address.")
+    if ip.is_unspecified:
+        raise ValueError("Airflow base_url cannot target an unspecified address (0.0.0.0 / ::).")
+    if ip.is_multicast or ip.is_reserved:
+        raise ValueError(f"Airflow base_url targets a reserved or multicast address ({ip}).")
+    if ip.is_private and not _allow_private_airflow_network():
+        raise ValueError(
+            f"Airflow base_url targets a private network address ({ip}). "
+            "Set BLUEPRINT_STUDIO_ALLOW_PRIVATE_NETWORK=1 to allow private LAN targets."
+        )
+
+
+def _parse_numeric_ip_literal(host: str) -> Any | None:
+    import ipaddress
+    import socket
+    cleaned = host.strip("[]")
+    try:
+        return ipaddress.ip_address(cleaned)
+    except ValueError:
+        pass
+    # Catch decimal (2852039166), hex (0xa9fea9fe), octal (0251.0376...), or shorthand IPv4 literals
+    try:
+        packed = socket.inet_aton(cleaned)
+        return ipaddress.IPv4Address(packed)
+    except OSError:
+        return None
 
 
 def validate_base_url(base_url: str) -> str:
-    """Return ``base_url`` when it is a usable http(s) URL, else raise."""
-    raw = str(base_url or "").strip()
+    """Reject non-http(s) URLs and SSRF targets (metadata, IPv4-mapped IPv6, decimal/hex IPs, 0.0.0.0, private LAN)."""
+    import ipaddress
+    import socket
+    raw = str(base_url or "").strip().rstrip("/")
     if not raw:
         raise ValueError("Airflow base_url is empty.")
-    parsed = urllib.parse.urlsplit(raw)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("Airflow base_url must use http or https.")
-    host = (parsed.hostname or "").strip().lower().strip("[]")
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"Airflow base_url must use http or https (got {parsed.scheme or 'none'!r}).")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
-        raise ValueError("Airflow base_url must include a hostname.")
-    if host in BLOCKED_BASE_HOSTS or host.startswith("169.254."):
-        raise ValueError("Airflow base_url points at a link-local metadata address.")
-    return raw.rstrip("/")
+        raise ValueError("Airflow base_url is missing a hostname.")
+    if host in BLOCKED_BASE_HOSTS:
+        raise ValueError("Airflow base_url points at a blocked metadata host.")
+    lit_ip = _parse_numeric_ip_literal(host)
+    if lit_ip is not None:
+        _check_ip_allowed(lit_ip)
+        return raw
+    if host == "localhost":
+        return raw
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
+    except OSError:
+        infos = []
+    for info in infos:
+        sockaddr = info[4]
+        if sockaddr:
+            try:
+                _check_ip_allowed(ipaddress.ip_address(sockaddr[0]))
+            except ValueError as exc:
+                if "Airflow base_url" in str(exc):
+                    raise
+    return raw
 
 
 def test_connection(workspace_dir: Path, profile_id: str | None = None, profile_override: dict[str, Any] | None = None) -> dict[str, Any]:

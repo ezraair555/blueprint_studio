@@ -19,7 +19,7 @@ from ..model import (
     resolve_text_style,
 )
 from . import load_image_bytes
-from .gaps import as_number
+from .gaps import GAP_LABEL, as_number, fmt_delta
 
 
 #: Sentinel for a missing value that matplotlib will render as a gap.
@@ -330,7 +330,8 @@ def _add_kpi_row(doc: Any, kpis: list[dict[str, Any]], theme: dict[str, Any]) ->
         rv.font.bold = True
         rv.font.color.rgb = _rgb(txt_col)
 
-        if kpi.get("delta"):
+        delta_txt = fmt_delta(kpi.get("delta"))
+        if delta_txt:
             trend = str(kpi.get("trend") or "flat").lower()
             d_col = (
                 resolve_color("token:success", theme, fallback="#10AC84")
@@ -340,9 +341,10 @@ def _add_kpi_row(doc: Any, kpis: list[dict[str, Any]], theme: dict[str, Any]) ->
                 else muted
             ) or muted
             prefix = "▲ " if trend == "up" else ("▼ " if trend == "down" else "")
+            disp = f"{prefix}{delta_txt}" if delta_txt != GAP_LABEL else delta_txt
             pd = cell.add_paragraph()
             pd.paragraph_format.space_after = Pt(0)
-            rd = pd.add_run(f"{prefix}{kpi['delta']}")
+            rd = pd.add_run(disp)
             rd.font.name = body_font
             rd.font.size = Pt(8.5)
             rd.font.bold = True

@@ -341,7 +341,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
             raise ValueError("Request body must be a JSON object.")
         return obj
 
-    def _serve_file(self, base_dir: Path, rel_path: str) -> None:
+    def _serve_file(self, base_dir: Path, rel_path: str, *, sandbox: bool = True) -> None:
         clean = urllib.parse.unquote(rel_path).lstrip("/")
         if not clean:
             clean = "index.html"
@@ -370,18 +370,27 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
         elif ctype and ctype.startswith("text/"):
             ctype = f"{ctype}; charset=utf-8"
         # Rendered documents and imported files are attacker-influenced content
-        # served same-origin; never let a browser sniff a type past what we
-        # declared, and keep them from reaching back into the app.
+        # served same-origin; sandbox them so they cannot run scripts or reach
+        # back into the app. The Studio UI itself (sandbox=False) uses a normal
+        # same-origin app CSP so its scripts, styles, and API calls work.
+        csp = (
+            "sandbox allow-downloads; default-src 'none'; "
+            "img-src 'self' data:; style-src 'unsafe-inline'"
+            if sandbox
+            else (
+                "default-src 'self'; script-src 'self'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                "font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; "
+                "frame-ancestors 'self'"
+            )
+        )
         self._send_bytes(
             target.read_bytes(),
             ctype or "application/octet-stream",
             extra_headers={
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": (
-                    "sandbox allow-downloads; default-src 'none'; "
-                    "img-src 'self' data:; style-src 'unsafe-inline'"
-                ),
+                "Content-Security-Policy": csp,
                 "Referrer-Policy": "no-referrer",
             },
         )
@@ -648,7 +657,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 return
 
             # Static UI from studio/
-            self._serve_file(self.server.studio_dir, path)
+            self._serve_file(self.server.studio_dir, path, sandbox=False)
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 

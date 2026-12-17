@@ -18,7 +18,7 @@ from ..model import (
     resolve_font,
     resolve_text_style,
 )
-from .gaps import as_number
+from .gaps import GAP_LABEL, as_number, fmt_delta
 from . import get_image_dimensions, load_image_bytes, logo_rect
 
 
@@ -189,7 +189,7 @@ def _add_kpi(slide: Any, node: dict[str, Any], theme: dict[str, Any]) -> None:
     p_val.font.color.rgb = _rgb(txt_col)
     p_val.space_after = Pt(3)
 
-    delta = str(node.get("delta") or "")
+    delta = fmt_delta(node.get("delta"))
     if delta:
         trend = str(node.get("trend") or "flat").lower()
         if trend == "up":
@@ -203,7 +203,7 @@ def _add_kpi(slide: Any, node: dict[str, Any], theme: dict[str, Any]) -> None:
             prefix = ""
         p_d = tf.add_paragraph()
         p_d.alignment = PP_ALIGN.LEFT
-        p_d.text = f"{prefix}{delta}"
+        p_d.text = f"{prefix}{delta}" if delta != GAP_LABEL else delta
         p_d.font.name = body_font
         p_d.font.size = Pt(9.5)
         p_d.font.bold = True

@@ -14,7 +14,7 @@ import pytest
 
 from blueprint_studio.model import normalize_blueprint
 from blueprint_studio.render import render_format
-from blueprint_studio.render.gaps import GAP_LABEL, as_number, axis_bounds, is_gap, segments
+from blueprint_studio.render.gaps import GAP_LABEL, as_number, axis_bounds, fmt_delta, is_gap, segments
 
 
 def _chart_bp(chart_type: str, values: list[object], node_id: str = "c1"):
@@ -194,7 +194,7 @@ def test_xlsx_leaves_the_gap_cell_blank(tmp_path: Path):
     assert 0 not in numeric, f"a zero was fabricated for the gap: {numeric}"
 
 
-def test_pptx_renders_without_crashing_on_a_gap(tmp_path: Path):
+def test_pptx_preserves_none_gap_in_chart_series(tmp_path: Path):
     pytest.importorskip("pptx")
     from pptx import Presentation
 
@@ -202,6 +202,10 @@ def test_pptx_renders_without_crashing_on_a_gap(tmp_path: Path):
     path = render_format("pptx", bp, tmp_path / "out")
     prs = Presentation(str(Path(path)))
     assert len(prs.slides) >= 1
+    chart_shapes = [sh for sh in prs.slides[0].shapes if sh.has_chart]
+    assert chart_shapes, "expected chart shape on PPTX slide"
+    vals = list(chart_shapes[0].chart.plots[0].series[0].values)
+    assert vals == [120.0, None, 160.0], f"gap coerced to non-None in PPTX: {vals}"
 
 
 def test_pdf_and_markdown_do_not_crash_on_a_gap(tmp_path: Path):
@@ -240,3 +244,96 @@ def test_nan_in_a_series_is_treated_as_a_gap(tmp_path: Path):
     path = render_format("html", bp, tmp_path / "out")
     html = Path(path).read_text(encoding="utf-8")
     assert GAP_LABEL in html
+
+
+def test_fmt_delta_handles_nan_inf_and_normal_values():
+    assert fmt_delta(None) == ""
+    assert fmt_delta("") == ""
+    assert fmt_delta(False) == ""
+    assert fmt_delta(float("nan")) == GAP_LABEL
+    assert fmt_delta(float("inf")) == GAP_LABEL
+    assert fmt_delta("NaN") == GAP_LABEL
+    assert fmt_delta("+4.2%") == "+4.2%"
+    assert fmt_delta(3.5) == "3.5"
+
+
+def test_kpi_nan_delta_never_leaks_literal_nan_across_renderers(tmp_path: Path):
+    bp = normalize_blueprint(
+        {
+            "meta": {"name": "KPI Gap Test", "slug": "kpi_gap_test"},
+            "pages": [
+                {
+                    "id": "p1",
+                    "name": "Page 1",
+                    "nodes": [
+                        {
+                            "id": "f1",
+                            "type": "frame",
+                            "name": "Slide 1",
+                            "role": "slide",
+                            "preset": "slide-16x9",
+                            "children": [
+                                {
+                                    "id": "k1",
+                                    "type": "kpi",
+                                    "name": "KPI Missing",
+                                    "x": 40,
+                                    "y": 40,
+                                    "w": 220,
+                                    "h": 120,
+                                    "text": "Missing KPI",
+                                    "value": None,
+                                    "delta": float("nan"),
+                                    "trend": "up",
+                                },
+                                {
+                                    "id": "k2",
+                                    "type": "kpi",
+                                    "name": "KPI Real",
+                                    "x": 280,
+                                    "y": 40,
+                                    "w": 220,
+                                    "h": 120,
+                                    "text": "$1.2M",
+                                    "value": 1200000,
+                                    "delta": "+4.2%",
+                                    "trend": "up",
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    html = Path(render_format("html", bp, tmp_path / "out-html")).read_text(encoding="utf-8")
+    assert "nan" not in html.lower()
+    assert GAP_LABEL in html
+    assert "+4.2%" in html
+
+    pdf_bytes = Path(render_format("pdf", bp, tmp_path / "out-pdf")).read_bytes()
+    assert b"(nan)" not in pdf_bytes.lower()
+    assert len(pdf_bytes) > 0
+
+    pptx_mod = pytest.importorskip("pptx")
+    prs = pptx_mod.Presentation(str(render_format("pptx", bp, tmp_path / "out-pptx")))
+    pptx_text = "\n".join(sh.text for sh in prs.slides[0].shapes if sh.has_text_frame)
+    assert "nan" not in pptx_text.lower()
+    assert GAP_LABEL in pptx_text
+    assert "+4.2%" in pptx_text
+
+    docx_mod = pytest.importorskip("docx")
+    doc = docx_mod.Document(str(render_format("docx", bp, tmp_path / "out-docx")))
+    docx_text = "\n".join(c.text for t in doc.tables for r in t.rows for c in r.cells)
+    assert "nan" not in docx_text.lower()
+    assert GAP_LABEL in docx_text
+    assert "+4.2%" in docx_text
+
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.load_workbook(Path(render_format("xlsx", bp, tmp_path / "out-xlsx")))
+    ws = wb["Summary"]
+    deltas = [ws.cell(row=r, column=3).value for r in range(5, ws.max_row + 1)]
+    assert GAP_LABEL in deltas
+    assert "+4.2%" in deltas
+    assert all(str(d or "").lower() != "nan" for d in deltas)

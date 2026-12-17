@@ -17,7 +17,7 @@ from ..model import (
     resolve_text_style,
 )
 from . import load_image_bytes, logo_rect
-from .gaps import GAP_LABEL, as_number, finite_values, segments
+from .gaps import GAP_LABEL, as_number, finite_values, fmt_delta, segments
 from .pdfwriter import PDFPage, PDFWriter, measure_text, resolve_pdf_font
 
 
@@ -60,7 +60,7 @@ def _draw_kpi(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> Non
     pad = max(8.0, min(14.0, w * 0.07))
     sub = str(node.get("sub") or "")
     val = str(node.get("text") or "")
-    delta = str(node.get("delta") or "")
+    delta = fmt_delta(node.get("delta"))
     trend = str(node.get("trend") or "flat").lower()
 
     muted = resolve_color("token:textMuted", theme, fallback="#57606F") or "#57606F"
@@ -117,7 +117,7 @@ def _draw_kpi(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> Non
             y + h - pad - 13.0,
             w - 2 * pad,
             15.0,
-            f"{prefix}{delta}",
+            f"{prefix}{delta}" if delta != GAP_LABEL else delta,
             font_family=body_font,
             size_pt=9.0,
             bold=True,

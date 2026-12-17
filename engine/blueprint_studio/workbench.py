@@ -795,8 +795,13 @@ def profile_data_source(workspace_dir: str | Path, source: str | Path) -> dict[s
         kind = "excel"
     elif ext in (".duckdb", ".db"):
         import duckdb
+        from .pipeline import safety as _safety
 
-        con = duckdb.connect(str(path), read_only=True)
+        con = duckdb.connect(
+            str(path),
+            read_only=True,
+            config=_safety.harden_file_connection_kwargs(),
+        )
         try:
             names = [r[0] for r in con.execute("SHOW TABLES").fetchall()]
             for table in names[:40]:

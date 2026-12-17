@@ -156,9 +156,12 @@ def run_external_source(
             run_log.append(f"[external:{source.get('id')}] published {ds_name!r} ({len(df)} rows)")
     elif stype == "sql":
         import duckdb
+        from .pipeline import safety as _safety
+
         sql_raw = script_path.read_text(encoding="utf-8")
         sql = substitute_text(sql_raw, pmap)
         con = duckdb.connect(":memory:")
+        _safety.harden_duckdb_connection(con, root)
         try:
             df = con.execute(sql).df()
         finally:

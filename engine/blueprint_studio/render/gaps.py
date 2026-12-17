@@ -114,3 +114,24 @@ def segments(values: Any) -> list[list[tuple[int, float]]]:
     if current:
         runs.append(current)
     return runs
+
+
+def fmt_delta(value: Any) -> str:
+    """Format a KPI delta value without leaking nan / inf text.
+
+    Returns an empty string for absent values (None or blank),
+    GAP_LABEL for non-finite numbers or literal nan/inf strings,
+    and the cleaned string otherwise.
+    """
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        if math.isnan(value) or math.isinf(value):
+            return GAP_LABEL
+        return f"{value:g}"
+    s = str(value).strip()
+    if not s:
+        return ""
+    if s.lower() in {"nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}:
+        return GAP_LABEL
+    return s

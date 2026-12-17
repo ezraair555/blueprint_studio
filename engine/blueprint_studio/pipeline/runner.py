@@ -161,7 +161,7 @@ def run_pipeline(
     namespace: dict[str, Any] = {"__name__": "blueprint_pipeline"}
     exec(compile(code, "<pipeline.py>", "exec"), namespace)
     run_fn = namespace["run"]
-    datasets = run_fn(params=params or {}, base_dir=root, log=log)
+    datasets = run_fn(params=params or {}, base_dir=base_dir, log=log)
     merged = {**ext_datasets, **datasets}
     return PipelineResult(datasets=merged, code=code, log=log)
 
@@ -452,7 +452,7 @@ def dryrun_pipeline(
     published_datasets: dict[str, list[str]] = {}
 
     con = duckdb.connect(database=":memory:")
-    _safety.harden_duckdb_connection(con, root)
+    _safety.harden_duckdb_connection(con, root, allow_symlinks=(base_dir is not None))
     try:
         for idx, node in enumerate(ordered_nodes):
             nid = str(node.get("id") or f"n{idx}")
@@ -532,21 +532,23 @@ def dryrun_pipeline(
                     df = con.execute(f"SELECT * FROM {in_names[0]} LIMIT 0").df()
                     user_code = str(cfg.get("code") or "def transform(df, params):\n    return df\n")
                     if not _safety.allow_user_code():
-                        _safety.validate_user_code(user_code, rel_name)
-                        ns: dict[str, Any] = {
+                        tree = _safety.validate_user_code(user_code, rel_name)
+                        _safety.preimport_allowed_modules(tree)
+                        code_obj = compile(user_code, f"<dryrun:{rel_name}>", "exec")
+                        ns = {
                             "pd": pd,
                             "re": re,
                             "math": math,
                             "__builtins__": _safety.build_restricted_builtins(),
                         }
-                        exec(compile(user_code, "<python-transform>", "exec"), ns)
-                        if "transform" not in ns or not callable(ns["transform"]):
-                            raise ValueError(
-                                f"Python transform node {rel_name!r} must define def transform(df, params): ..."
-                            )
-                        out_df = _safety.run_with_timeout(
-                            ns["transform"], (df.copy(), eff_params), None
-                        )
+                        def _run_dryrun_transform():
+                            exec(code_obj, ns)
+                            if "transform" not in ns or not callable(ns["transform"]):
+                                raise ValueError(
+                                    f"Python transform node {rel_name!r} must define def transform(df, params): ..."
+                                )
+                            return ns["transform"](df.copy(), eff_params)
+                        out_df = _safety.run_with_timeout(_run_dryrun_transform, (), {}, sandbox=True)
                     else:
                         ns = {"pd": pd, "re": re, "math": math}
                         exec(compile(user_code, "<python-transform>", "exec"), ns)
