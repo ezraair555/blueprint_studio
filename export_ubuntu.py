@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import tarfile
 import zipfile
 from pathlib import Path
@@ -17,6 +18,8 @@ INCLUDE_PATHS = [
     "engine/tests",
     "examples",
     "docs",
+    "airflow",
+    "scripts",
     "run_studio.py",
     "requirements.txt",
     "requirements-dev.txt",
@@ -29,18 +32,35 @@ INCLUDE_PATHS = [
     ".gitignore",
 ]
 
-EXCLUDE_PARTS = {"__pycache__", ".pytest_cache", ".venv", "venv", "dist", ".git"}
-EXEC_FILES = {"setup_ubuntu.sh", "start_studio.sh", "run_studio.py", "export_ubuntu.py"}
-LF_SUFFIXES = {".sh", ".py", ".md", ".txt", ".json", ".js", ".css", ".html"}
+AIRFLOW_OPTIONAL_PATHS = {"airflow", "scripts/setup_airflow_docker.sh"}
+EXCLUDE_PARTS = {"__pycache__", ".pytest_cache", ".venv", "venv", "dist", "node_modules", ".git"}
+LF_SUFFIXES = {".py", ".sh", ".js", ".css", ".html", ".md", ".json", ".txt", ".yml", ".yaml", ".toml"}
+EXEC_FILES = {"setup_ubuntu.sh", "start_studio.sh", "run_studio.py", "setup_airflow_docker.sh"}
 
 
-def should_skip(path: Path) -> bool:
-    return any(part in EXCLUDE_PARTS for part in path.parts) or path.suffix in {".pyc", ".pyo"}
+def should_skip(path: Path, *, include_airflow: bool = True) -> bool:
+    if any(part in EXCLUDE_PARTS for part in path.parts):
+        return True
+    if path.suffix in {".pyc", ".pyo"}:
+        return True
+    if not include_airflow:
+        rel = path.relative_to(ROOT).as_posix()
+        if rel == "airflow" or rel.startswith("airflow/") or rel in AIRFLOW_OPTIONAL_PATHS:
+            return True
+    return False
 
 
-def export_ubuntu_archive(out_path: Path, include_workspace: bool = False) -> tuple[Path, int]:
+def _disabled_airflow_config_bytes() -> bytes:
+    return (json.dumps({"airflow_enabled": False}, indent=2) + "\n").encode("utf-8")
+
+
+def export_ubuntu_tar(
+    out_path: Path,
+    include_workspace: bool = False,
+    include_airflow: bool = True,
+) -> tuple[Path, int]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    roots = list(INCLUDE_PATHS)
+    roots = [r for r in INCLUDE_PATHS if include_airflow or r not in AIRFLOW_OPTIONAL_PATHS]
     if include_workspace:
         roots.extend(["workspace/projects", "workspace/themes"])
 
@@ -52,7 +72,7 @@ def export_ubuntu_archive(out_path: Path, include_workspace: bool = False) -> tu
                 continue
             files = [src] if src.is_file() else sorted(p for p in src.rglob("*") if p.is_file())
             for f in files:
-                if should_skip(f):
+                if should_skip(f, include_airflow=include_airflow):
                     continue
                 arcname = f"BluePrintStudio/{f.relative_to(ROOT).as_posix()}"
                 raw = f.read_bytes()
@@ -63,26 +83,38 @@ def export_ubuntu_archive(out_path: Path, include_workspace: bool = False) -> tu
                 info.mode = 0o755 if f.name in EXEC_FILES else 0o644
                 tar.addfile(info, io.BytesIO(raw))
                 count += 1
+        if not include_airflow:
+            cfg_bytes = _disabled_airflow_config_bytes()
+            info = tarfile.TarInfo(name="BluePrintStudio/workspace/studio_config.json")
+            info.size = len(cfg_bytes)
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(cfg_bytes))
+            count += 1
     return out_path, count
 
 
-def export_ubuntu_zip(out_path: Path, include_workspace: bool = False, skip_bat: bool = True) -> tuple[Path, int]:
+def export_ubuntu_zip(
+    out_path: Path,
+    include_workspace: bool = False,
+    skip_bat: bool = True,
+    include_airflow: bool = True,
+) -> tuple[Path, int]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    roots = list(INCLUDE_PATHS)
+    roots = [r for r in INCLUDE_PATHS if include_airflow or r not in AIRFLOW_OPTIONAL_PATHS]
     if include_workspace:
         roots.extend(["workspace/projects", "workspace/themes"])
 
     count = 0
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for rel in roots:
+            if skip_bat and rel.endswith(".bat"):
+                continue
             src = ROOT / rel
             if not src.exists():
                 continue
             files = [src] if src.is_file() else sorted(p for p in src.rglob("*") if p.is_file())
             for f in files:
-                if should_skip(f):
-                    continue
-                if skip_bat and f.suffix.lower() == ".bat":
+                if should_skip(f, include_airflow=include_airflow):
                     continue
                 arcname = f"BluePrintStudio/{f.relative_to(ROOT).as_posix()}"
                 raw = f.read_bytes()
@@ -94,6 +126,13 @@ def export_ubuntu_zip(out_path: Path, include_workspace: bool = False, skip_bat:
                 info.external_attr = (0o100000 | mode) << 16
                 zf.writestr(info, raw)
                 count += 1
+        if not include_airflow:
+            cfg_bytes = _disabled_airflow_config_bytes()
+            info = zipfile.ZipInfo("BluePrintStudio/workspace/studio_config.json")
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (0o100000 | 0o644) << 16
+            zf.writestr(info, cfg_bytes)
+            count += 1
     return out_path, count
 
 
@@ -113,17 +152,40 @@ def main() -> None:
     parser.add_argument(
         "--include-workspace",
         action="store_true",
-        help="Also bundle saved workspace/projects and workspace/themes.",
+        help="Include saved workspace/projects and workspace/themes in the archive.",
+    )
+    parser.add_argument(
+        "--no-airflow",
+        "--without-airflow",
+        dest="include_airflow",
+        action="store_false",
+        default=True,
+        help="Omit optional Airflow Docker files and pre-configure workspace/studio_config.json with airflow_enabled=false.",
     )
     args = parser.parse_args()
+
     if args.out.suffix.lower() == ".zip":
-        out, count = export_ubuntu_zip(args.out, include_workspace=args.include_workspace)
+        out, count = export_ubuntu_zip(
+            args.out,
+            include_workspace=args.include_workspace,
+            include_airflow=args.include_airflow,
+        )
+        print(f"Created Ubuntu ZIP    : {out} ({count} files, {out.stat().st_size:,} bytes)")
     else:
-        out, count = export_ubuntu_archive(args.out, include_workspace=args.include_workspace)
-    print(f"Created Ubuntu package: {out} ({count} files, {out.stat().st_size:,} bytes)")
+        out, count = export_ubuntu_tar(
+            args.out,
+            include_workspace=args.include_workspace,
+            include_airflow=args.include_airflow,
+        )
+        print(f"Created Ubuntu archive: {out} ({count} files, {out.stat().st_size:,} bytes)")
+
     if args.zip and args.out.suffix.lower() != ".zip":
         zout = args.out.parent / "BluePrintStudio-ubuntu.zip"
-        zout, zcount = export_ubuntu_zip(zout, include_workspace=args.include_workspace)
+        zout, zcount = export_ubuntu_zip(
+            zout,
+            include_workspace=args.include_workspace,
+            include_airflow=args.include_airflow,
+        )
         print(f"Created Ubuntu ZIP    : {zout} ({zcount} files, {zout.stat().st_size:,} bytes)")
 
 

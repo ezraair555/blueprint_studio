@@ -814,7 +814,7 @@
       try {
         const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 1500);
         const r = await fetch(base + '/api/health', { signal: ctl.signal }); clearTimeout(t);
-        if (r.ok) { const j = await r.json(); S.engine = { online: true, caps: j.capabilities || {}, base, version: j.version }; BP.emit('engine'); return true; }
+        if (r.ok) { const j = await r.json(); S.engine = { online: true, caps: j.capabilities || {}, base, version: j.version, airflowEnabled: j.airflow_enabled !== false }; BP.emit('engine'); return true; }
       } catch (e) { /* try next */ }
     }
     S.engine = { online: false, caps: {}, base: '' };

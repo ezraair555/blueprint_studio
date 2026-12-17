@@ -17,8 +17,15 @@ param(
     [switch]$Restart,
     [switch]$Stop,
     [switch]$Status,
+    [switch]$NoAirflow,
+    [switch]$WithAirflow,
     [string]$Python = ''
 )
+
+if ($NoAirflow -and $WithAirflow) {
+    Write-Error 'Cannot combine -NoAirflow and -WithAirflow.'
+    exit 2
+}
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -374,8 +381,24 @@ if (-not (Test-Path -LiteralPath $RunStudioScript)) {
     exit 1
 }
 
+if ($NoAirflow -or $WithAirflow) {
+    $afVal = if ($NoAirflow) { 'false' } else { 'true' }
+    $prevPyPath = $env:PYTHONPATH
+    $env:PYTHONPATH = Join-Path $RepoRoot 'engine'
+    try {
+        & $VenvPython -m blueprint_studio.studio_config --workspace $WorkspaceDir --set-airflow $afVal | Out-Null
+    } finally {
+        $env:PYTHONPATH = $prevPyPath
+    }
+}
+
 Write-Host "[Blueprint Studio] Starting local server on $BaseUrl..."
 $procArgs = @($RunStudioScript, '--host', $HostName, '--port', "$Port")
+if ($NoAirflow) {
+    $procArgs += '--no-airflow'
+} elseif ($WithAirflow) {
+    $procArgs += '--with-airflow'
+}
 $startParams = @{
     FilePath = $VenvPython
     ArgumentList = $procArgs

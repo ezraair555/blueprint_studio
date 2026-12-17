@@ -64,6 +64,7 @@ from .theme.extract import extract_theme
 from .theme.markdown import parse_theme_markdown, render_theme_markdown
 from . import airflow as airflow_engine
 from . import data_rules as data_rules_engine
+from . import studio_config
 from . import workbench as workbench_engine
 from .workflow import (
     apply_ai_answers,
@@ -191,10 +192,15 @@ class BlueprintStudioServer(ThreadingHTTPServer):
         studio_dir: Path | None = None,
         workspace_dir: Path | None = None,
         auth_token: str | None = None,
+        airflow_enabled: bool | None = None,
     ) -> None:
         repo = default_repo_root()
         self.studio_dir = (studio_dir or (repo / "studio")).resolve()
         self.workspace_dir = (workspace_dir or (repo / "workspace")).resolve()
+        self.airflow_enabled = studio_config.resolve_airflow_enabled(
+            self.workspace_dir,
+            cli_override=airflow_enabled,
+        )
         self.output_dir = self.workspace_dir / "output"
         self.themes_dir = self.workspace_dir / "themes"
         self.projects_dir = self.workspace_dir / "projects"
@@ -222,6 +228,27 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
     # Security & response helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_airflow_path(path: str) -> bool:
+        return path == "/api/airflow" or path.startswith(("/api/airflow/", "/airflow-files/"))
+
+    def _reject_if_airflow_disabled(self, path: str) -> bool:
+        if self._is_airflow_path(path) and not self.server.airflow_enabled:
+            self._send_json(
+                {
+                    "ok": False,
+                    "error": (
+                        "Airflow integration is disabled on this installation. "
+                        "Enable it with --with-airflow, BLUEPRINT_STUDIO_AIRFLOW=1, "
+                        "or workspace/studio_config.json."
+                    ),
+                    "airflow_enabled": False,
+                },
+                status=HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+            return True
+        return False
 
     def _origin_matches_host(self, origin: str) -> bool:
         if "\r" in origin or "\n" in origin:
@@ -443,12 +470,18 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 self._send_error_json("Authentication required", HTTPStatus.UNAUTHORIZED)
                 return
 
+            if self._reject_if_airflow_disabled(path):
+                return
+
             if path == "/api/health":
+                caps = dict(capabilities())
+                caps["airflow"] = bool(self.server.airflow_enabled)
                 self._send_json(
                     {
                         "ok": True,
                         "version": __version__,
-                        "capabilities": capabilities(),
+                        "capabilities": caps,
+                        "airflow_enabled": bool(self.server.airflow_enabled),
                     }
                 )
                 return
@@ -669,6 +702,8 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        if self._reject_if_airflow_disabled(path):
+            return
         try:
             body = self._read_json_body()
             if path == "/api/data-rules":
@@ -698,6 +733,8 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        if self._reject_if_airflow_disabled(path):
+            return
 
         try:
             body = self._read_json_body()
@@ -1728,6 +1765,7 @@ def create_server(
     studio_dir: Path | None = None,
     workspace_dir: Path | None = None,
     auth_token: str | None = None,
+    airflow_enabled: bool | None = None,
 ) -> BlueprintStudioServer:
     """Instantiate a configured ``BlueprintStudioServer`` without blocking."""
     return BlueprintStudioServer(
@@ -1735,6 +1773,7 @@ def create_server(
         studio_dir=studio_dir,
         workspace_dir=workspace_dir,
         auth_token=auth_token,
+        airflow_enabled=airflow_enabled,
     )
 
 
@@ -1745,9 +1784,16 @@ def run_server(
     open_browser: bool = False,
     studio_dir: Path | None = None,
     workspace_dir: Path | None = None,
+    airflow_enabled: bool | None = None,
 ) -> None:
     """Start the HTTP server and block until interrupted."""
-    srv = create_server(host=host, port=port, studio_dir=studio_dir, workspace_dir=workspace_dir)
+    srv = create_server(
+        host=host,
+        port=port,
+        studio_dir=studio_dir,
+        workspace_dir=workspace_dir,
+        airflow_enabled=airflow_enabled,
+    )
     actual_port = srv.server_address[1]
     url = f"http://{host}:{actual_port}/?token={srv.auth_token}"
     token_path = srv.workspace_dir / ".studio-token"
@@ -1759,6 +1805,7 @@ def run_server(
     print(f"Blueprint Studio Engine v{__version__} listening on {url}")
     print(f"  Studio UI : {srv.studio_dir}")
     print(f"  Workspace : {srv.workspace_dir}")
+    print(f"  Airflow   : {'enabled' if srv.airflow_enabled else 'disabled (optional)'}")
     if token_path is not None:
         print(f"  Auth token: {token_path}")
     if open_browser:

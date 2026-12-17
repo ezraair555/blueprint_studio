@@ -24,13 +24,15 @@ for arg in "$@"; do
     --open)
       OPEN_FLAG="--open"
       ;;
+    --no-airflow|--without-airflow|--with-airflow)
+      EXTRA+=("$arg")
+      ;;
     *)
       EXTRA+=("$arg")
       ;;
   esac
 done
 
-echo "[Blueprint Studio] Python : $PY"
 if [ "$HOST" = "0.0.0.0" ]; then
   IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
   echo "[Blueprint Studio] LAN URL: http://${IP:-localhost}:${PORT}/"

@@ -58,4 +58,13 @@ powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -
 - **Same Studio UI**: The local dashboard at `http://127.0.0.1:8050/` is the exact same Blueprint Studio UI. A valid session token (`?token=<token>` once to set the `HttpOnly` cookie, or `Authorization: Bearer <token>` for API calls) is required for all `/api/*` and `/files/*` endpoints.
 - **Process safety**: `-Stop` and `-Restart` verify that the recorded PID's command line contains `run_studio.py` before stopping it and never kill unrelated processes. If another service occupies the requested port, the launcher reports a clear port conflict error.
 
+## Optional Apache Airflow Toggle
+
+Airflow is optional and never installed by the Windows launcher. To opt out (hides the Airflow tab and disables `/api/airflow/*`) or re-enable it:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -NoAirflow
+powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -WithAirflow
+```
+
 For full Windows documentation, see [docs/LOCAL_WINDOWS.md](../docs/LOCAL_WINDOWS.md).

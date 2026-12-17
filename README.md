@@ -114,7 +114,11 @@ You can also launch directly with `python run_studio.py --port 8050 --open` (or 
    ```bash
    tar -xzf BluePrintStudio-ubuntu.tar.gz
    cd BluePrintStudio
-   ./setup_ubuntu.sh
+   # Core install (prompts whether to enable optional Airflow; pass --no-airflow to opt out or --with-airflow to enable):
+   ./setup_ubuntu.sh --no-airflow
+   # Optional: enable Airflow (and optionally install local Docker Airflow):
+   # ./setup_ubuntu.sh --with-airflow
+   # ./setup_ubuntu.sh --install-airflow-docker
    ```
 3. **Run on Linux**:
    ```bash

@@ -5,7 +5,23 @@
   const U = BP.util;
   const A = (BP.app = {});
 
+  function isAirflowDisabled() {
+    return Boolean(BP.state.engine && BP.state.engine.online && BP.state.engine.airflowEnabled === false);
+  }
+
+  function syncOptionalWorkspaces() {
+    const disabled = isAirflowDisabled();
+    const tab = document.querySelector('.ws-tab[data-ws="airflow"]');
+    if (tab) tab.classList.toggle('hidden', disabled);
+    const sec = document.getElementById('ws-airflow');
+    if (disabled && sec) sec.classList.add('hidden');
+    if (disabled && BP.state.ui && BP.state.ui.ws === 'airflow') {
+      A.switchWorkspace('workbench');
+    }
+  }
+
   A.switchWorkspace = function (ws) {
+    if (ws === 'airflow' && isAirflowDisabled()) ws = 'workbench';
     BP.state.ui.ws = ws;
     document.querySelectorAll('.ws-tab').forEach(b => b.classList.toggle('active', b.dataset.ws === ws));
     ['workbench', 'design', 'flow', 'themes', 'blueprint', 'airflow'].forEach(k => {
@@ -568,6 +584,7 @@
     syncFolderPill();
     BP.on('engine', () => {
       updateEnginePill();
+      syncOptionalWorkspaces();
       if (BP.state.engine.online && BP.folders && !(BP.state.projectFolder && BP.state.projectFolder.handle)) {
         BP.folders.rescanDataFolder();
       }

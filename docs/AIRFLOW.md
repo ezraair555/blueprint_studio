@@ -1,4 +1,13 @@
-# Portable Apache Airflow Integration
+# Portable Apache Airflow Integration (Optional)
+
+> **Optional module:** Apache Airflow is **not** required to install or run Blueprint Studio. Core Python dependencies (`requirements.txt`) never install `apache-airflow` or Docker. You can opt out on any machine (hiding the Airflow tab and disabling `/api/airflow/*` routes) while keeping Airflow enabled on dedicated hosts.
+>
+> - **Ubuntu / Linux opt-out:** `./setup_ubuntu.sh --no-airflow` (or answer `N` at the interactive prompt; default on fresh non-interactive installs is disabled)
+> - **Ubuntu / Linux opt-in:** `./setup_ubuntu.sh --with-airflow` (add `--install-airflow-docker` to also build/start the optional local Docker container via `scripts/setup_airflow_docker.sh`)
+> - **Windows opt-out / opt-in:** `.\launchers\Start-BlueprintStudio.ps1 -NoAirflow` / `-WithAirflow`
+> - **Per-run / env override:** `python run_studio.py --no-airflow` (or `--with-airflow`), or `BLUEPRINT_STUDIO_AIRFLOW=0` / `1`
+> - **Export without Airflow:** `python export_ubuntu.py --no-airflow` (omits `airflow/` Docker files and seeds `workspace/studio_config.json` with `{"airflow_enabled": false}`)
+> - **Persistent workspace setting:** `workspace/studio_config.json` (`{"airflow_enabled": true|false}`)
 
 Status: implemented 2026-12-16; hardened with canonical `build_all.py` (no wrapper overwrite), intact `workflow_manifest.json`, registered `external_sources` execution, `prev_month`/`month_end` macros, timezone-aware `start_date`, cron validation, fail-loudly task kinds (`branch`/`sensor`/`python`/`notify`/`publish`), secret redaction, `/airflow-files/` token auth, and `blueprint_studio.agent` CLI commands (`airflow-profiles`, `airflow-validate`, `airflow-bundle`). Contract version `blueprint-studio/airflow/1`.
 
