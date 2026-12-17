@@ -4,7 +4,7 @@
 >
 > - **Ubuntu / Linux opt-out:** `./setup_ubuntu.sh --no-airflow` (or answer `N` at the interactive prompt; default on fresh non-interactive installs is disabled)
 > - **Ubuntu / Linux opt-in:** `./setup_ubuntu.sh --with-airflow` (add `--install-airflow-docker` to also build/start the optional local Docker container via `scripts/setup_airflow_docker.sh`)
-> - **Windows opt-out / opt-in:** `.\launchers\Start-BlueprintStudio.ps1 -NoAirflow` / `-WithAirflow`
+> - **Windows opt-out / opt-in:** `.\launchers\Start-BlueprintStudio.ps1 -NoAirflow` / `-WithAirflow` (add `-InstallAirflowDocker` or run `scripts\Setup-AirflowDocker.ps1` to build/start optional local Airflow in Docker Desktop)
 > - **Per-run / env override:** `python run_studio.py --no-airflow` (or `--with-airflow`), or `BLUEPRINT_STUDIO_AIRFLOW=0` / `1`
 > - **Export without Airflow:** `python export_ubuntu.py --no-airflow` (omits `airflow/` Docker files and seeds `workspace/studio_config.json` with `{"airflow_enabled": false}`)
 > - **Persistent workspace setting:** `workspace/studio_config.json` (`{"airflow_enabled": true|false}`)

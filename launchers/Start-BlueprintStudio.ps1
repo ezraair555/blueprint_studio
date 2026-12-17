@@ -19,12 +19,16 @@ param(
     [switch]$Status,
     [switch]$NoAirflow,
     [switch]$WithAirflow,
+    [switch]$InstallAirflowDocker,
     [string]$Python = ''
 )
 
-if ($NoAirflow -and $WithAirflow) {
-    Write-Error 'Cannot combine -NoAirflow and -WithAirflow.'
+if ($NoAirflow -and ($WithAirflow -or $InstallAirflowDocker)) {
+    Write-Error 'Cannot combine -NoAirflow with -WithAirflow or -InstallAirflowDocker.'
     exit 2
+}
+if ($InstallAirflowDocker) {
+    $WithAirflow = $true
 }
 
 Set-StrictMode -Version Latest
@@ -389,6 +393,18 @@ if ($NoAirflow -or $WithAirflow) {
         & $VenvPython -m blueprint_studio.studio_config --workspace $WorkspaceDir --set-airflow $afVal | Out-Null
     } finally {
         $env:PYTHONPATH = $prevPyPath
+    }
+}
+
+if ($InstallAirflowDocker) {
+    $afDockerScript = Join-Path $RepoRoot 'scripts\Setup-AirflowDocker.ps1'
+    if (-not (Test-Path -LiteralPath $afDockerScript)) {
+        Write-Error "Optional Airflow Docker script not found: $afDockerScript"
+        exit 1
+    }
+    & $afDockerScript
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
     }
 }
 

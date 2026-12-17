@@ -58,13 +58,23 @@ powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -
 - **Same Studio UI**: The local dashboard at `http://127.0.0.1:8050/` is the exact same Blueprint Studio UI. A valid session token (`?token=<token>` once to set the `HttpOnly` cookie, or `Authorization: Bearer <token>` for API calls) is required for all `/api/*` and `/files/*` endpoints.
 - **Process safety**: `-Stop` and `-Restart` verify that the recorded PID's command line contains `run_studio.py` before stopping it and never kill unrelated processes. If another service occupies the requested port, the launcher reports a clear port conflict error.
 
-## Optional Apache Airflow Toggle
+## Optional Apache Airflow on Windows
 
-Airflow is optional and never installed by the Windows launcher. To opt out (hides the Airflow tab and disables `/api/airflow/*`) or re-enable it:
+Airflow is optional and never installed by default. Apache Airflow does not run natively on Windows (POSIX-only), so local Windows Airflow runs via **Docker Desktop** using `scripts\Setup-AirflowDocker.ps1` and `airflow\Dockerfile`:
 
 ```powershell
+# Opt out completely (hides Airflow tab and disables /api/airflow/*)
 powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -NoAirflow
+
+# Enable Airflow UI/API (connect to remote MWAA / Composer / Astronomer / Linux host)
 powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -WithAirflow
+
+# Enable Airflow AND build/start optional local Airflow in Docker Desktop (127.0.0.1:8080)
+powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -InstallAirflowDocker
+
+# Check status or stop the optional local Windows Airflow container
+powershell -ExecutionPolicy Bypass -File .\scripts\Setup-AirflowDocker.ps1 -Status
+powershell -ExecutionPolicy Bypass -File .\scripts\Setup-AirflowDocker.ps1 -Stop
 ```
 
 For full Windows documentation, see [docs/LOCAL_WINDOWS.md](../docs/LOCAL_WINDOWS.md).

@@ -32,7 +32,7 @@ INCLUDE_PATHS = [
     ".gitignore",
 ]
 
-AIRFLOW_OPTIONAL_PATHS = {"airflow", "scripts/setup_airflow_docker.sh"}
+AIRFLOW_OPTIONAL_PATHS = {"airflow", "scripts/setup_airflow_docker.sh", "scripts/Setup-AirflowDocker.ps1"}
 EXCLUDE_PARTS = {"__pycache__", ".pytest_cache", ".venv", "venv", "dist", "node_modules", ".git"}
 LF_SUFFIXES = {".py", ".sh", ".js", ".css", ".html", ".md", ".json", ".txt", ".yml", ".yaml", ".toml"}
 EXEC_FILES = {"setup_ubuntu.sh", "start_studio.sh", "run_studio.py", "setup_airflow_docker.sh"}

@@ -158,6 +158,7 @@ def test_export_ubuntu_without_airflow_omits_docker_and_seeds_config(tmp_path: P
         names = tf.getnames()
         assert not any(n.startswith("BluePrintStudio/airflow/") for n in names)
         assert "BluePrintStudio/scripts/setup_airflow_docker.sh" not in names
+        assert "BluePrintStudio/scripts/Setup-AirflowDocker.ps1" not in names
         assert "BluePrintStudio/workspace/studio_config.json" in names
         cfg = json.loads(tf.extractfile("BluePrintStudio/workspace/studio_config.json").read().decode("utf-8"))
         assert cfg == {"airflow_enabled": False}
@@ -168,6 +169,7 @@ def test_export_ubuntu_without_airflow_omits_docker_and_seeds_config(tmp_path: P
         znames = zf.namelist()
         assert not any(n.startswith("BluePrintStudio/airflow/") for n in znames)
         assert "BluePrintStudio/scripts/setup_airflow_docker.sh" not in znames
+        assert "BluePrintStudio/scripts/Setup-AirflowDocker.ps1" not in znames
         zcfg = json.loads(zf.read("BluePrintStudio/workspace/studio_config.json").decode("utf-8"))
         assert zcfg == {"airflow_enabled": False}
 
@@ -178,4 +180,18 @@ def test_export_ubuntu_without_airflow_omits_docker_and_seeds_config(tmp_path: P
         names_with = tf.getnames()
         assert "BluePrintStudio/airflow/Dockerfile" in names_with
         assert "BluePrintStudio/scripts/setup_airflow_docker.sh" in names_with
+        assert "BluePrintStudio/scripts/Setup-AirflowDocker.ps1" in names_with
         assert "BluePrintStudio/workspace/studio_config.json" not in names_with
+
+
+def test_windows_optional_airflow_scripts_wired_and_balanced() -> None:
+    ps_setup = (REPO_ROOT / "scripts/Setup-AirflowDocker.ps1").read_text(encoding="utf-8")
+    ps_start = (REPO_ROOT / "launchers/Start-BlueprintStudio.ps1").read_text(encoding="utf-8")
+    assert ps_setup.count("{") == ps_setup.count("}")
+    assert ps_start.count("{") == ps_start.count("}")
+    assert "blueprint-airflow:2.10.5" in ps_setup
+    assert "[switch]$Stop" in ps_setup and "[switch]$Status" in ps_setup
+    assert "[switch]$NoAirflow" in ps_start
+    assert "[switch]$WithAirflow" in ps_start
+    assert "[switch]$InstallAirflowDocker" in ps_start
+    assert "Setup-AirflowDocker.ps1" in ps_start

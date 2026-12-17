@@ -68,6 +68,28 @@ powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -
 
 `-Stop` and `-Restart` only ever stop the PID recorded in `workspace\blueprint-studio.pid`, and only after inspecting its Windows process command line to confirm it contains `run_studio.py`. Unrelated processes are never terminated.
 
+### Optional Apache Airflow on Windows
+
+Airflow is completely optional and is never installed by `Start-BlueprintStudio.ps1` unless requested:
+
+```powershell
+# Opt out (hides Airflow tab, disables /api/airflow/*)
+powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -NoAirflow
+
+# Opt in (connect to remote Airflow without Docker)
+powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -WithAirflow
+
+# Opt in AND build/start local Airflow via Docker Desktop (127.0.0.1:8080, DAGs in %USERPROFILE%\airflow\dags)
+powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1 -InstallAirflowDocker
+```
+
+To inspect or stop the optional local Airflow container directly:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Setup-AirflowDocker.ps1 -Status
+powershell -ExecutionPolicy Bypass -File .\scripts\Setup-AirflowDocker.ps1 -Stop
+```
+
 ### Port Conflicts
 
 If another application is already listening on `127.0.0.1:8050`, the launcher detects that the port is open while `/api/health` fails, prints a clear port conflict error, and exits without killing anything. Choose another port with `-Port`:
