@@ -18,6 +18,7 @@ from ..model import (
     resolve_text_style,
 )
 from . import load_image_bytes, logo_rect
+from .gaps import GAP_LABEL, as_number, finite_values, segments
 
 _CSS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _CSS_ESCAPE_CHARS = frozenset("\\'\"<>/;{}()")
@@ -49,6 +50,15 @@ def _css_str_escape(value: Any) -> str:
 
 
 def _fmt_num(v: float) -> str:
+    # A NaN/inf must render as a visible gap, never crash the document and
+    # never be coerced to 0 (which reads as a real measured value).
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    if f != f or f in (float("inf"), float("-inf")):
+        return "—"
+    v = f
     if abs(v) >= 1_000_000:
         return f"{v / 1_000_000:.1f}M"
     if abs(v) >= 10_000:
@@ -105,8 +115,11 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
         return resolve_color(s.get("color"), theme) or palette[i % len(palette)]
 
     if ctype in ("pie", "doughnut"):
-        vals = [max(0.0, float(v or 0)) for v in (series[0].get("values") or [])]
-        total = sum(vals) or 1.0
+        # A gap contributes no slice and no share of the total.
+        raw_vals = series[0].get("values") or []
+        vals = [max(0.0, as_number(v) or 0.0) for v in raw_vals]
+        present = [i for i, v in enumerate(raw_vals) if as_number(v) is not None]
+        total = sum(vals[i] for i in present) or 1.0
         avail_w = w - 2 * pad
         avail_h = max(40.0, h - top_y - pad)
         r_out = min(avail_w * 0.34, avail_h * 0.44)
@@ -115,6 +128,8 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
         cy = top_y + avail_h / 2.0
         ang = -math.pi / 2.0
         for idx, v in enumerate(vals):
+            if idx not in present:
+                continue
             sweep = (v / total) * 2.0 * math.pi
             a1 = ang
             a2 = ang + sweep
@@ -139,10 +154,12 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
             lx = cx + r_out + 22.0
             ly = top_y + 12.0
             for idx, cname in enumerate(cats):
-                pct = (vals[idx] / total * 100.0) if idx < len(vals) else 0.0
+                has_val = idx in present
+                pct = (vals[idx] / total * 100.0) if has_val else 0.0
                 col = palette[idx % len(palette)]
                 els.append(f'<rect x="{lx:.1f}" y="{ly - 8:.1f}" width="10" height="10" rx="2" fill="{col}" />')
-                els.append(f'<text x="{lx + 15:.1f}" y="{ly + 1:.1f}" fill="{txt_col}" font-size="11">{_esc(cname)} ({pct:.0f}%)</text>')
+                pct_txt = f"{pct:.0f}%" if has_val else GAP_LABEL
+                els.append(f'<text x="{lx + 15:.1f}" y="{ly + 1:.1f}" fill="{txt_col}" font-size="11">{_esc(cname)} ({pct_txt})</text>')
                 ly += 19.0
         return f'<svg viewBox="0 0 {w:.0f} {h:.0f}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">{"".join(els)}</svg>'
 
@@ -151,7 +168,13 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
         raw0 = (series[0].get("values") or []) if series else []
         running = 0.0
         for ci, cname in enumerate(cats):
-            v = float(raw0[ci] or 0) if ci < len(raw0) else 0.0
+            v = as_number(raw0[ci]) if ci < len(raw0) else None
+            if v is None:
+                # Missing: carry the running total forward and mark the step
+                # as a gap instead of drawing a zero-height bar.
+                wf_steps.append({"start": running, "end": running, "val": running,
+                                 "kind": "total", "gap": True})
+                continue
             cname_l = str(cname or "").strip().lower()
             is_total = ci == 0 or (
                 ci == len(cats) - 1
@@ -168,7 +191,7 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
                 running = end
         all_vals = [pt for st in wf_steps for pt in (st["start"], st["end"])]
     else:
-        all_vals = [float(v or 0) for s in series for v in (s.get("values") or [])]
+        all_vals = [f for s in series for f in finite_values(s.get("values") or [])]
     max_v = max(all_vals) if all_vals else 1.0
     min_v = min(0.0, min(all_vals) if all_vals else 0.0)
     span = (max_v - min_v) or 1.0
@@ -192,9 +215,14 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
             els.append(f'<text x="{px0 - 8:.1f}" y="{gy + gh / 2 + 4:.1f}" text-anchor="end" fill="{txt_col}" font-size="10.5">{_esc(cname)}</text>')
             for si, ser in enumerate(series):
                 vals = ser.get("values") or []
-                v = float(vals[ci] or 0) if ci < len(vals) else 0.0
-                bw = max(2.0, ((v - min_v) / (max_v - min_v)) * pw)
+                v = as_number(vals[ci]) if ci < len(vals) else None
                 by = gy + gh * 0.14 + si * bh
+                if v is None:
+                    # No bar: a missing measurement must not read as zero.
+                    if show_values:
+                        els.append(f'<text x="{px0 + 4:.1f}" y="{by + bh / 2 + 3:.1f}" fill="{muted}" font-size="9.5">{GAP_LABEL}</text>')
+                    continue
+                bw = max(2.0, ((v - min_v) / (max_v - min_v)) * pw)
                 els.append(f'<rect x="{px0:.1f}" y="{by:.1f}" width="{bw:.1f}" height="{max(2.0, bh - 2):.1f}" rx="2" fill="{_scol(si, ser)}" />')
                 if show_values:
                     els.append(f'<text x="{px0 + bw + 4:.1f}" y="{by + bh / 2 + 3:.1f}" fill="{txt_col}" font-size="9.5">{_fmt_num(v)}</text>')
@@ -217,9 +245,13 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
                 gx = px0 + ci * gw + gw * 0.14
                 for si, ser in enumerate(series):
                     vals = ser.get("values") or []
-                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
-                    bh = max(2.0, ((v - min_v) / (max_v - min_v)) * ph)
+                    v = as_number(vals[ci]) if ci < len(vals) else None
                     bx = gx + si * bw
+                    if v is None:
+                        if show_values:
+                            els.append(f'<text x="{bx + bw / 2:.1f}" y="{py1 - 4:.1f}" text-anchor="middle" fill="{muted}" font-size="9.5">{GAP_LABEL}</text>')
+                        continue
+                    bh = max(2.0, ((v - min_v) / (max_v - min_v)) * ph)
                     by = py1 - bh
                     els.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{max(2.0, bw - 2):.1f}" height="{bh:.1f}" rx="2" fill="{_scol(si, ser)}" />')
                     if show_values:
@@ -270,9 +302,13 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
                 vals = ser.get("values") or []
                 col = _scol(si, ser)
                 for ci in range(len(cats)):
-                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
-                    bh = max(2.0, ((v - min_v) / (max_v - min_v)) * ph)
+                    v = as_number(vals[ci]) if ci < len(vals) else None
                     bx = px0 + ci * gw + gw * 0.16 + bi * bw
+                    if v is None:
+                        if show_values and si not in line_idxs:
+                            els.append(f'<text x="{bx + bw / 2:.1f}" y="{py1 - 4:.1f}" text-anchor="middle" fill="{muted}" font-size="9.5">{GAP_LABEL}</text>')
+                        continue
+                    bh = max(2.0, ((v - min_v) / (max_v - min_v)) * ph)
                     by = py1 - bh
                     els.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{max(2.0, bw - 2):.1f}" height="{bh:.1f}" rx="2" fill="{col}" />')
                     if show_values and si not in line_idxs and ci < len(vals):
@@ -281,37 +317,55 @@ def _svg_chart(node: dict[str, Any], theme: dict[str, Any]) -> str:
                 ser = series[si]
                 vals = ser.get("values") or []
                 col = (resolve_color("token:accent3", theme) or palette[1 % len(palette)]) if len(series) == 1 else _scol(si, ser)
-                pts = []
+                for run in segments(vals):
+                    if len(run) < 2:
+                        continue
+                    pts = [
+                        (px0 + (ci + 0.5) * gw, py1 - ((v - min_v) / (max_v - min_v)) * ph)
+                        for ci, v in run
+                    ]
+                    pt_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+                    els.append(f'<polyline points="{pt_str}" fill="none" stroke="{col}" stroke-width="2.5" stroke-linejoin="round" />')
                 for ci in range(len(cats)):
-                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
+                    v = as_number(vals[ci]) if ci < len(vals) else None
                     px = px0 + (ci + 0.5) * gw
+                    if v is None:
+                        if show_values:
+                            els.append(f'<text x="{px:.1f}" y="{py1 - 8:.1f}" text-anchor="middle" fill="{muted}" font-size="9.5">{GAP_LABEL}</text>')
+                        continue
                     py = py1 - ((v - min_v) / (max_v - min_v)) * ph
-                    pts.append((px, py))
-                pt_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
-                els.append(f'<polyline points="{pt_str}" fill="none" stroke="{col}" stroke-width="2.5" stroke-linejoin="round" />')
-                for ci, (px, py) in enumerate(pts):
                     els.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.8" fill="{col}" stroke="#FFFFFF" stroke-width="1.2" />')
-                    if show_values and ci < len(vals):
-                        els.append(f'<text x="{px:.1f}" y="{py - 8:.1f}" text-anchor="middle" fill="{txt_col}" font-size="9.5">{_fmt_num(float(vals[ci] or 0))}</text>')
+                    if show_values:
+                        els.append(f'<text x="{px:.1f}" y="{py - 8:.1f}" text-anchor="middle" fill="{txt_col}" font-size="9.5">{_fmt_num(v)}</text>')
         else:
             for si, ser in enumerate(series):
                 vals = ser.get("values") or []
                 col = _scol(si, ser)
-                pts = []
+                # One stroke per run of consecutive present points, so a gap
+                # shows as a break instead of a line pulled through zero.
+                for run in segments(vals):
+                    if len(run) < 2:
+                        continue
+                    pts = [
+                        (px0 + (ci + 0.5) * gw, py1 - ((v - min_v) / (max_v - min_v)) * ph)
+                        for ci, v in run
+                    ]
+                    pt_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+                    if ctype == "area":
+                        area_str = f"{pts[0][0]:.1f},{py1:.1f} {pt_str} {pts[-1][0]:.1f},{py1:.1f}"
+                        els.append(f'<polygon points="{area_str}" fill="{col}" fill-opacity="0.18" />')
+                    els.append(f'<polyline points="{pt_str}" fill="none" stroke="{col}" stroke-width="2.5" stroke-linejoin="round" />')
                 for ci in range(len(cats)):
-                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
+                    v = as_number(vals[ci]) if ci < len(vals) else None
                     px = px0 + (ci + 0.5) * gw
+                    if v is None:
+                        if show_values:
+                            els.append(f'<text x="{px:.1f}" y="{py1 - 8:.1f}" text-anchor="middle" fill="{muted}" font-size="9.5">{GAP_LABEL}</text>')
+                        continue
                     py = py1 - ((v - min_v) / (max_v - min_v)) * ph
-                    pts.append((px, py))
-                pt_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
-                if ctype == "area" and len(pts) >= 2:
-                    area_str = f"{pts[0][0]:.1f},{py1:.1f} {pt_str} {pts[-1][0]:.1f},{py1:.1f}"
-                    els.append(f'<polygon points="{area_str}" fill="{col}" fill-opacity="0.18" />')
-                els.append(f'<polyline points="{pt_str}" fill="none" stroke="{col}" stroke-width="2.5" stroke-linejoin="round" />')
-                for ci, (px, py) in enumerate(pts):
                     els.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.8" fill="{col}" stroke="#FFFFFF" stroke-width="1.2" />')
-                    if show_values and ci < len(vals):
-                        els.append(f'<text x="{px:.1f}" y="{py - 8:.1f}" text-anchor="middle" fill="{txt_col}" font-size="9.5">{_fmt_num(float(vals[ci] or 0))}</text>')
+                    if show_values:
+                        els.append(f'<text x="{px:.1f}" y="{py - 8:.1f}" text-anchor="middle" fill="{txt_col}" font-size="9.5">{_fmt_num(v)}</text>')
 
     if show_legend:
         ly = h - pad - 4.0

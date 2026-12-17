@@ -15,6 +15,7 @@ from typing import Any
 
 from .metrics import compute_metrics
 from .model import normalize_blueprint, slugify
+from .workspace_lock import workspace_lock, write_json_atomic
 
 
 def _utc_now() -> str:
@@ -182,13 +183,16 @@ def save_template(
         "createdAt": _utc_now(),
         "frame": copy.deepcopy(frame),
     }
-    path = directory / f"{template_id}.json"
-    suffix = 2
-    while path.exists():
-        record["id"] = f"{template_id}_{suffix}"
-        path = directory / f"{record['id']}.json"
-        suffix += 1
-    path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # The exists()-scan and the write must be one critical section, or two
+    # saving the same label both pick the same suffix and one overwrites the other.
+    with workspace_lock(directory):
+        path = directory / f"{template_id}.json"
+        suffix = 2
+        while path.exists():
+            record["id"] = f"{template_id}_{suffix}"
+            path = directory / f"{record['id']}.json"
+            suffix += 1
+        write_json_atomic(path, record)
     return record
 
 

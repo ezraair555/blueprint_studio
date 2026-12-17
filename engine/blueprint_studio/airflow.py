@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import time
+import urllib.parse
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -161,22 +162,46 @@ def sanitize_dag_id(raw: str, fallback: str = "blueprint_report") -> str:
     return s[:120]
 
 
+#: Only these prefixes may supply an Airflow credential from the environment.
+#: Without a restriction, a profile naming ``AWS_SECRET_ACCESS_KEY`` or
+#: ``FIGMA_TOKEN`` would make the server read that secret and send it as Basic
+#: auth to whatever ``base_url`` the same profile supplies.
+SECRET_ENV_PREFIXES = ("AIRFLOW_", "MWAA_", "COMPOSER_", "ASTRO_", "BPS_", "BLUEPRINT_STUDIO_")
+
+
+def _secret_env_allowed(name: str) -> bool:
+    key = str(name or "").strip()
+    return bool(key) and key.startswith(SECRET_ENV_PREFIXES)
+
+
 def _resolve_secret(direct_value: str, env_name: str) -> str:
+    """Resolve a profile credential.
+
+    A *literal* value is returned as-is. An environment reference is honoured
+    only for :data:`SECRET_ENV_PREFIXES`; any other variable name is ignored
+    rather than resolved, so a profile cannot exfiltrate unrelated host secrets.
+    """
     env_key = str(env_name or "").strip()
     if env_key:
         m = _ENV_REF_RE.match(env_key)
         if m:
             env_key = m.group(1)
-        val = os.environ.get(env_key, "")
-        if val:
-            return val
+        if _secret_env_allowed(env_key):
+            val = os.environ.get(env_key, "")
+            if val:
+                return val
     raw = str(direct_value or "").strip()
     if raw:
         m = _ENV_REF_RE.match(raw)
         if m:
+            if not _secret_env_allowed(m.group(1)):
+                return ""
             return os.environ.get(m.group(1), "")
         if raw.startswith("env:"):
-            return os.environ.get(raw[4:].strip(), "")
+            ref = raw[4:].strip()
+            if not _secret_env_allowed(ref):
+                return ""
+            return os.environ.get(ref, "")
         return raw
     return ""
 
@@ -1626,10 +1651,36 @@ def _detect_api_prefix(sess: requests.Session, base_url: str, preferred: str = "
     raise ConnectionError(f"Could not reach Airflow API at {base_url} ({last_err})")
 
 
+#: Link-local metadata addresses: a profile must never be able to make the
+#: server read instance credentials. Loopback stays allowed because a local
+#: Airflow is the documented default.
+BLOCKED_BASE_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "fd00:ec2::254"})
+
+
+def validate_base_url(base_url: str) -> str:
+    """Return ``base_url`` when it is a usable http(s) URL, else raise."""
+    raw = str(base_url or "").strip()
+    if not raw:
+        raise ValueError("Airflow base_url is empty.")
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Airflow base_url must use http or https.")
+    host = (parsed.hostname or "").strip().lower().strip("[]")
+    if not host:
+        raise ValueError("Airflow base_url must include a hostname.")
+    if host in BLOCKED_BASE_HOSTS or host.startswith("169.254."):
+        raise ValueError("Airflow base_url points at a link-local metadata address.")
+    return raw.rstrip("/")
+
+
 def test_connection(workspace_dir: Path, profile_id: str | None = None, profile_override: dict[str, Any] | None = None) -> dict[str, Any]:
     prof = normalize_profile(profile_override) if isinstance(profile_override, dict) else get_profile(workspace_dir, profile_id)
     if not prof.get("base_url"):
         return {"ok": False, "error": "Airflow base_url is empty."}
+    try:
+        prof["base_url"] = validate_base_url(prof["base_url"])
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     t0 = time.monotonic()
     sess, base_url = _build_session(prof)
     try:

@@ -92,15 +92,71 @@ def _make_frame(
     }
 
 
+#: Office uploads are capped at 25 MB compressed, but a zip entry can expand
+#: far beyond that. These bounds stop a small upload from exhausting memory.
+MAX_OOXML_ENTRY_BYTES = 64 * 1024 * 1024   # 64 MiB per single entry
+MAX_OOXML_TOTAL_BYTES = 200 * 1024 * 1024  # 200 MiB across all entries
+MAX_OOXML_ENTRIES = 5000
+
+
+class OOXMLImportError(ValueError):
+    """Raised when an Office archive fails the safety pre-flight."""
+
+
+def _assert_safe_ooxml(zin: zipfile.ZipFile) -> None:
+    """Reject obvious zip bombs before any entry is read into memory.
+
+    ``file_size`` comes from the archive's own central directory, so it is a
+    claim rather than proof; the streaming read below enforces the real limit
+    regardless of what the directory advertises.
+    """
+    infos = zin.infolist()
+    if len(infos) > MAX_OOXML_ENTRIES:
+        raise OOXMLImportError(
+            f"Office archive has {len(infos)} entries, above the {MAX_OOXML_ENTRIES} limit."
+        )
+    declared_total = 0
+    for info in infos:
+        if info.file_size > MAX_OOXML_ENTRY_BYTES:
+            raise OOXMLImportError(
+                f"Office archive entry {info.filename!r} declares {info.file_size} bytes, "
+                f"above the per-entry limit of {MAX_OOXML_ENTRY_BYTES}."
+            )
+        declared_total += max(0, int(info.file_size))
+        if declared_total > MAX_OOXML_TOTAL_BYTES:
+            raise OOXMLImportError(
+                f"Office archive expands beyond the {MAX_OOXML_TOTAL_BYTES}-byte total limit."
+            )
+
+
+def _read_entry_capped(zin: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    """Read one entry, refusing to buffer more than :data:`MAX_OOXML_ENTRY_BYTES`."""
+    with zin.open(info, "r") as fp:
+        data = fp.read(MAX_OOXML_ENTRY_BYTES + 1)
+    if len(data) > MAX_OOXML_ENTRY_BYTES:
+        raise OOXMLImportError(
+            f"Office archive entry {info.filename!r} exceeds the per-entry limit of "
+            f"{MAX_OOXML_ENTRY_BYTES} bytes."
+        )
+    return data
+
+
 def _patch_ooxml_template(data: bytes, old_ct: str, new_ct: str) -> bytes:
     """Patch Office template content-types (.potx/.dotx/.xltx) in memory so python-pptx/docx/openpyxl can open them."""
     buf_in = io.BytesIO(data)
     buf_out = io.BytesIO()
     with zipfile.ZipFile(buf_in, "r") as zin, zipfile.ZipFile(buf_out, "w", zipfile.ZIP_DEFLATED) as zout:
+        _assert_safe_ooxml(zin)
+        written = 0
         for item in zin.infolist():
-            raw = zin.read(item.filename)
+            raw = _read_entry_capped(zin, item)
             if item.filename == "[Content_Types].xml":
                 raw = raw.decode("utf-8", errors="replace").replace(old_ct, new_ct).encode("utf-8")
+            written += len(raw)
+            if written > MAX_OOXML_TOTAL_BYTES:
+                raise OOXMLImportError(
+                    f"Office archive expands beyond the {MAX_OOXML_TOTAL_BYTES}-byte total limit."
+                )
             zout.writestr(item, raw)
     return buf_out.getvalue()
 

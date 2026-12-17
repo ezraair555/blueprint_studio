@@ -20,6 +20,7 @@ import re
 from typing import Any
 
 from .model import build_param_map, substitute_blueprint_texts, substitute_text
+from .render.gaps import GAP_LABEL, as_number
 
 _NARRATIVE_PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.-]+)\}")
 
@@ -330,7 +331,8 @@ def _bind_node(
                     agg_fn = "mean"
                 piv = df.pivot_table(index=x_col, columns=series_col, values=val_col, aggfunc=agg_fn, sort=False)
                 cats = [str(_clean_cell(v)) for v in piv.index.tolist()]
-                ser = [{"name": str(s), "values": [0.0 if _is_missing(v) else float(v) for v in piv[s].tolist()]} for s in piv.columns]
+                # A gap stays None so renderers draw a break, never a zero bar.
+                ser = [{"name": str(s), "values": [None if _is_missing(v) else as_number(v) for v in piv[s].tolist()]} for s in piv.columns]
                 node["categories"] = cats
                 node["series"] = ser
                 node["data"] = {"categories": cats, "series": ser}
@@ -351,13 +353,8 @@ def _bind_node(
         for yc in y_cols:
             vals = []
             for v in sub[yc].tolist():
-                if _is_missing(v):
-                    vals.append(0.0)
-                else:
-                    try:
-                        vals.append(float(v))
-                    except (TypeError, ValueError):
-                        vals.append(0.0)
+                # Missing or unparseable stays None (a visible gap), never 0.0.
+                vals.append(None if _is_missing(v) else as_number(v))
             series.append({"name": str(yc), "values": vals})
         node["categories"] = cats
         node["series"] = series

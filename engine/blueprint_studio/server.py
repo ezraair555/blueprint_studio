@@ -330,8 +330,11 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b"{}"
         if not raw.strip():
             return {}
+        def _reject_nonfinite(constant: str) -> None:
+            raise ValueError(f"Invalid JSON request body: {constant} is not allowed")
+
         try:
-            obj = json.loads(raw.decode("utf-8"))
+            obj = json.loads(raw.decode("utf-8"), parse_constant=_reject_nonfinite)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON request body: {exc}") from exc
         if not isinstance(obj, dict):
@@ -366,10 +369,21 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
             ctype = "application/json; charset=utf-8"
         elif ctype and ctype.startswith("text/"):
             ctype = f"{ctype}; charset=utf-8"
+        # Rendered documents and imported files are attacker-influenced content
+        # served same-origin; never let a browser sniff a type past what we
+        # declared, and keep them from reaching back into the app.
         self._send_bytes(
             target.read_bytes(),
             ctype or "application/octet-stream",
-            extra_headers={"Cache-Control": "no-store"},
+            extra_headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": (
+                    "sandbox allow-downloads; default-src 'none'; "
+                    "img-src 'self' data:; style-src 'unsafe-inline'"
+                ),
+                "Referrer-Policy": "no-referrer",
+            },
         )
 
     # ------------------------------------------------------------------
@@ -407,11 +421,19 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     self.end_headers()
                     return
 
+            # Liveness probe for monitoring: no credentials, and deliberately
+            # no version/capability fingerprint, so an anonymous caller learns
+            # only that the process is up. /api/health stays authenticated.
+            if path == "/healthz":
+                self._send_json({"ok": True})
+                return
+
             if (
                 path == "/api" or path.startswith(("/api/", "/files/", "/workflow-files/", "/import-files/", "/blueprint-files/", "/airflow-files/"))
             ) and not self._is_authenticated():
                 self._send_error_json("Authentication required", HTTPStatus.UNAUTHORIZED)
                 return
+
             if path == "/api/health":
                 self._send_json(
                     {

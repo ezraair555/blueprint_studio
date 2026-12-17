@@ -15,6 +15,7 @@ from ..model import (
     resolve_color,
     resolve_font,
 )
+from .gaps import as_number, finite_values
 
 
 def _patch_xltx_to_xlsx(template_path: Path) -> io.BytesIO:
@@ -179,7 +180,11 @@ def _add_chart_sheet(wb: Any, node: dict[str, Any], theme: dict[str, Any], used_
         raw0 = (series[0].get("values") or []) if series else []
         running = 0.0
         for ci, cname in enumerate(cats):
-            v = float(raw0[ci] or 0) if ci < len(raw0) else 0.0
+            v = as_number(raw0[ci]) if ci < len(raw0) else None
+            if v is None:
+                # Missing: carry the running total, leave the delta cells blank.
+                _append_safe_row(ws, [cname, running, None, None, None])
+                continue
             cname_l = str(cname or "").strip().lower()
             is_total = ci == 0 or (
                 ci == len(cats) - 1
@@ -222,7 +227,11 @@ def _add_chart_sheet(wb: Any, node: dict[str, Any], theme: dict[str, Any], used_
         ws.append([])
         _append_safe_row(ws, headers)  # row 3
         for ci, cname in enumerate(cats):
-            row = [cname] + [float((s.get("values") or [])[ci] or 0) if ci < len(s.get("values") or []) else 0.0 for s in series]
+            # A missing cell stays blank; 0.0 would read as a measured zero.
+            row = [cname] + [
+                (as_number((s.get("values") or [])[ci]) if ci < len(s.get("values") or []) else None)
+                for s in series
+            ]
             _append_safe_row(ws, row)
         _style_table_range(ws, header_row=3, n_rows=len(cats), n_cols=len(headers), theme=theme)
         _autofit_sheet(ws)
@@ -252,7 +261,11 @@ def _add_chart_sheet(wb: Any, node: dict[str, Any], theme: dict[str, Any], used_
         ws.append([])
         _append_safe_row(ws, headers)  # row 3
         for ci, cname in enumerate(cats):
-            row = [cname] + [float((s.get("values") or [])[ci] or 0) if ci < len(s.get("values") or []) else 0.0 for s in series]
+            # A missing cell stays blank; 0.0 would read as a measured zero.
+            row = [cname] + [
+                (as_number((s.get("values") or [])[ci]) if ci < len(s.get("values") or []) else None)
+                for s in series
+            ]
             _append_safe_row(ws, row)
 
         _style_table_range(ws, header_row=3, n_rows=len(cats), n_cols=len(headers), theme=theme)

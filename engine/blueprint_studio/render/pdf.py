@@ -17,10 +17,20 @@ from ..model import (
     resolve_text_style,
 )
 from . import load_image_bytes, logo_rect
+from .gaps import GAP_LABEL, as_number, finite_values, segments
 from .pdfwriter import PDFPage, PDFWriter, measure_text, resolve_pdf_font
 
 
 def _fmt_num(v: float) -> str:
+    # A NaN/inf must render as a visible gap, never crash the document and
+    # never be coerced to 0 (which reads as a real measured value).
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    if f != f or f in (float("inf"), float("-inf")):
+        return "—"
+    v = f
     if abs(v) >= 1_000_000:
         return f"{v / 1_000_000:.1f}M"
     if abs(v) >= 10_000:
@@ -282,8 +292,10 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
         return c or palette[idx % len(palette)]
 
     if chart_type in ("pie", "doughnut"):
-        vals = [max(0.0, float(v or 0)) for v in (series[0].get("values") or [])]
-        total = sum(vals) or 1.0
+        raw_vals = series[0].get("values") or []
+        vals = [max(0.0, as_number(v) or 0.0) for v in raw_vals]
+        present = [i for i, v in enumerate(raw_vals) if as_number(v) is not None]
+        total = sum(vals[i] for i in present) or 1.0
         avail_w = w - 2 * pad
         avail_h = max(24.0, plot_bottom - top_y)
         r_out = min(avail_w * 0.36, avail_h * 0.45)
@@ -335,7 +347,11 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
         raw0 = (series[0].get("values") or []) if series else []
         running = 0.0
         for ci, cname in enumerate(cats):
-            v = float(raw0[ci] or 0) if ci < len(raw0) else 0.0
+            v = as_number(raw0[ci]) if ci < len(raw0) else None
+            if v is None:
+                wf_steps.append({"start": running, "end": running, "val": running,
+                                 "kind": "total", "gap": True})
+                continue
             cname_l = str(cname or "").strip().lower()
             is_total = ci == 0 or (
                 ci == len(cats) - 1
@@ -352,7 +368,7 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
                 running = end
         all_vals = [pt for st in wf_steps for pt in (st["start"], st["end"])]
     else:
-        all_vals = [float(v or 0) for s in series for v in (s.get("values") or [])]
+        all_vals = [f for s in series for f in finite_values(s.get("values") or [])]
     max_val = max(all_vals) if all_vals else 1.0
     min_val = min(0.0, min(all_vals) if all_vals else 0.0)
     if node.get("yMin") is not None:
@@ -390,9 +406,14 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
             page.text_box(x + pad, gy, left_margin - 4.0, group_h, cname, font_family=body_font, size_pt=7.5, color=txt_col, align="right", valign="middle", opacity=op)
             for si, ser in enumerate(series):
                 vals = ser.get("values") or []
-                v = float(vals[ci] or 0) if ci < len(vals) else 0.0
-                bw = max(1.0, ((v - min_val) / (max_val - min_val)) * pw)
+                v = as_number(vals[ci]) if ci < len(vals) else None
                 by = gy + group_h * 0.14 + si * bar_h
+                if v is None:
+                    # No bar: a missing measurement must not read as zero.
+                    if show_values:
+                        page.text_box(px0 + 2, by, 30, bar_h, GAP_LABEL, font_family=body_font, size_pt=6.8, color=muted, valign="middle", clip=False)
+                    continue
+                bw = max(1.0, ((v - min_val) / (max_val - min_val)) * pw)
                 page.rect(px0, by, bw, max(2.0, bar_h - 1.0), fill=_series_color(si, ser), opacity=op)
                 if show_values:
                     page.text_box(px0 + bw + 3, by, 30, bar_h, _fmt_num(v), font_family=body_font, size_pt=6.8, color=txt_col, valign="middle", clip=False)
@@ -428,9 +449,13 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
                 gx = px0 + ci * group_w + group_w * 0.14
                 for si, ser in enumerate(series):
                     vals = ser.get("values") or []
-                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
-                    bh = max(1.0, ((v - min_val) / (max_val - min_val)) * ph)
+                    v = as_number(vals[ci]) if ci < len(vals) else None
                     bx = gx + si * bar_w
+                    if v is None:
+                        if show_values:
+                            page.text_box(bx - 4, py1 - 10, bar_w + 8, 9, GAP_LABEL, font_family=body_font, size_pt=6.8, color=muted, align="center", clip=False)
+                        continue
+                    bh = max(1.0, ((v - min_val) / (max_val - min_val)) * ph)
                     by = py1 - bh
                     page.rect(bx, by, max(2.0, bar_w - 1.5), bh, fill=_series_color(si, ser), opacity=op)
                     if show_values:
@@ -446,11 +471,15 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
                 zy = _y_for(0.0)
                 page.line(px0, zy, px1, zy, stroke=muted, stroke_width=0.6, opacity=op)
             for ci, st in enumerate(wf_steps):
+                bx = px0 + ci * group_w + (group_w - bar_w) / 2.0
+                if st.get("gap"):
+                    if show_values:
+                        page.text_box(bx - 6, py1 - 10, bar_w + 12, 9, GAP_LABEL, font_family=body_font, size_pt=6.8, color=muted, align="center", clip=False)
+                    continue
                 ya = _y_for(st["start"])
                 yb = _y_for(st["end"])
                 top_b = min(ya, yb)
                 bh = max(1.5, abs(yb - ya))
-                bx = px0 + ci * group_w + (group_w - bar_w) / 2.0
                 col = tot_col if st["kind"] == "total" else (pos_col if st["kind"] == "pos" else neg_col)
                 page.rect(bx, top_b, bar_w, bh, fill=col, opacity=op)
                 if ci < len(wf_steps) - 1:
@@ -481,9 +510,13 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
                 vals = ser.get("values") or []
                 col = _series_color(si, ser)
                 for ci in range(n_cat):
-                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
-                    bh = max(1.0, ((v - min_val) / (max_val - min_val)) * ph)
+                    v = as_number(vals[ci]) if ci < len(vals) else None
                     bx = px0 + ci * group_w + group_w * 0.16 + bi * bar_w
+                    if v is None:
+                        if show_values and si not in line_idxs:
+                            page.text_box(bx - 4, py1 - 10, bar_w + 8, 9, GAP_LABEL, font_family=body_font, size_pt=6.8, color=muted, align="center", clip=False)
+                        continue
+                    bh = max(1.0, ((v - min_val) / (max_val - min_val)) * ph)
                     by = py1 - bh
                     page.rect(bx, by, max(2.0, bar_w - 1.5), bh, fill=col, opacity=op)
                     if show_values and si not in line_idxs:
@@ -492,36 +525,52 @@ def _draw_chart(page: PDFPage, node: dict[str, Any], theme: dict[str, Any]) -> N
                 ser = series[si]
                 vals = ser.get("values") or []
                 col = (resolve_color("token:accent3", theme) or palette[1 % len(palette)]) if len(series) == 1 else _series_color(si, ser)
-                pts = []
+                for run in segments(vals):
+                    if len(run) < 2:
+                        continue
+                    pts = [
+                        (px0 + (ci + 0.5) * group_w, py1 - ((v - min_val) / (max_val - min_val)) * ph)
+                        for ci, v in run
+                    ]
+                    page.polyline(pts, stroke=col, stroke_width=2.0, opacity=op)
                 for ci in range(n_cat):
-                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
+                    v = as_number(vals[ci]) if ci < len(vals) else None
                     px = px0 + (ci + 0.5) * group_w
+                    if v is None:
+                        if show_values:
+                            page.text_box(px - 16, py1 - 12, 32, 9, GAP_LABEL, font_family=body_font, size_pt=6.8, color=muted, align="center", clip=False)
+                        continue
                     py = py1 - ((v - min_val) / (max_val - min_val)) * ph
-                    pts.append((px, py))
-                page.polyline(pts, stroke=col, stroke_width=2.0, opacity=op)
-                for idx_p, (px, py) in enumerate(pts):
                     page.ellipse(px - 2.5, py - 2.5, 5.0, 5.0, fill=col, stroke="#FFFFFF", stroke_width=0.6, opacity=op)
-                    if show_values and idx_p < len(vals):
-                        page.text_box(px - 16, py - 12, 32, 9, _fmt_num(float(vals[idx_p] or 0)), font_family=body_font, size_pt=6.8, color=txt_col, align="center", clip=False)
+                    if show_values:
+                        page.text_box(px - 16, py - 12, 32, 9, _fmt_num(v), font_family=body_font, size_pt=6.8, color=txt_col, align="center", clip=False)
         else:
             # line or area
             for si, ser in enumerate(series):
                 vals = ser.get("values") or []
                 col = _series_color(si, ser)
-                pts: list[tuple[float, float]] = []
+                for run in segments(vals):
+                    if len(run) < 2:
+                        continue
+                    pts = [
+                        (px0 + (ci + 0.5) * group_w, py1 - ((v - min_val) / (max_val - min_val)) * ph)
+                        for ci, v in run
+                    ]
+                    if chart_type == "area":
+                        poly = [(pts[0][0], py1)] + pts + [(pts[-1][0], py1)]
+                        page.polygon(poly, fill=mix_hex(col, "#FFFFFF", 0.55), opacity=0.45 * op)
+                    page.polyline(pts, stroke=col, stroke_width=1.8, opacity=op)
                 for ci in range(n_cat):
-                    v = float(vals[ci] or 0) if ci < len(vals) else 0.0
+                    v = as_number(vals[ci]) if ci < len(vals) else None
                     px = px0 + (ci + 0.5) * group_w
+                    if v is None:
+                        if show_values:
+                            page.text_box(px - 16, py1 - 12, 32, 9, GAP_LABEL, font_family=body_font, size_pt=6.8, color=muted, align="center", clip=False)
+                        continue
                     py = py1 - ((v - min_val) / (max_val - min_val)) * ph
-                    pts.append((px, py))
-                if chart_type == "area" and len(pts) >= 2:
-                    poly = [(pts[0][0], py1)] + pts + [(pts[-1][0], py1)]
-                    page.polygon(poly, fill=mix_hex(col, "#FFFFFF", 0.55), opacity=0.45 * op)
-                page.polyline(pts, stroke=col, stroke_width=1.8, opacity=op)
-                for idx_p, (px, py) in enumerate(pts):
                     page.ellipse(px - 2.3, py - 2.3, 4.6, 4.6, fill=col, stroke="#FFFFFF", stroke_width=0.6, opacity=op)
-                    if show_values and idx_p < len(vals):
-                        page.text_box(px - 16, py - 12, 32, 9, _fmt_num(float(vals[idx_p] or 0)), font_family=body_font, size_pt=6.8, color=txt_col, align="center", clip=False)
+                    if show_values:
+                        page.text_box(px - 16, py - 12, 32, 9, _fmt_num(v), font_family=body_font, size_pt=6.8, color=txt_col, align="center", clip=False)
 
     # Bottom legend
     if show_legend:

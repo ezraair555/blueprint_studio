@@ -13,6 +13,8 @@ import re
 from collections import deque
 from typing import Any
 
+from . import safety as _safety
+
 
 class PipelineCycleError(ValueError):
     """Raised when the pipeline graph contains a cycle."""
@@ -217,7 +219,9 @@ def _emit_node_function(
             lines.append(f"    query = 'SELECT * FROM ' + _sql_ident(_sub({_py_repr(table)}, params))")
         else:
             raise ValueError(f"DuckDB extract node {name!r} requires 'query' or 'table'")
-        lines.append("    source_con = duckdb.connect(str(db_path), read_only=True)")
+        lines.append(
+            "    source_con = duckdb.connect(str(db_path), read_only=True, config=_HARDENED_CON_CONFIG)"
+        )
         lines.append("    try:")
         lines.append("        df = source_con.execute(query).df()")
         lines.append("    finally:")
@@ -398,14 +402,7 @@ def _emit_node_function(
             raise ValueError(f"Python transform node {name!r} requires an upstream input")
         user_code = str(cfg.get("code") or "def transform(df, params):\n    return df\n")
         lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
-        lines.append(f"    user_code = {_py_repr(user_code)}")
-        lines.append("    ns: dict[str, Any] = {'pd': pd, 're': re, 'math': math}")
-        lines.append("    exec(compile(user_code, '<python-transform>', 'exec'), ns)")
-        lines.append("    if 'transform' not in ns or not callable(ns['transform']):")
-        lines.append(f"        raise ValueError({_py_repr(f'Python transform node {name!r} must define def transform(df, params): ...')})")
-        lines.append("    out = ns['transform'](df.copy(), params)")
-        lines.append("    if not isinstance(out, pd.DataFrame):")
-        lines.append(f"        raise TypeError({_py_repr(f'Python transform node {name!r} must return a pandas.DataFrame')})")
+        lines.append(f"    out = _run_python_transform({_py_repr(user_code)}, df, params, {_py_repr(name)})")
         lines.append(f"    log.append(f'[{name}] python transform ({{len(out)}} rows)')")
         lines.append("    return out")
 
@@ -466,7 +463,9 @@ def _emit_node_function(
         lines.append("    db_path.parent.mkdir(parents=True, exist_ok=True)")
         lines.append(f"    table = _sub({_py_repr(table)}, params)")
         lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
-        lines.append("    target_con = duckdb.connect(str(db_path))")
+        lines.append(
+            "    target_con = duckdb.connect(str(db_path), config=_HARDENED_CON_CONFIG)"
+        )
         lines.append("    try:")
         lines.append("        target_con.register('_incoming_df', df)")
         if mode == "append":
@@ -535,6 +534,7 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "from __future__ import annotations",
         "",
         "import argparse",
+        "import ast",
         "import json",
         "import math",
         "import os",
@@ -642,6 +642,162 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "def _resolve_input_path(raw: str, base_dir: Path, allow_glob: bool = False) -> Path:",
         "    _ = allow_glob",
         "    return _contain_path(raw, base_dir)",
+        "",
+        "",
+        "# Secondary DuckDB connections (extract.duckdb, load.write_duckdb) do not",
+        "# inherit the main connection's lockdown, so they carry their own config.",
+        "_PY_ALLOWED_IMPORTS = " + repr(sorted(_safety.ALLOWED_IMPORT_MODULES)) + "",
+        "_PY_FORBIDDEN_MODULES = " + repr(sorted(_safety._FORBIDDEN_MODULES)) + "",
+        "_PY_FORBIDDEN_CALLS = " + repr(sorted(_safety._FORBIDDEN_CALLS)) + "",
+        "_PY_FORBIDDEN_METHODS = " + repr(sorted(_safety._FORBIDDEN_METHOD_CALLS)) + "",
+        "_PY_FORBIDDEN_ATTRS = " + repr(sorted(_safety._FORBIDDEN_ATTRS)) + "",
+        "_PY_SAFE_BUILTINS = " + repr(sorted(_safety._SAFE_BUILTIN_NAMES)) + "",
+        "_PY_TRANSFORM_TIMEOUT_S = 60.0",
+        "_ALLOW_USER_CODE = os.environ.get('BLUEPRINT_STUDIO_ALLOW_USER_CODE', '').strip().lower() in {'1', 'true', 'yes', 'on'}",
+        "",
+
+        "_HARDENED_CON_CONFIG = {",
+        "    'enable_external_access': 'false',",
+        "    'lock_configuration': 'true',",
+        "}",
+        "",
+        "",
+        "def _symlink_targets(root: Path) -> list:",
+        "    \"\"\"Resolved targets of symlinks already present inside the workspace.\"\"\"",
+        "    out: list[str] = []",
+        "    seen: set[str] = set()",
+        "    stack = [(root, 0)]",
+        "    while stack and len(out) < 200:",
+        "        current, depth = stack.pop()",
+        "        if depth >= 6:",
+        "            continue",
+        "        try:",
+        "            entries = list(os.scandir(current))",
+        "        except OSError:",
+        "            continue",
+        "        for entry in entries:",
+        "            if not entry.is_symlink():",
+        "                if entry.is_dir(follow_symlinks=False):",
+        "                    stack.append((Path(entry.path), depth + 1))",
+        "                continue",
+        "            try:",
+        "                resolved = Path(entry.path).resolve()",
+        "            except OSError:",
+        "                continue",
+        "            key = str(resolved)",
+        "            if key in seen or resolved == root:",
+        "                continue",
+        "            seen.add(key)",
+        "            out.append(key)",
+        "            if resolved.is_dir():",
+        "                stack.append((resolved, depth + 1))",
+        "    return out",
+        "",
+        "",
+        "def _harden_connection(con: Any, base_dir: Path) -> None:",
+        "    \"\"\"Disable DuckDB filesystem/module access; pin base_dir as the only root.\"\"\"",
+        "    root = Path(base_dir).expanduser().resolve()",
+        "    try:",
+        "        root.mkdir(parents=True, exist_ok=True)",
+        "    except OSError:",
+        "        pass",
+        "    con.execute('SET allowed_directories = ?', [[str(root), *_symlink_targets(root)]])",
+        "    con.execute('SET enable_external_access = false')",
+        "    con.execute('SET lock_configuration = true')",
+        "",
+        "",
+        "def _restricted_import(name, globals=None, locals=None, fromlist=(), level=0):",
+        "    if level:",
+        "        raise ValueError('Relative imports are not permitted in a python transform')",
+        "    root = str(name).split('.')[0]",
+        "    if root in _PY_FORBIDDEN_MODULES or root not in _PY_ALLOWED_IMPORTS:",
+        "        raise ValueError(f'importing {name!r} is not permitted in a python transform')",
+        "    return __import__(name, globals, locals, fromlist, level)",
+        "",
+        "",
+        "def _safe_builtins():",
+        "    import builtins as _b",
+        "    out = {}",
+        "    for _n in _PY_SAFE_BUILTINS:",
+        "        if hasattr(_b, _n):",
+        "            out[_n] = getattr(_b, _n)",
+        "    out['__import__'] = _restricted_import",
+        "    return out",
+        "",
+        "",
+        "def _validate_transform_code(source, node_name):",
+        "    \"\"\"Reject static constructs that could escape a restricted namespace.\"\"\"",
+        "    try:",
+        "        tree = ast.parse(source, filename=f'<{node_name}>', mode='exec')",
+        "    except SyntaxError as exc:",
+        "        raise ValueError(f'Python transform {node_name!r} has a syntax error: {exc}') from exc",
+        "    for node in ast.walk(tree):",
+        "        if isinstance(node, ast.Import):",
+        "            for alias in node.names:",
+        "                root = alias.name.split('.')[0]",
+        "                if root in _PY_FORBIDDEN_MODULES or root not in _PY_ALLOWED_IMPORTS:",
+        "                    raise ValueError(f\"line {node.lineno}: importing {alias.name!r} is not permitted in a python transform\")",
+        "        elif isinstance(node, ast.ImportFrom):",
+        "            if node.level:",
+        "                raise ValueError(f'line {node.lineno}: relative imports are not permitted in a python transform')",
+        "            root = (node.module or '').split('.')[0]",
+        "            if root in _PY_FORBIDDEN_MODULES or root not in _PY_ALLOWED_IMPORTS:",
+        "                raise ValueError(f\"line {node.lineno}: importing {(node.module or '')!r} is not permitted in a python transform\")",
+        "            for alias in node.names:",
+        "                if alias.name in _PY_FORBIDDEN_CALLS:",
+        "                    raise ValueError(f\"line {node.lineno}: importing {alias.name!r} is not permitted in a python transform\")",
+        "        elif isinstance(node, ast.Attribute):",
+        "            attr = node.attr",
+        "            if (attr.startswith('__') and attr.endswith('__')) or attr in _PY_FORBIDDEN_ATTRS:",
+        "                raise ValueError(f\"line {node.lineno}: attribute {attr!r} is not permitted in a python transform\")",
+        "        elif isinstance(node, ast.Call):",
+        "            func = node.func",
+        "            if isinstance(func, ast.Name) and func.id in _PY_FORBIDDEN_CALLS:",
+        "                raise ValueError(f\"line {node.lineno}: calling {func.id}() is not permitted in a python transform\")",
+        "            if isinstance(func, ast.Attribute) and func.attr in _PY_FORBIDDEN_METHODS:",
+        "                raise ValueError(f\"line {node.lineno}: method {func.attr}() is not permitted in a python transform (it evaluates arbitrary expressions)\")",
+        "    if not any(isinstance(n, ast.FunctionDef) and n.name == 'transform' for n in tree.body):",
+        "        raise ValueError(f\"Python transform {node_name!r} must define 'def transform(df, params): ...'\")",
+        "",
+        "",
+        "def _call_with_timeout(fn, args, timeout_s):",
+        "    import threading as _t",
+        "    box = {}",
+        "    def _target():",
+        "        try:",
+        "            box['value'] = fn(*args)",
+        "        except BaseException as exc:",
+        "            box['error'] = exc",
+        "    worker = _t.Thread(target=_target, name='bp-user-transform', daemon=True)",
+        "    worker.start()",
+        "    worker.join(timeout_s)",
+        "    if worker.is_alive():",
+        "        raise TimeoutError(f'Python transform exceeded the {timeout_s:g}s time limit and was abandoned.')",
+        "    if 'error' in box:",
+        "        raise box['error']",
+        "    return box.get('value')",
+        "",
+        "",
+        "def _run_python_transform(user_code, df, params, node_name):",
+        "    \"\"\"Validate, execute, and time-bound a user python transform.\"\"\"",
+        "    if _ALLOW_USER_CODE:",
+        "        ns = {'pd': pd, 're': re, 'math': math}",
+        "        exec(compile(user_code, '<python-transform>', 'exec'), ns)",
+        "        fn = ns.get('transform')",
+        "        if not callable(fn):",
+        "            raise ValueError(f\"Python transform {node_name!r} must define 'def transform(df, params): ...'\")",
+        "        out = fn(df.copy(), params)",
+        "    else:",
+        "        _validate_transform_code(user_code, node_name)",
+        "        ns = {'pd': pd, 're': re, 'math': math, '__builtins__': _safe_builtins()}",
+        "        exec(compile(user_code, '<python-transform>', 'exec'), ns)",
+        "        fn = ns.get('transform')",
+        "        if not callable(fn):",
+        "            raise ValueError(f\"Python transform {node_name!r} must define 'def transform(df, params): ...'\")",
+        "        out = _call_with_timeout(fn, (df.copy(), params), _PY_TRANSFORM_TIMEOUT_S)",
+        "    if not isinstance(out, pd.DataFrame):",
+        "        raise TypeError(f'Python transform {node_name!r} must return a pandas.DataFrame')",
+        "    return out",
         "",
         "",
         "def _resolve_output_path(raw: str, base_dir: Path) -> Path:",
@@ -832,6 +988,7 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
             "    run_log = log if log is not None else []",
             "    datasets: dict[str, pd.DataFrame] = {}",
             "    con = duckdb.connect(database=':memory:')",
+            "    _harden_connection(con, root)",
             "    try:",
         ]
     )

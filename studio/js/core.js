@@ -236,31 +236,101 @@
     });
   }
 
-  BP.modal = function ({ title, body, wide, buttons, onMount }) {
+  // ---- Modal accessibility state ----
+  let modalReturnFocus = null;
+  let modalInerted = [];
+  const MODAL_FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=\"hidden\"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"])';
+
+  /** Make everything outside the dialog unreachable for AT and keyboard. */
+  function setBackgroundInert(root, on) {
+    if (on) {
+      modalInerted = [];
+      Array.from(document.body.children).forEach(el => {
+        if (el === root) return;
+        const was = el.hasAttribute('inert');
+        modalInerted.push([el, was]);
+        if (!was) el.setAttribute('inert', '');
+        el.setAttribute('aria-hidden', 'true');
+      });
+    } else {
+      modalInerted.forEach(([el, was]) => {
+        if (!was) el.removeAttribute('inert');
+        el.removeAttribute('aria-hidden');
+      });
+      modalInerted = [];
+    }
+  }
+
+  BP.modal = function ({ title, body, wide, buttons, onMount, describedBy }) {
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     BP.closeModal();
+    modalReturnFocus = prevFocus;
+
     const root = document.createElement('div');
     root.id = 'modal-root';
-    root.innerHTML = `<div class="modal${wide ? ' wide' : ''}"><div class="modal-head"><span>${U.esc(title)}</span><button class="icon-btn" data-close>${BP.icon('x')}</button></div><div class="modal-body scroll">${body}</div><div class="modal-foot"></div></div>`;
+    const titleId = 'bp-modal-title-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36);
+    root.innerHTML = `<div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="${titleId}" tabindex="-1"><div class="modal-head"><span id="${titleId}">${U.esc(title)}</span><button class="icon-btn" data-close type="button" aria-label="Close dialog">${BP.icon('x')}</button></div><div class="modal-body scroll"${describedBy ? ` id="${describedBy}"` : ''}>${body}</div><div class="modal-foot"></div></div>`;
     const foot = root.querySelector('.modal-foot');
     (buttons || [{ label: 'Close' }]).forEach(b => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'btn' + (b.primary ? ' primary' : '') + (b.danger ? ' danger' : '');
       btn.textContent = b.label;
       btn.onclick = () => { const keep = b.onClick && b.onClick(root) === false; if (!keep) BP.closeModal(); };
       foot.appendChild(btn);
     });
+
+    const modal = root.querySelector('.modal');
+    const focusables = () => Array.from(modal.querySelectorAll(MODAL_FOCUSABLE))
+      .filter(el => !el.hasAttribute('inert') && el.offsetParent !== null);
+
+    // Bubbling phase: inline editors that call stopPropagation on Escape
+    // (canvas.js text editing, panels.js rename) keep precedence over closing.
+    root.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        BP.closeModal();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = focusables();
+      if (!items.length) { e.preventDefault(); modal.focus(); return; }
+      const first = items[0], last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !modal.contains(active))) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && (active === last || !modal.contains(active))) {
+        e.preventDefault(); first.focus();
+      }
+    });
+
     root.addEventListener('mousedown', e => { if (e.target === root) BP.closeModal(); });
     root.querySelector('[data-close]').onclick = BP.closeModal;
     document.body.appendChild(root);
-    const modal = root.querySelector('.modal');
+    setBackgroundInert(root, true);
     if (modal) enableModalDrag(modal);
     if (onMount) onMount(root);
+
+    // Move focus in: first control in the body, else the primary action, else the dialog.
+    const bodyItems = Array.from(root.querySelectorAll('.modal-body ' + MODAL_FOCUSABLE))
+      .filter(el => el.offsetParent !== null);
+    const primary = root.querySelector('.modal-foot .btn.primary');
+    const target = bodyItems[0] || primary || modal;
+    try { target.focus({ preventScroll: true }); } catch (_) {}
+
     return root;
   };
   BP.closeModal = function () {
     if (modalDragCleanup) { modalDragCleanup(); modalDragCleanup = null; }
     const m = document.getElementById('modal-root');
     if (m) m.remove();
+    setBackgroundInert(null, false);
+    const restore = modalReturnFocus;
+    modalReturnFocus = null;
+    if (restore && restore.isConnected && typeof restore.focus === 'function') {
+      try { restore.focus({ preventScroll: true }); } catch (_) {}
+    }
   };
 
   /** Show a dropdown menu. items: {label, icon, kbd, action, disabled} | 'sep' | {header} */

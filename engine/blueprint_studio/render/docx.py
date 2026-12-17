@@ -19,6 +19,11 @@ from ..model import (
     resolve_text_style,
 )
 from . import load_image_bytes
+from .gaps import as_number
+
+
+#: Sentinel for a missing value that matplotlib will render as a gap.
+_NAN = float("nan")
 
 
 def _patch_dotx_to_docx(template_path: Path) -> io.BytesIO:
@@ -124,15 +129,24 @@ def _render_chart_png(node: dict[str, Any], theme: dict[str, Any], width_in: flo
 
     xs = list(range(len(cats)))
     if chart_type in ("pie", "doughnut"):
-        vals = [max(0.0, float(v or 0)) for v in (series[0].get("values") or [])]
-        colors = [palette[i % len(palette)] for i in range(len(vals))]
+        # matplotlib needs finite floats, so gaps must be excluded from the
+        # pie rather than passed as 0.0 (which would add a real 0% wedge).
+        raw0 = series[0].get("values") or []
+        keep = [(i, as_number(v)) for i, v in enumerate(raw0) if as_number(v) is not None]
+        vals = [max(0.0, v) for _, v in keep]
+        pie_cats = [cats[i] if i < len(cats) else str(i) for i, _ in keep]
+        colors = [palette[i % len(palette)] for i, _ in keep]
         wedgeprops = {"width": 0.45, "edgecolor": "white"} if chart_type == "doughnut" else {"edgecolor": "white"}
-        ax.pie(vals, labels=cats, colors=colors, autopct="%1.0f%%", startangle=90, counterclock=False, wedgeprops=wedgeprops, textprops={"color": txt_col, "fontsize": 8.5})
+        if vals:
+            ax.pie(vals, labels=pie_cats, colors=colors, autopct="%1.0f%%", startangle=90, counterclock=False, wedgeprops=wedgeprops, textprops={"color": txt_col, "fontsize": 8.5})
+        else:
+            ax.text(0.5, 0.5, "\u2014", ha="center", va="center", color=muted, transform=ax.transAxes)
     elif chart_type == "bar":
         n_s = len(series)
         bh = 0.72 / max(1, n_s)
         for si, ser in enumerate(series):
-            vals = [float(v or 0) for v in (ser.get("values") or [])][: len(cats)]
+            # math.nan makes matplotlib omit the bar / break the line at a gap.
+            vals = [(_NAN if (f := as_number(v)) is None else f) for v in (ser.get("values") or [])][: len(cats)]
             ys = [i + (si - (n_s - 1) / 2.0) * bh for i in xs]
             ax.barh(ys, vals, height=bh * 0.92, label=str(ser.get("name") or f"Series {si + 1}"), color=_scol(si, ser))
         ax.set_yticks(xs)
@@ -144,7 +158,8 @@ def _render_chart_png(node: dict[str, Any], theme: dict[str, Any], width_in: flo
         n_s = len(series)
         bw = 0.72 / max(1, n_s)
         for si, ser in enumerate(series):
-            vals = [float(v or 0) for v in (ser.get("values") or [])][: len(cats)]
+            # math.nan makes matplotlib omit the bar / break the line at a gap.
+            vals = [(_NAN if (f := as_number(v)) is None else f) for v in (ser.get("values") or [])][: len(cats)]
             pos = [i + (si - (n_s - 1) / 2.0) * bw for i in xs]
             ax.bar(pos, vals, width=bw * 0.92, label=str(ser.get("name") or f"Series {si + 1}"), color=_scol(si, ser))
         ax.set_xticks(xs)
@@ -159,7 +174,11 @@ def _render_chart_png(node: dict[str, Any], theme: dict[str, Any], width_in: flo
         running = 0.0
         ends: list[float] = []
         for ci, cname in enumerate(cats):
-            v = float(raw0[ci] or 0) if ci < len(raw0) else 0.0
+            v = as_number(raw0[ci]) if ci < len(raw0) else None
+            if v is None:
+                # Missing step: carry the running total, draw nothing.
+                ends.append(running)
+                continue
             cname_l = str(cname or "").strip().lower()
             is_total = ci == 0 or (
                 ci == len(cats) - 1
@@ -202,12 +221,14 @@ def _render_chart_png(node: dict[str, Any], theme: dict[str, Any], width_in: flo
         bw = 0.68 / max(1, len(col_idxs))
         for bi, si in enumerate(col_idxs):
             ser = series[si]
-            vals = [float(v or 0) for v in (ser.get("values") or [])][: len(cats)]
+            # math.nan makes matplotlib omit the bar / break the line at a gap.
+            vals = [(_NAN if (f := as_number(v)) is None else f) for v in (ser.get("values") or [])][: len(cats)]
             pos = [i + (bi - (len(col_idxs) - 1) / 2.0) * bw for i in xs]
             ax.bar(pos, vals, width=bw * 0.9, label=str(ser.get("name") or f"Series {si + 1}"), color=_scol(si, ser))
         for si in line_idxs:
             ser = series[si]
-            vals = [float(v or 0) for v in (ser.get("values") or [])][: len(cats)]
+            # math.nan makes matplotlib omit the bar / break the line at a gap.
+            vals = [(_NAN if (f := as_number(v)) is None else f) for v in (ser.get("values") or [])][: len(cats)]
             col = (resolve_color("token:accent3", theme) or palette[1 % len(palette)]) if len(series) == 1 else _scol(si, ser)
             lbl = None if (len(series) == 1 and si == 0) else str(ser.get("name") or f"Series {si + 1}")
             ax.plot(xs, vals, marker="o", linewidth=2.2, label=lbl, color=col)
@@ -217,7 +238,8 @@ def _render_chart_png(node: dict[str, Any], theme: dict[str, Any], width_in: flo
         ax.set_axisbelow(True)
     else:
         for si, ser in enumerate(series):
-            vals = [float(v or 0) for v in (ser.get("values") or [])][: len(cats)]
+            # math.nan makes matplotlib omit the bar / break the line at a gap.
+            vals = [(_NAN if (f := as_number(v)) is None else f) for v in (ser.get("values") or [])][: len(cats)]
             col = _scol(si, ser)
             ax.plot(xs, vals, marker="o", linewidth=2.0, label=str(ser.get("name") or f"Series {si + 1}"), color=col)
             if chart_type == "area":

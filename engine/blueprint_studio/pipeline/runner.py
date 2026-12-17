@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import safety as _safety
 from .codegen import _safe_ident, build_group_by_sql, generate_pipeline_code, topological_sort
 
 
@@ -451,6 +452,7 @@ def dryrun_pipeline(
     published_datasets: dict[str, list[str]] = {}
 
     con = duckdb.connect(database=":memory:")
+    _safety.harden_duckdb_connection(con, root)
     try:
         for idx, node in enumerate(ordered_nodes):
             nid = str(node.get("id") or f"n{idx}")
@@ -512,7 +514,9 @@ def dryrun_pipeline(
                         q = "SELECT * FROM " + _sql_ident(_sub_param(table, eff_params))
                     else:
                         raise ValueError(f"DuckDB extract node {rel_name!r} requires 'query' or 'table'")
-                    source_con = duckdb.connect(str(db_path), read_only=True)
+                    source_con = duckdb.connect(
+                        str(db_path), read_only=True, config=_safety.harden_file_connection_kwargs()
+                    )
                     try:
                         df = source_con.execute(f"SELECT * FROM ({q}) LIMIT 0").df()
                     finally:
@@ -527,11 +531,30 @@ def dryrun_pipeline(
                         raise ValueError(f"Python transform node {rel_name!r} requires an upstream input")
                     df = con.execute(f"SELECT * FROM {in_names[0]} LIMIT 0").df()
                     user_code = str(cfg.get("code") or "def transform(df, params):\n    return df\n")
-                    ns: dict[str, Any] = {"pd": pd, "re": re, "math": math}
-                    exec(compile(user_code, "<python-transform>", "exec"), ns)
-                    if "transform" not in ns or not callable(ns["transform"]):
-                        raise ValueError(f"Python transform node {rel_name!r} must define def transform(df, params): ...")
-                    out_df = ns["transform"](df.copy(), eff_params)
+                    if not _safety.allow_user_code():
+                        _safety.validate_user_code(user_code, rel_name)
+                        ns: dict[str, Any] = {
+                            "pd": pd,
+                            "re": re,
+                            "math": math,
+                            "__builtins__": _safety.build_restricted_builtins(),
+                        }
+                        exec(compile(user_code, "<python-transform>", "exec"), ns)
+                        if "transform" not in ns or not callable(ns["transform"]):
+                            raise ValueError(
+                                f"Python transform node {rel_name!r} must define def transform(df, params): ..."
+                            )
+                        out_df = _safety.run_with_timeout(
+                            ns["transform"], (df.copy(), eff_params), None
+                        )
+                    else:
+                        ns = {"pd": pd, "re": re, "math": math}
+                        exec(compile(user_code, "<python-transform>", "exec"), ns)
+                        if "transform" not in ns or not callable(ns["transform"]):
+                            raise ValueError(
+                                f"Python transform node {rel_name!r} must define def transform(df, params): ..."
+                            )
+                        out_df = ns["transform"](df.copy(), eff_params)
                     if not isinstance(out_df, pd.DataFrame):
                         raise TypeError(f"Python transform node {rel_name!r} must return a pandas.DataFrame")
                     con.register("__dryrun_tmp", out_df.iloc[0:0])

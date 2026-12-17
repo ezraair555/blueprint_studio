@@ -8,11 +8,8 @@ workspace/output/
 examples/output/
 .DS_Store
 Thumbs.db
-workspace/blueprints/
 
-# Local backup artifacts
+# In-place edit backups written by the studio (name.py.bak-YYYYMMDD-<label>)
+*.bak
 *.bak-*
-
-# Generated Workbench projects and user content
-workspace/blocks/
-workspace/themes/
+*.bak[0-9]*

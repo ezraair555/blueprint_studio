@@ -18,6 +18,7 @@ from ..model import (
     resolve_font,
     resolve_text_style,
 )
+from .gaps import as_number
 from . import get_image_dimensions, load_image_bytes, logo_rect
 
 
@@ -321,9 +322,11 @@ def _add_chart(slide: Any, node: dict[str, Any], theme: dict[str, Any]) -> None:
     cd.categories = cats
     target_series = series[:1] if chart_type_str in ("pie", "doughnut") else series
     for idx, ser in enumerate(target_series):
-        vals = [float(v or 0) for v in (ser.get("values") or [])]
+        # python-pptx writes these into the chart XML; a gap must be absent,
+        # not 0.0, or the chart shows a measured zero.
+        vals = [as_number(v) for v in (ser.get("values") or [])]
         if len(vals) < len(cats):
-            vals.extend([0.0] * (len(cats) - len(vals)))
+            vals.extend([None] * (len(cats) - len(vals)))
         cd.add_series(str(ser.get("name") or f"Series {idx + 1}"), vals[: len(cats)])
 
     x, y, w, h = Inches(px_to_in(node["x"])), Inches(px_to_in(node["y"])), Inches(px_to_in(node["w"])), Inches(px_to_in(node["h"]))

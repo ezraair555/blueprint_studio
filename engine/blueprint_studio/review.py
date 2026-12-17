@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .model import normalize_blueprint, slugify
+from .workspace_lock import workspace_lock, write_json_atomic
 
 REVIEW_STATUSES = ("draft", "in_review", "approved")
 
@@ -80,9 +81,12 @@ def snapshot_blueprint(
         "version": bp["meta"].get("version"),
     }
     index_path = directory / "index.json"
-    index = _load_index(index_path)
-    index.append(record)
-    index_path.write_text(json.dumps(index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # Read-modify-write under a lock: two concurrent saves would otherwise
+    # both load the same index and the slower write would drop the other record.
+    with workspace_lock(index_path):
+        index = _load_index(index_path)
+        index.append(record)
+        write_json_atomic(index_path, index)
     return record
 
 
