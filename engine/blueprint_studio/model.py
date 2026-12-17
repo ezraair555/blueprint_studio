@@ -664,7 +664,7 @@ def save_json(path: str | Path, obj: Any) -> Path:
 # Placeholder substitution: {{param}}, {{meta.name}}, {{today}}
 # ---------------------------------------------------------------------------
 
-_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}|\$\{\s*([a-zA-Z0-9_.-]+)\s*\}")
 
 
 def coerce_param_value(raw: Any, ptype: str) -> Any:
@@ -716,21 +716,123 @@ def build_param_map(
     return out
 
 
-def substitute_text(text: Any, param_map: dict[str, Any]) -> str:
-    """Substitute ``{{key}}`` placeholders using ``param_map``."""
+def validate_and_coerce_params(
+    blueprint: dict[str, Any],
+    overrides: dict[str, Any] | None = None,
+    *,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Validate & coerce runtime parameters against declared blueprint.parameters.
+
+    Supports types: month (YYYY-MM), date (YYYY-MM-DD), int, float/number, bool, string, list.
+    Enforces required, allowed/choices/enum, and (when strict=True) rejects unknown names.
+    """
+    declared = blueprint.get("parameters") or []
+    by_name: dict[str, dict[str, Any]] = {}
+    for item in declared:
+        if isinstance(item, dict) and item.get("name"):
+            by_name[str(item["name"]).strip()] = item
+
+    ov = dict(overrides or {})
+    if strict and by_name:
+        unknown = sorted(k for k in ov if k not in by_name)
+        if unknown:
+            raise ValueError(f"Unknown parameter(s): {unknown!r}")
+
+    out: dict[str, Any] = {}
+    for name, spec in by_name.items():
+        ptype = str(spec.get("type") or "string").strip().lower()
+        required = bool(spec.get("required", False))
+        raw = ov[name] if name in ov else spec.get("default")
+        if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+            if required:
+                raise ValueError(f"Required parameter {name!r} is missing")
+            out[name] = raw
+            continue
+        val = _strict_coerce(name, raw, ptype)
+        allowed = spec.get("allowed") or spec.get("choices") or spec.get("enum")
+        if isinstance(allowed, list) and allowed:
+            if isinstance(val, list):
+                bad = [v for v in val if v not in allowed and str(v) not in [str(a) for a in allowed]]
+                if bad:
+                    raise ValueError(f"Parameter {name!r} has disallowed value(s): {bad!r} (allowed: {allowed!r})")
+            elif val not in allowed and str(val) not in [str(a) for a in allowed]:
+                raise ValueError(f"Parameter {name!r} value {val!r} not in allowed {allowed!r}")
+        out[name] = val
+
+    for k, v in ov.items():
+        if k not in out:
+            out[k] = v
+    return out
+
+
+def _strict_coerce(name: str, raw: Any, ptype: str) -> Any:
+    if ptype == "month":
+        s = str(raw).strip()
+        if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", s):
+            raise ValueError(f"Parameter {name!r} expected month YYYY-MM, got {raw!r}")
+        return s
+    if ptype == "date":
+        s = str(raw).strip()
+        try:
+            _dt.date.fromisoformat(s)
+        except ValueError as exc:
+            raise ValueError(f"Parameter {name!r} expected ISO date YYYY-MM-DD, got {raw!r}") from exc
+        return s
+    if ptype in ("int", "integer"):
+        if isinstance(raw, bool):
+            raise ValueError(f"Parameter {name!r} expected int, got bool {raw!r}")
+        try:
+            return int(str(raw).strip())
+        except ValueError as exc:
+            raise ValueError(f"Parameter {name!r} expected int, got {raw!r}") from exc
+    if ptype in ("float", "number"):
+        if isinstance(raw, bool):
+            raise ValueError(f"Parameter {name!r} expected {ptype}, got bool {raw!r}")
+        try:
+            f = float(str(raw).strip())
+            return int(f) if ptype == "number" and isinstance(raw, int) else f
+        except ValueError as exc:
+            raise ValueError(f"Parameter {name!r} expected {ptype}, got {raw!r}") from exc
+    if ptype in ("bool", "boolean"):
+        if isinstance(raw, bool):
+            return raw
+        s = str(raw).strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(f"Parameter {name!r} expected bool, got {raw!r}")
+    if ptype == "list":
+        if isinstance(raw, list):
+            return list(raw)
+        if isinstance(raw, str):
+            return [item.strip() for item in raw.split(",") if item.strip()]
+        return [raw]
+    return str(raw)
+
+
+def substitute_text(text: Any, param_map: dict[str, Any], *, strict: bool = False) -> str:
+    """Substitute ``{{key}}`` and ``${key}`` placeholders using ``param_map``."""
     if text is None:
         return ""
     s = str(text)
-    if "{{" not in s:
+    if "{{" not in s and "${" not in s:
         return s
 
+    missing: list[str] = []
+
     def _repl(m: re.Match[str]) -> str:
-        key = m.group(1)
+        key = m.group(1) or m.group(2)
         if key in param_map and param_map[key] is not None:
             return str(param_map[key])
+        missing.append(key)
         return m.group(0)
 
-    return _PLACEHOLDER_RE.sub(_repl, s)
+    res = _PLACEHOLDER_RE.sub(_repl, s)
+    if strict and missing:
+        raise ValueError(f"Unresolved parameter placeholder(s): {sorted(set(missing))!r}")
+    return res
 
 
 def _sub_node_texts(node: dict[str, Any], param_map: dict[str, Any]) -> None:

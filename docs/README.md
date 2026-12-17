@@ -14,7 +14,11 @@ workspace:
 
 | Guide | Use it when |
 | :--- | :--- |
+| **[End-to-End Process](END_TO_END_PROCESS.md)** | Turning an existing report into a data-linked, parameterized, Airflow-scheduled workflow (Stages 1–6). |
+| **[Gap Review & Refactoring Plan](GAP_REVIEW_END_TO_END.md)** | Codebase & test audit against the 6-stage process, with prioritized P0–P2 fixes and acceptance tests. |
 | **[Getting Started](GETTING_STARTED.md)** | Installing, opening the Studio, and building your first project. |
+| **[Workbench](WORKBENCH.md)** | Template-first intake: loading an existing PPTX/DOCX/XLSX/PDF and wiring slots to datasets. |
+| **[Portable Apache Airflow](AIRFLOW.md)** | Scheduling data scripts, workflow builds, verification, and delivery on Airflow. |
 | **[Design Guide](DESIGN_GUIDE.md)** | Creating pages, frames, layers, KPI cards, charts, tables, and themes. |
 | **[Python Workflow Guide](PYTHON_WORKFLOW_GUIDE.md)** | Building an Extract → Transform → Quality → Load → Publish graph and binding data to the design. |
 | **[AI Blueprint Guide](AI_BLUEPRINT_GUIDE.md)** | Preparing `BLUEPRINT.md`, `THEME.md`, `blueprint.json`, and `pipeline.py` for an AI or developer handoff. |
@@ -48,6 +52,7 @@ A useful way to remember it:
 
 ## Recommended learning path
 
+0. **Understand the 6-stage process** — read **[End-to-End Process](END_TO_END_PROCESS.md)** (`Data first. Document as template. Design last. Schedule everything.`).
 1. **Open the starter demo** — File → **Load starter demo (Workforce)**. Study its frames, pipeline, and Blueprint & Build output.
 2. **Build a one-slide KPI brief** — follow the 15-minute walkthrough in [Getting Started](GETTING_STARTED.md).
 3. **Add a real data flow** — replace the inline sample with a CSV, Excel, Parquet, JSON, or SQL extract. Follow [Python Workflow Guide](PYTHON_WORKFLOW_GUIDE.md).

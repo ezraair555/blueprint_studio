@@ -146,16 +146,23 @@ def run_pipeline(
     code = generate_pipeline_code(blueprint)
     pipe_nodes = (blueprint.get("pipeline") or {}).get("nodes") or []
     log: list[str] = []
+    root = Path(base_dir) if base_dir is not None else Path.cwd()
+    ext_datasets: dict[str, Any] = {}
+    if blueprint.get("external_sources") or blueprint.get("externalSources"):
+        from ..external_sources import run_all_external_sources
+        ext_res = run_all_external_sources(blueprint, base_dir=root, params=params or {}, log=log)
+        ext_datasets.update(ext_res["datasets"])
     if not pipe_nodes:
-        log.append("Pipeline is empty; skipped execution.")
-        return PipelineResult(datasets={}, code=code, log=log)
+        if not ext_datasets:
+            log.append("Pipeline is empty; skipped execution.")
+        return PipelineResult(datasets=ext_datasets, code=code, log=log)
 
     namespace: dict[str, Any] = {"__name__": "blueprint_pipeline"}
     exec(compile(code, "<pipeline.py>", "exec"), namespace)
     run_fn = namespace["run"]
-    root = Path(base_dir) if base_dir is not None else Path.cwd()
     datasets = run_fn(params=params or {}, base_dir=root, log=log)
-    return PipelineResult(datasets=datasets, code=code, log=log)
+    merged = {**ext_datasets, **datasets}
+    return PipelineResult(datasets=merged, code=code, log=log)
 
 
 def preview_node(

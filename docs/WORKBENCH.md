@@ -1,6 +1,8 @@
 # Workbench — Template-First Intake → AI Data Wiring → Executable Blueprint
 
-Status: implemented 2026-12-15. Contract version `blueprint-studio/workbench/1`.
+Status: implemented 2026-12-15; updated 2026-12-16 with in-place OOXML refill (`engine/blueprint_studio/refill/`), shape/paragraph locators, global `DATA_RULES.md` copy, and fail-loudly build semantics. Contract version `blueprint-studio/workbench/1`.
+
+> **Full lifecycle:** See [End-to-End Process](END_TO_END_PROCESS.md) for how Stage 2 (Workbench) and Stage 3 (Linking) fit between Stage 1 (tidy-long data scripts) and Stages 4–6 (optional Theme, parameterized Blueprint + Workflow, and Airflow scheduling).
 
 ## Why
 

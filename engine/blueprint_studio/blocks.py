@@ -185,7 +185,24 @@ def save_block(
         "params": block_params,
         "nodes": local_nodes,
         "edges": local_edges,
-        "outputs": [{"name": n.get("name"), "columns": []} for n in publishes],
+        "outputs": [
+            {
+                "name": n.get("name"),
+                "columns": list(
+                    (n.get("config") or {}).get("columns")
+                    or next(
+                        (
+                            (src_n.get("config") or {}).get("columns")
+                            for src_n in local_nodes
+                            if isinstance((src_n.get("config") or {}).get("columns"), list)
+                            and (src_n.get("config") or {}).get("columns")
+                        ),
+                        [],
+                    )
+                ),
+            }
+            for n in publishes
+        ],
     }
     (target / "block.json").write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     return {

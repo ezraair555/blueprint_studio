@@ -1,5 +1,7 @@
 # Blueprint Studio — Agent Interface
 
+> **Airflow CLI actions (added 2026-12-16):** `airflow-profiles`, `airflow-validate`, and `airflow-bundle` are available directly via `python -m blueprint_studio.agent`.
+
 Blueprint Studio has two front doors:
 
 - the human CLI (`python -m blueprint_studio ...`) for interactive use
@@ -253,6 +255,31 @@ manifest declares one `action` enum and the common inputs. A minimal call:
   "params": {"report_period": "2026-10"}
 }
 ```
+
+## Global data rules
+
+`describe`, `inspect`, and `pipeline_profile` include a `dataRules` object with
+the global Markdown document (`markdown`), `sha256`, `bytes`, `file`, and
+`exists`. When the workspace has no `DATA_RULES.md`, the built-in default is
+returned with `exists: false`; read-only agent actions do not create it.
+
+Edit the canonical document in **Data Flow → Data Rules**, or through the
+local HTTP API:
+
+```bash
+curl -H "Authorization: Bearer $(cat workspace/.studio-token)" \
+  http://127.0.0.1:8790/api/data-rules
+
+curl -X PUT -H "Authorization: Bearer $(cat workspace/.studio-token)" \
+  -H "Content-Type: application/json" \
+  -d '{"markdown":"# Global Data Rules\n"}' \
+  http://127.0.0.1:8790/api/data-rules
+```
+
+Saves are atomic and keep a timestamped backup under
+`workspace/.data-rules-backups/`. Generated `BLUEPRINT.md`, `AGENT_RUNBOOK.md`,
+and workflow manifests carry the rules or their SHA-256 so a downstream agent
+can prove which version it used.
 
 ## Design rules
 

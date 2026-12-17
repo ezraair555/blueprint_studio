@@ -1398,9 +1398,134 @@
     document.querySelectorAll('#flow-drawer-tabs button').forEach(b => b.classList.toggle('active', b.dataset.dtab === drawerTab));
   }
 
+  // ------------------------------------------------------------ global data rules
+  const RULE_TEMPLATE = `## Rule: <short name>
+- **Applies to:** <datasets, columns, or stage>
+- **When:** <condition or trigger>
+- **Do:** <required action>
+- **Do not:** <anti-pattern to avoid>
+- **Verify:** <observable check>
+- **Example:** <small concrete example>
+`;
+  const DR = (BP.dataRules = {});
+  let rulesEditMode = false;
+  let rulesDraft = null;
+
+  DR.load = async function (force) {
+    if (BP.state.dataRules && !force) return BP.state.dataRules;
+    const res = await BP.api('/api/data-rules');
+    BP.state.dataRules = res;
+    return res;
+  };
+
+  DR.save = async function (markdown) {
+    const res = await BP.api('/api/data-rules', { markdown }, { method: 'PUT' });
+    BP.state.dataRules = res;
+    return res;
+  };
+
+  DR.appendRule = function (markdown) {
+    const base = String(markdown || '').replace(/\s*$/, '');
+    return base + '\n\n' + RULE_TEMPLATE;
+  };
+
+  function rulesMetaLine(res) {
+    const hash = String(res.sha256 || '').slice(0, 12);
+    const when = res.updatedAt ? new Date(res.updatedAt).toLocaleString() : 'not saved';
+    return `${res.file || 'DATA_RULES.md'} · ${res.bytes || 0} bytes · sha256:${hash} · ${when}`;
+  }
+
+  F.openDataRules = function () {
+    drawerTab = 'rules';
+    updateDrawerTabs();
+    document.getElementById('flow-drawer').classList.remove('collapsed');
+    F.renderDrawer();
+  };
+
+  F.renderDataRules = async function () {
+    const body = document.getElementById('flow-drawer-body');
+    if (!body) return;
+    body.innerHTML = '<div class="empty">Loading global data rules…</div>';
+    let res;
+    try {
+      res = await DR.load(false);
+    } catch (e) {
+      if (drawerTab === 'rules') body.innerHTML = `<div class="empty">Could not load data rules: ${U.esc(e.message)}</div>`;
+      return;
+    }
+    if (drawerTab !== 'rules') return;
+    if (rulesEditMode) {
+      const draft = rulesDraft != null ? rulesDraft : (res.markdown || '');
+      body.innerHTML = `<div style="padding:10px 14px">
+        <div class="row" style="margin-bottom:8px;gap:8px;align-items:center">
+          <div><b>Edit Global Data Rules</b><div class="hint">${U.esc(rulesMetaLine(res))}</div></div>
+          <div class="grow"></div>
+          <button class="btn sm" id="dr-cancel">Cancel</button>
+          <button class="btn sm primary" id="dr-save">Save</button>
+        </div>
+        <textarea id="dr-editor" class="inp mono" spellcheck="false" style="width:100%;min-height:340px;resize:vertical;line-height:1.5">${U.esc(draft)}</textarea>
+      </div>`;
+      const editor = body.querySelector('#dr-editor');
+      body.querySelector('#dr-cancel').onclick = () => {
+        rulesEditMode = false;
+        rulesDraft = null;
+        F.renderDataRules();
+      };
+      body.querySelector('#dr-save').onclick = async () => {
+        const btn = body.querySelector('#dr-save');
+        btn.disabled = true;
+        try {
+          const saved = await DR.save(editor.value);
+          rulesEditMode = false;
+          rulesDraft = null;
+          BP.toast('Data rules saved');
+          F.renderDataRules();
+          if (BP.blueprint && BP.blueprint.generateFiles) BP.blueprint.generateFiles();
+          return saved;
+        } catch (e) {
+          BP.toast('Save failed: ' + e.message, true);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      editor.focus();
+      return;
+    }
+    body.innerHTML = `<div style="padding:10px 14px">
+      <div class="row" style="margin-bottom:8px;gap:8px;align-items:center">
+        <div>
+          <b>Global Data Rules</b>
+          <div class="hint">Applies to every project · ${U.esc(rulesMetaLine(res))}</div>
+        </div>
+        <div class="grow"></div>
+        <button class="btn sm" id="dr-reload" title="Reload from disk">Reload</button>
+        <button class="btn sm" id="dr-add">+ Add rule</button>
+        <button class="btn sm" id="dr-edit">Edit</button>
+      </div>
+      <div class="md-preview">${BP.markdown(res.markdown || '')}</div>
+    </div>`;
+    body.querySelector('#dr-reload').onclick = async () => {
+      try { await DR.load(true); F.renderDataRules(); } catch (e) { BP.toast('Reload failed: ' + e.message, true); }
+    };
+    body.querySelector('#dr-edit').onclick = () => {
+      rulesDraft = res.markdown || '';
+      rulesEditMode = true;
+      F.renderDataRules();
+    };
+    body.querySelector('#dr-add').onclick = () => {
+      rulesDraft = DR.appendRule(res.markdown || '');
+      rulesEditMode = true;
+      F.renderDataRules();
+    };
+  };
+
   F.renderDrawer = function () {
     const body = document.getElementById('flow-drawer-body');
     if (!body) return;
+    if (drawerTab === 'rules') {
+      F.renderDataRules();
+      return;
+    }
     if (drawerTab === 'code') {
       body.innerHTML = `<pre class="code">${U.esc(generatedCode || F.fallbackCode())}</pre>`;
     } else if (drawerTab === 'mermaid') {
@@ -1528,6 +1653,7 @@
     document.getElementById('btn-flow-arrange').onclick = F.autoArrange;
     document.getElementById('btn-flow-validate').onclick = F.validatePipeline;
     document.getElementById('btn-flow-profile').onclick = F.profilePipeline;
+    document.getElementById('btn-flow-rules').onclick = F.openDataRules;
     document.getElementById('btn-flow-refresh').onclick = () => { F.clearGeneratedCode(); F.refreshCode(); };
     document.getElementById('btn-flow-run').onclick = F.runPipeline;
     document.getElementById('btn-flow-copy').onclick = () => {

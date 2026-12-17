@@ -727,7 +727,10 @@
   BP.api = async function (path, body, opts) {
     opts = opts || {};
     const url = S.engine.base + path;
-    const init = body === undefined ? { method: 'GET' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const method = opts.method || (body === undefined ? 'GET' : 'POST');
+    const init = body === undefined
+      ? { method }
+      : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
     const res = await fetch(url, init);
     if (opts.blob) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.blob(); }
     let data = null;

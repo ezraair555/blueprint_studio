@@ -63,6 +63,7 @@ from .review import (
 from .theme.extract import extract_theme
 from .theme.markdown import parse_theme_markdown, render_theme_markdown
 from . import airflow as airflow_engine
+from . import data_rules as data_rules_engine
 from . import workbench as workbench_engine
 from .workflow import (
     apply_ai_answers,
@@ -287,7 +288,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
         if origin and self._origin_matches_host(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Credentials", "true")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
     def _send_bytes(
@@ -407,7 +408,7 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     return
 
             if (
-                path == "/api" or path.startswith(("/api/", "/files/", "/workflow-files/", "/import-files/", "/blueprint-files/"))
+                path == "/api" or path.startswith(("/api/", "/files/", "/workflow-files/", "/import-files/", "/blueprint-files/", "/airflow-files/"))
             ) and not self._is_authenticated():
                 self._send_error_json("Authentication required", HTTPStatus.UNAUTHORIZED)
                 return
@@ -418,6 +419,12 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                         "version": __version__,
                         "capabilities": capabilities(),
                     }
+                )
+                return
+
+            if path == "/api/data-rules":
+                self._send_json(
+                    data_rules_engine.read_data_rules(self.server.workspace_dir)
                 )
                 return
 
@@ -623,6 +630,35 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 
+    def do_PUT(self) -> None:
+        if not self._check_origin():
+            return
+        if not self._is_authenticated():
+            self._send_error_json("Authentication required", HTTPStatus.UNAUTHORIZED)
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        try:
+            body = self._read_json_body()
+            if path == "/api/data-rules":
+                try:
+                    payload = data_rules_engine.save_data_rules(
+                        body.get("markdown"),
+                        self.server.workspace_dir,
+                    )
+                except ValueError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(payload)
+                return
+            self._send_error_json("Not found", HTTPStatus.NOT_FOUND)
+        except _PayloadTooLargeError as exc:
+            self._send_error_json(str(exc), HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+        except Exception as exc:  # pragma: no cover - defensive server guard
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
     def do_POST(self) -> None:
         if not self._check_origin():
             return
@@ -637,7 +673,16 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
 
             if path == "/api/generate":
                 bp = normalize_blueprint(body.get("blueprint") or body)
-                self._send_json({"files": generate_artifacts(bp)})
+                self._send_json(
+                    {
+                        "files": generate_artifacts(
+                            bp,
+                            data_rules_markdown=data_rules_engine.read_data_rules(
+                                self.server.workspace_dir
+                            )["markdown"],
+                        )
+                    }
+                )
                 return
 
             if path == "/api/render":
@@ -936,7 +981,14 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                 if wf_dir is None:
                     self._send_error_json("Invalid blueprint slug", HTTPStatus.BAD_REQUEST)
                     return
-                res = prepare_workflow(bp, wf_dir, base_dir=self.server.workspace_dir)
+                res = prepare_workflow(
+                    bp,
+                    wf_dir,
+                    base_dir=self.server.workspace_dir,
+                    data_rules_markdown=data_rules_engine.read_data_rules(
+                        self.server.workspace_dir
+                    )["markdown"],
+                )
                 self._send_json(
                     {
                         "ok": True,
@@ -1612,7 +1664,13 @@ class BlueprintStudioHandler(BaseHTTPRequestHandler):
                     return
                 bp = normalize_blueprint(bp_raw)
                 slug = slugify(bp["meta"]["slug"])
-                zbytes = build_bundle_zip(bp, base_dir=self.server.workspace_dir)
+                zbytes = build_bundle_zip(
+                    bp,
+                    base_dir=self.server.workspace_dir,
+                    data_rules_markdown=data_rules_engine.read_data_rules(
+                        self.server.workspace_dir
+                    )["markdown"],
+                )
                 self._send_bytes(
                     zbytes,
                     "application/zip",

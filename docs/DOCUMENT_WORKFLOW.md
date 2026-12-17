@@ -1,5 +1,7 @@
 # Blueprint Studio — Local Document Workflow
 
+> **Template-first overview:** For the full 6-stage lifecycle (Foundation → Workbench → Linking → Theme → Blueprint + Workflow → Airflow), start with [End-to-End Process](END_TO_END_PROCESS.md).
+
 Blueprint Studio separates **layout design**, **data computation**, **theme styling**, and **AI narrative drafting** into one reproducible local loop. Every document run produces exact artifacts and SHA-256 manifests so a monthly deck, report, or workbook can be regenerated or verified without guessing what changed.
 
 ## The End-to-End Loop
@@ -101,10 +103,10 @@ python pipeline.py --out output/datasets --param report_period=2026-12
 #    then writes ai_answers.json matching ai_answers.template.json.
 
 # 3. Render final documents with AI answers applied
-python build_all.py
-  --out output
-  --formats pdf,pptx,docx,xlsx,html,markdown
-  --param report_period=2026-12
+python build_all.py 
+  --out output 
+  --formats pdf,pptx,docx,xlsx,html,markdown 
+  --param report_period=2026-12 
   --ai-answers ai_answers.json
 
 # 4. Verify every prepared input and rendered output against SHA-256 manifests

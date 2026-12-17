@@ -261,13 +261,15 @@ def _slots_from_pptx(raw: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                 if is_ole:
                     slots.append(_slot(seq, page, "visual", name=name or "Embedded object",
                                        legacy="embedded object (think-cell/OLE)",
-                                       bbox=_bbox(x, y, w, h), meta={"ole": True},
+                                       bbox=_bbox(x, y, w, h),
+                                       meta={"ole": True, "shape_id": getattr(shp, "shape_id", None), "shape_name": name},
                                        page_label=f"Slide {page}"))
                     continue
                 if has_chart:
                     slots.append(_slot(seq, page, "visual", name=name or "Chart",
                                        legacy="chart", bbox=_bbox(x, y, w, h),
-                                       meta={"chart": True}, page_label=f"Slide {page}"))
+                                       meta={"chart": True, "shape_id": getattr(shp, "shape_id", None), "shape_name": name},
+                                       page_label=f"Slide {page}"))
                     continue
                 if has_table:
                     tbl = shp.table
@@ -277,13 +279,15 @@ def _slots_from_pptx(raw: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                                        legacy=f"{len(rows)}×{cols} table",
                                        bbox=_bbox(x, y, w, h),
                                        meta={"rows": len(rows), "cols": cols,
-                                             "preview": rows[:5]},
+                                             "preview": rows[:5],
+                                             "shape_id": getattr(shp, "shape_id", None), "shape_name": name},
                                        page_label=f"Slide {page}"))
                     continue
                 if stype == MSO_SHAPE_TYPE.PICTURE:
                     slots.append(_slot(seq, page, "visual", name=name or "Picture",
                                        legacy="image", bbox=_bbox(x, y, w, h),
-                                       meta={"image": True}, page_label=f"Slide {page}"))
+                                       meta={"image": True, "shape_id": getattr(shp, "shape_id", None), "shape_name": name},
+                                       page_label=f"Slide {page}"))
                     continue
                 tf = getattr(shp, "text_frame", None)
                 text = ""
@@ -304,6 +308,9 @@ def _slots_from_pptx(raw: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                 if verdict is None:
                     continue
                 kind, meta = verdict
+                meta = dict(meta)
+                meta["shape_id"] = getattr(shp, "shape_id", None)
+                meta["shape_name"] = name
                 legacy = " ".join(text.split())[:400]
                 page_slots.append(_slot(seq, page, kind, name=name or legacy[:40],
                                         legacy=legacy, bbox=_bbox(x, y, w, h), meta=meta,
@@ -411,7 +418,7 @@ def _slots_from_docx(raw: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     seq: dict[str, int] = {}
     slots: list[dict[str, Any]] = []
 
-    for para in doc.paragraphs:
+    for p_idx, para in enumerate(doc.paragraphs):
         text = " ".join(str(para.text or "").split())
         if not text:
             continue
@@ -421,6 +428,8 @@ def _slots_from_docx(raw: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         verdict = _classify_text(text)
         if verdict:
             kind, meta = verdict
+            meta = dict(meta)
+            meta["paragraph_index"] = p_idx
             slots.append(_slot(seq, 1, kind, name=style or text[:40], legacy=text[:400],
                                bbox=_bbox(left, y, content_w, est_h), meta=meta,
                                page_label="Document"))
@@ -431,13 +440,13 @@ def _slots_from_docx(raw: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         if y > page_h - 72:
             y = 72.0
 
-    for table in doc.tables:
+    for t_idx, table in enumerate(doc.tables):
         rows = [[(" ".join(str(c.text or "").split())) for c in r.cells] for r in table.rows]
         cols = max((len(r) for r in rows), default=0)
         slots.append(_slot(seq, 1, "table", name="Table",
                            legacy=f"{len(rows)}×{cols} table",
                            bbox=_bbox(left, 72, content_w, max(24, len(rows) * 22)),
-                           meta={"rows": len(rows), "cols": cols, "preview": rows[:5]},
+                           meta={"rows": len(rows), "cols": cols, "preview": rows[:5], "table_index": t_idx},
                            page_label="Document"))
 
     for rel in getattr(doc.part, "rels", {}).values():
@@ -673,6 +682,11 @@ def ingest_template(
     except Exception as exc:  # a theme is optional; never block intake
         theme_report = [f"Theme extraction skipped: {exc}"]
         theme = {}
+    # Stage 4 (optional theming): preserve extracted theme reference on disk, but never stamp
+    # an extracted logo over the imported document layout during intake.
+    if isinstance(theme, dict) and theme.get("logo"):
+        theme = dict(theme)
+        theme.pop("logo", None)
     norm_theme = normalize_theme(theme) if theme else normalize_theme({"name": _pretty(name_hint or name)})
     theme_path = root / "theme.yaml"
     theme_path.write_text(
@@ -2680,6 +2694,8 @@ def build_project(
     answers: dict[str, Any] | None = None,
     formats: list[str] | None = None,
     params: dict[str, Any] | None = None,
+    strict: bool = False,
+    prefer_refill: bool = True,
 ) -> dict[str, Any]:
     """Run every slot, bake results into the blueprint, substitute params, write blueprint.md."""
     manifest = load_manifest(workspace_dir, slug)
@@ -2724,19 +2740,70 @@ def build_project(
                     result["display"] = text
     baked = _bake_values(bp, manifest, values, slug)
 
+    # Wire global data rules into Workbench project directory
+    try:
+        from .data_rules import read_data_rules
+        rules_info = read_data_rules(workspace_dir)
+        rules_md = str(rules_info.get("markdown") or "").strip()
+        if rules_md:
+            (root / "DATA_RULES.md").write_text(rules_md, encoding="utf-8")
+            manifest.setdefault("files", {})["data_rules"] = _rel(workspace_dir, root / "DATA_RULES.md")
+    except Exception:
+        pass
+
+    build_errors: list[str] = []
+    refill_reports: dict[str, Any] = {}
     if formats:
-        try:
-            from .render import render_format
-            render_bp = normalize_blueprint(copy.deepcopy(bp))
-            pmap = build_param_map(render_bp, eff_params)
-            render_bp = substitute_blueprint_texts(render_bp, pmap)
-            out_dir = root / "output"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            for fmt in formats:
-                render_format(fmt, render_bp, out_dir, base_dir=Path(workspace_dir).resolve(),
+        from .refill import SUPPORTED_REFILL_FORMATS, refill_template
+        from .render import render_format
+
+        out_dir = root / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        src_kind = str(manifest.get("source_kind") or "").lower().lstrip(".")
+        tpl_master = root / "template" / f"template_master.{src_kind}" if src_kind else None
+        can_refill_native = (
+            prefer_refill
+            and src_kind in SUPPORTED_REFILL_FORMATS
+            and tpl_master is not None
+            and tpl_master.exists()
+        )
+
+        render_bp = None
+        for fmt in formats:
+            fmt_l = str(fmt or "").strip().lower().lstrip(".")
+            if can_refill_native and fmt_l == src_kind:
+                try:
+                    out_path = out_dir / f"{slug}.{fmt_l}"
+                    rep = refill_template(
+                        tpl_master,
+                        out_path,
+                        manifest.get("slots") or [],
+                        values,
+                        project_root=root,
+                        strict=strict,
+                    )
+                    refill_reports[fmt_l] = rep
+                    if not rep.get("ok"):
+                        build_errors.extend(rep.get("errors") or [f"Refill failed for {fmt_l}"])
+                except Exception as exc:
+                    build_errors.append(f"Refill error ({fmt_l}): {exc}")
+                continue
+            try:
+                if render_bp is None:
+                    render_bp = normalize_blueprint(copy.deepcopy(bp))
+                    pmap = build_param_map(render_bp, eff_params)
+                    render_bp = substitute_blueprint_texts(render_bp, pmap)
+                render_format(fmt_l, render_bp, out_dir, base_dir=Path(workspace_dir).resolve(),
                               log=[])
-        except Exception as exc:
-            manifest.setdefault("report", {})["render_error"] = str(exc)
+            except Exception as exc:
+                build_errors.append(f"Render error ({fmt_l}): {exc}")
+
+        if refill_reports:
+            manifest.setdefault("report", {})["refill"] = refill_reports
+        if build_errors:
+            manifest.setdefault("report", {})["render_error"] = "; ".join(build_errors)
+        else:
+            manifest.setdefault("report", {}).pop("render_error", None)
 
     blueprint_path.write_text(json.dumps(bp, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -2762,13 +2829,15 @@ def build_project(
     md_path = root / "blueprint.md"
     md_path.write_text(markdown, encoding="utf-8")
 
-    manifest["status"] = "built"
+    manifest["status"] = "failed" if build_errors else "built"
     manifest["built_at"] = _now()
     manifest.setdefault("report", {})["baked_nodes"] = baked
     manifest["report"]["unlinked"] = unlinked
     save_manifest(workspace_dir, manifest)
     return {
-        "ok": True,
+        "ok": len(build_errors) == 0,
+        **({"error": "; ".join(build_errors), "errors": build_errors} if build_errors else {}),
+        **({"refill": refill_reports} if refill_reports else {}),
         "action": "workbench_build",
         "project_id": slug,
         "manifest": manifest,

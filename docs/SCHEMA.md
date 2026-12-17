@@ -1,5 +1,7 @@
 # Blueprint Studio — Data Contract (v2)
 
+> **2026-12-16 End-to-End additions:** Dual parameter syntax (`{{param}}` and `${param}`) with typed coercion (`month`, `date`, `int`, `float`, `bool`, `string`, `list`, `required`, `allowed`); tidy-long declarative bindings (`source`/`dataset`, `filter`, `period`, `measure`/`column`, `aggregate`/`agg` including `weighted_mean` & `latest`, `series_col`, structured `format`, `fallback`, narrative `{placeholder}`); `pivot`/`unpivot` & multi-column `unique` grain validation; first-class `external_sources[]` (Python/SQL scripts with provenance); and in-place OOXML refill (`engine/blueprint_studio/refill/`).
+
 This is the single contract between the **Studio** (browser UI in `studio/`) and the
 **Engine** (Python package in `engine/blueprint_studio`). Both sides MUST follow it.
 

@@ -1,6 +1,8 @@
 # Portable Apache Airflow Integration
 
-Status: implemented 2026-12-16. Contract version `blueprint-studio/airflow/1`.
+Status: implemented 2026-12-16; hardened with canonical `build_all.py` (no wrapper overwrite), intact `workflow_manifest.json`, registered `external_sources` execution, `prev_month`/`month_end` macros, timezone-aware `start_date`, cron validation, fail-loudly task kinds (`branch`/`sensor`/`python`/`notify`/`publish`), secret redaction, `/airflow-files/` token auth, and `blueprint_studio.agent` CLI commands (`airflow-profiles`, `airflow-validate`, `airflow-bundle`). Contract version `blueprint-studio/airflow/1`.
+
+> **End-to-end lifecycle:** Airflow is Stage 6 of the [Blueprint Studio End-to-End Process](END_TO_END_PROCESS.md) (`data_scripts -> publish_datasets -> blueprint_workflow -> verify -> deliver`).
 
 ## Why
 

@@ -64,16 +64,18 @@ version history, and reusable templates all share one `blueprint.json`.
 - **Windows:** `powershell -ExecutionPolicy Bypass -File .\launchers\Start-BlueprintStudio.ps1` → `http://127.0.0.1:8050`
 - **Start from:** blank, PPTX/DOCX/PDF/HTML/XLSX/CSV, Figma `.fig`/`.svg`, or Figma URL + token
 - **Build:** `pipeline.py` for data, `build_all.py` for documents, `BLUEPRINT.md` / `AGENT_RUNBOOK.md` for agents
-- **Guide:** [Local Document Studio](docs/LOCAL_DOCUMENT_STUDIO.md)
+- **Guide:** [End-to-End Process](docs/END_TO_END_PROCESS.md) · [Document Workflow](docs/DOCUMENT_WORKFLOW.md)
 
 ## Documentation
 
 New to Blueprint Studio? Start with the guided path:
 
 - **[Documentation index](docs/README.md)** — the full learning path and file map.
+- **[End-to-End Process](docs/END_TO_END_PROCESS.md)** — the 6-stage process from tidy-long data scripts and Workbench intake through declarative linking, optional theming, parameterized workflows, and Airflow scheduling.
 - **[Getting Started](docs/GETTING_STARTED.md)** — install, open the Studio, and build a first project.
+- **[Workbench](docs/WORKBENCH.md)** — template-first intake: load an existing PPTX/DOCX/XLSX/PDF, inventory elements, and wire slots to datasets.
 - **[Document Workflow](docs/DOCUMENT_WORKFLOW.md)** — Design + Data Flow + Themes -> `Prepare Agent Workflow` -> `pipeline.py` -> `ai_answers.json` -> `build_all.py` -> verified final documents.
-- **[Local Document Studio](docs/LOCAL_DOCUMENT_STUDIO.md)** — start here for the integrated local workflow.
+- **[Portable Apache Airflow](docs/AIRFLOW.md)** — schedule data scripts, workflow builds, verification, and delivery across any Airflow environment.
 - **[Figma Import](docs/FIGMA_IMPORT.md)** — start from a `.fig`, `.svg`, or Figma URL and continue in Design, Data Flow, Themes, and Blueprint & Build.
 - **[Trust, Metrics & QA](docs/TRUST_AND_QA.md)** — certified metrics, lineage, evidence-bound narratives, document QA, review history, scenarios, and templates.
 - **[Import & Editing Fidelity](docs/IMPORT_EDITING.md)** — format-by-format matrix of what imports cleanly, what is approximated, and how to save tabular uploads as Data Flow sources.
@@ -87,7 +89,7 @@ New to Blueprint Studio? Start with the guided path:
 - **[Bundle Governance](docs/GOVERNANCE.md)** — workspace constitution, dependency-ordered tasks, and the pre-flight checklist gate.
 - **[Local Windows Guide](docs/LOCAL_WINDOWS.md)** — PowerShell launcher on port `8050` with `.venv` management, PID/log handling, and status/stop commands.
 
-The one-slide starter project is at [`examples/templates/executive-kpi-brief.blueprint.json`](examples/templates/executive-kpi-brief.blueprint.json).
+The flagship starter project is at [`examples/workforce.blueprint.json`](examples/workforce.blueprint.json).
 
 ## Quick Start (Windows & Ubuntu / Linux)
 

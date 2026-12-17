@@ -895,3 +895,4 @@ def test_source_warnings_for_http_sql_parameterized_missing_and_outside_deps(tmp
     zbytes = build_bundle_zip(bp, base_dir=base_dir)
     with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
         assert not any("outside_secret" in name for name in zf.namelist())
+

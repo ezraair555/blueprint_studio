@@ -18,7 +18,7 @@
   "params": [
     {
       "name": "report_month",
-      "type": "string",
+      "type": "month",
       "default": "2026-11",
       "description": "Reporting period (YYYY-MM)"
     },
@@ -836,7 +836,7 @@
         "y": 120,
         "note": "Filter by minimum tenure parameter",
         "config": {
-          "where": "tenure_years >= ${min_tenure}"
+          "where": "tenure_years >= ${min_tenure} AND month <= '${report_month}'"
         }
       },
       {

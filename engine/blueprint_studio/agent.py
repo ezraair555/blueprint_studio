@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from . import SCHEMA_ID, __version__
+from . import data_rules as data_rules_engine
 from .bind import apply_bindings
 from .blocks import insert_block, list_blocks, save_block
 from .dataflow_infer import infer_dataflow as _infer_dataflow
@@ -405,13 +406,14 @@ def _validate_loaded(
     }
 
 
-def describe() -> dict[str, Any]:
+def describe(workspace_dir: str | Path | None = None) -> dict[str, Any]:
     """Return the agent-facing capability and action catalog."""
     return {
         "ok": True,
         "name": "blueprint_studio",
         "version": __version__,
         "schema": SCHEMA_ID,
+        "dataRules": data_rules_engine.read_data_rules(workspace_dir, create=False),
         "capabilities": capabilities(),
         "formats": list(ALL_FORMATS),
         "roles": {k: sorted(v) for k, v in ROLE_FORMATS.items()},
@@ -520,12 +522,23 @@ def manifest() -> dict[str, Any]:
     }
 
 
-def inspect(source: str | Path | dict[str, Any]) -> dict[str, Any]:
+def inspect(
+    source: str | Path | dict[str, Any],
+    *,
+    workspace_dir: str | Path | None = None,
+) -> dict[str, Any]:
     """Summarize a blueprint without running its pipeline."""
     try:
         bp, path = _load_source(source)
         summary = _blueprint_summary(bp)
-        summary.update({"ok": True, "action": "inspect", "path": str(path) if path else None})
+        summary.update(
+            {
+                "ok": True,
+                "action": "inspect",
+                "path": str(path) if path else None,
+                "dataRules": data_rules_engine.read_data_rules(workspace_dir, create=False),
+            }
+        )
         return summary
     except Exception as exc:
         return _error("inspect", exc)
@@ -744,6 +757,7 @@ def pipeline_profile(
     sample_rows: int = 5,
     scan_rows: int = 100_000,
     max_columns: int = 200,
+    workspace_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run the pipeline and profile each published dataset.
 
@@ -761,6 +775,7 @@ def pipeline_profile(
                 "datasetCount": 0,
                 "totals": {"datasets": 0, "rows": 0, "columns": 0},
                 "log": ["Pipeline is empty; nothing to profile."],
+                "dataRules": data_rules_engine.read_data_rules(workspace_dir, create=False),
             }
         res = execute_pipeline(bp, params=dict(params or {}), base_dir=root)
         profiles = profile_datasets(
@@ -781,6 +796,7 @@ def pipeline_profile(
             "datasetCount": len(profiles),
             "totals": totals,
             "log": res.log,
+            "dataRules": data_rules_engine.read_data_rules(workspace_dir, create=False),
         }
     except Exception as exc:
         return _error("pipeline_profile", exc)
@@ -840,6 +856,7 @@ def bundle(
     strict: bool = True,
     constitution: str | Path | None = None,
     base_dir: str | Path | None = None,
+    workspace_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Generate a self-contained bundle directory or zip.
 
@@ -869,11 +886,27 @@ def bundle(
         effective_base = base_dir if base_dir is not None else (src_path.parent if src_path is not None else None)
         out_dir = Path(out).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
+        rules_markdown = data_rules_engine.read_data_rules(workspace_dir, create=False)["markdown"]
         if zip:
             target = out_dir / f"{bp['meta']['slug']}.zip"
-            target.write_bytes(build_bundle_zip(bp, constitution=info, strict=False, base_dir=effective_base))
+            target.write_bytes(
+                build_bundle_zip(
+                    bp,
+                    constitution=info,
+                    strict=False,
+                    base_dir=effective_base,
+                    data_rules_markdown=rules_markdown,
+                )
+            )
         else:
-            target = build_bundle_dir(bp, out_dir, constitution=info, strict=False, base_dir=effective_base)
+            target = build_bundle_dir(
+                bp,
+                out_dir,
+                constitution=info,
+                strict=False,
+                base_dir=effective_base,
+                data_rules_markdown=rules_markdown,
+            )
         tasks_result = build_tasks(bp, constitution=info)
         return {
             "ok": True,
@@ -933,10 +966,17 @@ def workflow_prepare(
     out: str | Path,
     constitution: str | Path | None = None,
     base_dir: str | Path | None = None,
+    data_rules_markdown: str | None = None,
 ) -> dict[str, Any]:
     """Prepare a portable workflow directory with prompts, runbook, and manifest."""
     try:
-        res = _prepare_workflow(source, out, constitution=constitution, base_dir=base_dir)
+        res = _prepare_workflow(
+            source,
+            out,
+            constitution=constitution,
+            base_dir=base_dir,
+            data_rules_markdown=data_rules_markdown,
+        )
         return {
             "ok": True,
             "action": "workflow_prepare",
@@ -1430,7 +1470,7 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
     """Dispatch a single agent action and return a structured result."""
     try:
         if action == "describe":
-            return describe()
+            return describe(workspace_dir=kwargs.get("workspace_dir"))
         if action == "manifest":
             return manifest()
         if action == "brief_validate":
@@ -1446,7 +1486,10 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 base_dir=kwargs.get("base_dir"),
             )
         if action == "inspect":
-            return inspect(kwargs["blueprint"])
+            return inspect(
+                kwargs["blueprint"],
+                workspace_dir=kwargs.get("workspace_dir"),
+            )
         if action == "validate":
             return validate(kwargs["blueprint"])
         if action == "tasks":
@@ -1476,6 +1519,7 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 sample_rows=int(kwargs.get("sample_rows", 5)),
                 scan_rows=int(kwargs.get("scan_rows", 100_000)),
                 max_columns=int(kwargs.get("max_columns", 200)),
+                workspace_dir=kwargs.get("workspace_dir"),
             )
         if action == "dryrun":
             return dryrun(
@@ -1493,6 +1537,7 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 strict=bool(kwargs.get("strict", True)),
                 constitution=kwargs.get("constitution"),
                 base_dir=kwargs.get("base_dir"),
+                workspace_dir=kwargs.get("workspace_dir"),
             )
         if action == "save":
             return save(
@@ -1506,6 +1551,7 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 out=kwargs["out"],
                 constitution=kwargs.get("constitution"),
                 base_dir=kwargs.get("base_dir"),
+                data_rules_markdown=kwargs.get("data_rules_markdown"),
             )
         if action == "workflow_run":
             return workflow_run(
@@ -1639,6 +1685,22 @@ def run(action: str, **kwargs: Any) -> dict[str, Any]:
                 overwrite=bool(kwargs.get("overwrite", False)),
                 link_metrics=bool(kwargs.get("link_metrics", True)),
             )
+        if action == "airflow_profiles":
+            from . import airflow as af
+            ws = Path(kwargs.get("workspace_dir") or "workspace").resolve()
+            return af.list_profiles(ws)
+        if action == "airflow_validate":
+            from . import airflow as af
+            bp_obj = load_blueprint(kwargs["blueprint"])
+            ws = Path(kwargs.get("workspace_dir") or "workspace").resolve()
+            prof = af.get_profile(ws, kwargs.get("profile_id"))
+            gen = af.generate_dag_code(bp_obj, prof)
+            return {"ok": True, "action": "airflow_validate", "dag_id": gen["dag_id"], "schedule": gen["config"]["schedule"], "timezone": gen["config"]["timezone"], "ast_ok": True}
+        if action == "airflow_bundle":
+            from . import airflow as af
+            bp_obj = load_blueprint(kwargs["blueprint"])
+            ws = Path(kwargs.get("workspace_dir") or "workspace").resolve()
+            return af.build_airflow_bundle(ws, bp_obj, profile_id=kwargs.get("profile_id"))
         raise ValueError(f"Unknown action {action!r}; expected one of {', '.join(ACTION_NAMES)}")
     except KeyError as exc:
         return _error(action, ValueError(f"Missing required argument: {exc.args[0]}"))
@@ -1955,6 +2017,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_inf.add_argument("--overwrite", action="store_true", help="Replace existing bind links")
     p_inf.add_argument("--no-metrics", action="store_true", help="Skip adding certified metrics for slide text numbers")
     p_inf.set_defaults(action="infer_dataflow")
+
+    p_afp = sub.add_parser("airflow-profiles", aliases=["airflow_profiles"], parents=[common], help="List configured Airflow profiles (secrets masked).")
+    p_afp.add_argument("--workspace", default="workspace", help="Workspace directory")
+    p_afp.set_defaults(action="airflow_profiles")
+
+    p_afv = sub.add_parser("airflow-validate", aliases=["airflow_validate"], parents=[common], help="Generate and AST-validate the Airflow DAG for a blueprint.")
+    p_afv.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_afv.add_argument("--workspace", default="workspace", help="Workspace directory")
+    p_afv.add_argument("--profile", default=None, help="Airflow profile ID")
+    p_afv.set_defaults(action="airflow_validate")
+
+    p_afb = sub.add_parser("airflow-bundle", aliases=["airflow_bundle"], parents=[common], help="Build a portable Airflow bundle ZIP for a blueprint.")
+    p_afb.add_argument("blueprint", help="Path to *.blueprint.json")
+    p_afb.add_argument("--workspace", default="workspace", help="Workspace directory")
+    p_afb.add_argument("--profile", default=None, help="Airflow profile ID")
+    p_afb.set_defaults(action="airflow_bundle")
     return parser
 
 
@@ -1964,7 +2042,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     action = str(args.action)
     try:
         if action in {"describe", "manifest"}:
-            result = run(action)
+            result = run(
+                action,
+                workspace_dir=getattr(args, "workspace", None),
+            )
         elif action in {"brief-validate", "brief_validate"}:
             result = run(
                 "brief_validate",
@@ -1980,7 +2061,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 base_dir=args.base_dir,
             )
         elif action in {"inspect", "validate", "tasks", "checklist"}:
-            result = run(action, blueprint=args.blueprint, constitution=args.constitution)
+            result = run(
+                action,
+                blueprint=args.blueprint,
+                constitution=args.constitution,
+                workspace_dir=getattr(args, "workspace", None),
+            )
         elif action == "build":
             result = run(
                 action,
@@ -2007,6 +2093,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sample_rows=args.sample_rows,
                 scan_rows=args.scan_rows,
                 max_columns=args.columns,
+                workspace_dir=getattr(args, "workspace", None),
             )
         elif action == "dryrun":
             result = run(
@@ -2183,6 +2270,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result.pop("blueprint", None)
             elif result.get("ok") and args.out:
                 result.pop("blueprint", None)
+        elif action in {"airflow-profiles", "airflow_profiles"}:
+            result = run("airflow_profiles", workspace_dir=args.workspace)
+        elif action in {"airflow-validate", "airflow_validate"}:
+            result = run("airflow_validate", blueprint=args.blueprint, workspace_dir=args.workspace, profile_id=args.profile)
+        elif action in {"airflow-bundle", "airflow_bundle"}:
+            result = run("airflow_bundle", blueprint=args.blueprint, workspace_dir=args.workspace, profile_id=args.profile)
         else:  # pragma: no cover - argparse enforces choices
             raise ValueError(f"Unknown action {action!r}")
     except Exception as exc:

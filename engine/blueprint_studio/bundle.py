@@ -96,16 +96,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--blueprint", default=str(ROOT / "blueprint.json"), help="Path to blueprint.json")
     parser.add_argument("--out", default=str(ROOT / "output"), help="Output directory")
     parser.add_argument("--formats", default=",".join(DEFAULT_FORMATS), help="Comma-separated formats")
+    parser.add_argument("--params", default="", help="JSON dict of parameter overrides")
     parser.add_argument("--param", action="append", default=[], help="Override parameter (key=value)")
     parser.add_argument("--ai-answers", default=None, help="Path to ai_answers.json to apply before binding")
-    parser.add_argument("--no-pipeline", action="store_true", help="Skip ELT pipeline execution")
+    parser.add_argument("--no-pipeline", "--skip-pipeline", dest="no_pipeline", action="store_true", help="Skip ELT pipeline execution")
+    parser.add_argument("--datasets-dir", default=None, help="Optional directory of precomputed Parquet/CSV datasets")
     args = parser.parse_args(argv)
 
     bp_path = Path(args.blueprint).resolve()
     bp = load_blueprint(bp_path)
     bp_sha256 = _sha256_json(bp)
     theme_sha256 = _sha256_json(bp.get("theme") or {{}})
-    overrides = parse_params(args.param)
+    overrides: dict[str, object] = {{}}
+    if args.params:
+        parsed_json = json.loads(args.params)
+        if isinstance(parsed_json, dict):
+            overrides.update(parsed_json)
+    overrides.update(parse_params(args.param))
     log: list[str] = []
     datasets = {{}}
     ai_report = None
@@ -117,7 +124,8 @@ def main(argv: list[str] | None = None) -> int:
             f"[ai] applied {{ai_report['applied_count']}}/{{ai_report['total_prompts']}} answers"
         )
 
-    formats = [f.strip().lower() for f in args.formats.split(",") if f.strip()]
+    _FMT_ALIASES = {{"md": "markdown"}}
+    formats = [_FMT_ALIASES.get(f.strip().lower(), f.strip().lower()) for f in args.formats.split(",") if f.strip()]
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     resolved_bp_path = save_json(out_dir / "resolved_blueprint.json", bp).resolve()
@@ -128,13 +136,23 @@ def main(argv: list[str] | None = None) -> int:
         }}
     }}
 
-    if not args.no_pipeline and (bp.get("pipeline") or {{}}).get("nodes"):
+    if args.datasets_dir:
+        import pandas as pd
+        ds_root = Path(args.datasets_dir).resolve()
+        if ds_root.exists():
+            for fp in sorted(ds_root.iterdir()):
+                if fp.suffix.lower() == ".parquet":
+                    datasets[fp.stem] = pd.read_parquet(fp)
+                elif fp.suffix.lower() == ".csv":
+                    datasets[fp.stem] = pd.read_csv(fp)
+            log.append(f"[build_all] loaded {{len(datasets)}} precomputed dataset(s) from {{ds_root}}")
+    if not args.no_pipeline and ((bp.get("pipeline") or {{}}).get("nodes") or bp.get("external_sources") or bp.get("externalSources")):
         res = run_pipeline(bp, params=overrides, base_dir=ROOT)
-        datasets = res.datasets
+        datasets.update(res.datasets)
         log.extend(res.log)
 
     bound_bp = apply_bindings(bp, datasets=datasets, param_overrides=overrides, log=log)
-    metric_values = compute_metrics(bp, datasets)
+    metric_values = compute_metrics(bp, datasets, param_overrides=overrides)
     metric_validation = validate_metrics(bp, datasets)
     qa_report = run_document_qa(bp, datasets=datasets)
 
@@ -381,6 +399,7 @@ def generate_artifacts(
     checklist_result: dict[str, Any] | None = None,
     sources: list[dict[str, Any]] | None = None,
     source_warnings: list[str] | None = None,
+    data_rules_markdown: str | None = None,
 ) -> dict[str, str]:
     """Generate text artifacts for ``/api/generate`` or a full bundle.
 
@@ -390,7 +409,9 @@ def generate_artifacts(
     """
     bp = normalize_blueprint(blueprint)
     artifacts = {
-        "BLUEPRINT.md": render_markdown(bp),
+        "BLUEPRINT.md": render_markdown(
+            bp, data_rules_markdown=data_rules_markdown
+        ),
         "THEME.md": render_theme_markdown(bp["theme"]),
         "pipeline.py": generate_pipeline_code(bp),
         "build_all.py": generate_build_all_py(bp),
@@ -403,7 +424,11 @@ def generate_artifacts(
         info, tasks_result, checklist_result = _governance_payload(bp, constitution)
     else:
         info = constitution if isinstance(constitution, dict) else load_constitution(constitution)
-    spec = render_markdown(bp, constitution=info)
+    spec = render_markdown(
+        bp,
+        constitution=info,
+        data_rules_markdown=data_rules_markdown,
+    )
     artifacts["BLUEPRINT.md"] = spec
     artifacts["spec.md"] = spec
     artifacts["constitution.md"] = str(info["text"])
@@ -443,6 +468,7 @@ def build_bundle_dir(
     strict: bool = False,
     constitution: dict[str, Any] | str | Path | None = None,
     base_dir: str | Path | None = None,
+    data_rules_markdown: str | None = None,
 ) -> Path:
     """Write an unpacked self-contained export bundle directory (SCHEMA §5)."""
     from .workflow import collect_blueprint_sources
@@ -477,6 +503,7 @@ def build_bundle_dir(
         checklist_result=checklist_result,
         sources=bundle_sources,
         source_warnings=source_warnings,
+        data_rules_markdown=data_rules_markdown,
     )
     for fname, content in artifacts.items():
         (root / fname).write_text(content, encoding="utf-8")
@@ -506,6 +533,7 @@ def build_bundle_zip(
     strict: bool = False,
     constitution: dict[str, Any] | str | Path | None = None,
     base_dir: str | Path | None = None,
+    data_rules_markdown: str | None = None,
 ) -> bytes:
     """Build an in-memory self-contained ``.zip`` export bundle (SCHEMA §5)."""
     from .workflow import collect_blueprint_sources
@@ -535,6 +563,7 @@ def build_bundle_zip(
         checklist_result=checklist_result,
         sources=bundle_sources,
         source_warnings=source_warnings,
+        data_rules_markdown=data_rules_markdown,
     )
 
     buf = io.BytesIO()

@@ -705,3 +705,4 @@ def test_xlsx_prevents_formula_injection(tmp_path: Path) -> None:
             if name.startswith("xl/worksheets/") and name.endswith(".xml"):
                 xml_text = zf.read(name).decode("utf-8")
                 assert "<f>" not in xml_text and "<f " not in xml_text
+

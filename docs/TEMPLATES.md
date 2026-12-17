@@ -2,7 +2,7 @@
 
 Copy these structures into your project, a README, or a handoff note. Replace bracketed values and delete what does not apply.
 
-For a working JSON starting point, open [`examples/templates/executive-kpi-brief.blueprint.json`](../examples/templates/executive-kpi-brief.blueprint.json).
+For a working JSON starting point, open [`examples/workforce.blueprint.json`](../examples/workforce.blueprint.json).
 
 ## 1. One-page project brief
 

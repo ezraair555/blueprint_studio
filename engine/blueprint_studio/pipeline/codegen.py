@@ -305,9 +305,12 @@ def _emit_node_function(
             how = "INNER"
         on = str(cfg.get("on") or "TRUE")
         lines.append(f"    on_clause = _sub({_py_repr(on)}, params)")
-        lines.append(
-            f"    sql = f'SELECT * FROM {in_names[0]} AS l {how} JOIN {in_names[1]} AS r ON {{on_clause}}'"
-        )
+        lines.append(f"    l_cols = [c[0] for c in con.execute('SELECT * FROM {in_names[0]} LIMIT 0').description]")
+        lines.append(f"    r_cols = [c[0] for c in con.execute('SELECT * FROM {in_names[1]} LIMIT 0').description]")
+        lines.append("    l_set = set(l_cols)")
+        lines.append("    r_extra = [f'r.\"{c}\"' for c in r_cols if c not in l_set]")
+        lines.append("    sel = ', '.join(['l.*'] + r_extra)")
+        lines.append(f"    sql = f'SELECT {{sel}} FROM {in_names[0]} AS l {how} JOIN {in_names[1]} AS r ON {{on_clause}}'")
         lines.append("    df = con.execute(sql).df()")
         lines.append(f"    log.append(f'[{name}] {how.lower()} join ({{len(df)}} rows)')")
         lines.append("    return df")
@@ -344,12 +347,51 @@ def _emit_node_function(
         keys = str(cfg.get("keys") or "").strip()
         lines.append(f"    keys = _sub({_py_repr(keys)}, params).strip()")
         lines.append("    if keys:")
-        lines.append(f"        sql = f'SELECT DISTINCT ON ({{keys}}) * FROM {in_names[0]}'")
+        order_by = str(cfg.get("orderBy") or cfg.get("order_by") or "").strip()
+        if order_by:
+            lines.append(f"        order_expr = _sub({_py_repr(order_by)}, params).strip()")
+            lines.append(f"        sql = f'SELECT DISTINCT ON ({{keys}}) * FROM {in_names[0]} ORDER BY {{keys}}, {{order_expr}}'")
+        else:
+            lines.append(f"        sql = f'SELECT DISTINCT ON ({{keys}}) * FROM {in_names[0]} ORDER BY {{keys}}'")
         lines.append("    else:")
         lines.append(f"        sql = 'SELECT DISTINCT * FROM {in_names[0]}'")
         lines.append("    df = con.execute(sql).df()")
         lines.append(f"    log.append(f'[{name}] dedupe ({{len(df)}} rows)')")
         lines.append("    return df")
+
+    elif kind == "transform" and op == "pivot":
+        if not in_names:
+            raise ValueError(f"Pivot node {name!r} requires an upstream input")
+        index_cols = cfg.get("index") or cfg.get("rows") or []
+        col_col = str(cfg.get("columns") or cfg.get("column") or "").strip()
+        val_col = str(cfg.get("values") or cfg.get("value") or "value").strip()
+        agg_fn = str(cfg.get("aggfunc") or cfg.get("agg") or "sum").strip().lower()
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append(f"    idx_cols = {_py_repr(index_cols)}")
+        lines.append("    if isinstance(idx_cols, str):")
+        lines.append("        idx_cols = [c.strip() for c in idx_cols.split(',') if c.strip()]")
+        lines.append(f"    piv = df.pivot_table(index=idx_cols or None, columns={_py_repr(col_col)}, values={_py_repr(val_col)}, aggfunc={_py_repr(agg_fn)}, sort=False).reset_index()")
+        lines.append("    piv.columns = [str(c) for c in piv.columns]")
+        lines.append(f"    log.append(f'[{name}] pivot ({{len(piv)}} rows)')")
+        lines.append("    return piv")
+
+    elif kind == "transform" and op == "unpivot":
+        if not in_names:
+            raise ValueError(f"Unpivot node {name!r} requires an upstream input")
+        id_vars = cfg.get("idVars") or cfg.get("id_vars") or []
+        value_vars = cfg.get("valueVars") or cfg.get("value_vars") or None
+        var_name = str(cfg.get("varName") or cfg.get("var_name") or "metric").strip()
+        value_name = str(cfg.get("valueName") or cfg.get("value_name") or "value").strip()
+        lines.append(f"    df = con.execute('SELECT * FROM {in_names[0]}').df()")
+        lines.append(f"    id_vars = {_py_repr(id_vars)}")
+        lines.append("    if isinstance(id_vars, str):")
+        lines.append("        id_vars = [c.strip() for c in id_vars.split(',') if c.strip()]")
+        lines.append(f"    val_vars = {_py_repr(value_vars)}")
+        lines.append("    if isinstance(val_vars, str):")
+        lines.append("        val_vars = [c.strip() for c in val_vars.split(',') if c.strip()] or None")
+        lines.append(f"    out = df.melt(id_vars=id_vars or None, value_vars=val_vars, var_name={_py_repr(var_name)}, value_name={_py_repr(value_name)})")
+        lines.append(f"    log.append(f'[{name}] unpivot ({{len(out)}} rows)')")
+        lines.append("    return out")
 
     elif kind == "transform" and op == "python":
         if not in_names:
@@ -524,10 +566,9 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "    if value is None:",
         "        return ''",
         "    s = str(value)",
-        "    def _repl(m: re.Match[str]) -> str:",
-        "        key = m.group(1)",
-        "        return str(params[key]) if key in params and params[key] is not None else m.group(0)",
-        "    return _PARAM_RE.sub(_repl, s)",
+        "    def _repl_key(key: str, raw: str) -> str:",
+        "        return str(params[key]) if key in params and params[key] is not None else raw",
+        "    return re.sub(r'\\$\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}|\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}', lambda m: _repl_key(m.group(1) or m.group(2), m.group(0)), s)",
         "",
         "",
         "def _sql_str(value: str) -> str:",
@@ -674,9 +715,20 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         ") -> None:",
         "    failures: list[str] = []",
         "    for rule in rules or []:",
-        "        col = _sub(rule.get('column', ''), params)",
-        "        check = str(rule.get('check', '')).lower()",
+        "        raw_col = rule.get('columns') if rule.get('columns') is not None else rule.get('column', '')",
+        "        check = str(rule.get('check', '')).strip().lower()",
         "        arg = rule.get('arg')",
+        "        if check == 'unique' and (isinstance(raw_col, list) or (isinstance(raw_col, str) and ',' in raw_col)):",
+        "            cols = [str(_sub(c, params)).strip() for c in (raw_col if isinstance(raw_col, list) else raw_col.split(',')) if str(c).strip()]",
+        "            missing_cols = [c for c in cols if c not in df.columns]",
+        "            if missing_cols:",
+        "                failures.append(f'grain column(s) {missing_cols!r} not found')",
+        "            else:",
+        "                dups = int(df.duplicated(subset=cols).sum())",
+        "                if dups > 0:",
+        "                    failures.append(f'grain {cols!r} has {dups} duplicate row(s)')",
+        "            continue",
+        "        col = _sub(raw_col, params)",
         "        if col not in df.columns:",
         "            failures.append(f'column {col!r} not found')",
         "            continue",
@@ -696,7 +748,12 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "            elif isinstance(arg, dict):",
         "                lo, hi = arg.get('min'), arg.get('max')",
         "            elif isinstance(arg, str):",
-        "                parts = re.split(r'\\s*(?:\\.\\.|,)\\s*', _sub(arg, params))",
+        "                s_arg = _sub(arg, params).strip()",
+        "                parts = re.split(r'\\s*(?:\\.\\.|,)\\s*', s_arg)",
+        "                if len(parts) != 2:",
+        "                    m_dash = re.match(r'^(-?\\d+(?:\\.\\d+)?)\\s*-\\s*(-?\\d+(?:\\.\\d+)?)$', s_arg)",
+        "                    if m_dash:",
+        "                        parts = [m_dash.group(1), m_dash.group(2)]",
         "                if len(parts) == 2:",
         "                    lo = float(parts[0]) if parts[0] != '' else None",
         "                    hi = float(parts[1]) if parts[1] != '' else None",
@@ -718,6 +775,8 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
         "            bad = [v for v in series.dropna() if v not in allowed and str(v) not in allowed]",
         "            if bad:",
         "                failures.append(f'{col} has {len(bad)} unexpected value(s): {bad[:3]}')",
+        "        else:",
+        "            failures.append(f'unknown validation check {check!r} on {col!r}')",
         "    if failures:",
         "        msg = f'[{node_name}] validation failed: ' + '; '.join(failures)",
         "        log.append(msg)",
@@ -731,9 +790,21 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
     # Emit one function per node in topological order
     fn_plan: list[tuple[str, str, str, str]] = []  # (fn_name, rel_name, kind, op)
     used_fns: set[str] = set()
+    used_rels: dict[str, tuple[str, str]] = {}
     for idx, node in enumerate(ordered_nodes):
         nid = str(node.get("id") or f"n{idx}")
-        rel_name = _safe_ident(str(node.get("name") or nid), "rel")
+        raw_name = str(node.get("name") or nid)
+        nkind = str(node.get("kind") or "")
+        rel_name = _safe_ident(raw_name, "rel")
+        if rel_name in used_rels:
+            prev_raw, prev_kind = used_rels[rel_name]
+            # A publish/load sink may share its upstream relation name (pass-through),
+            # but two producers or differently-named nodes normalizing to the same ident collide.
+            if prev_raw != raw_name or (nkind not in ("publish", "load") and prev_kind not in ("publish", "load")):
+                raise ValueError(
+                    f"Pipeline relation name collision: nodes {prev_raw!r} and {raw_name!r} both normalize to {rel_name!r}"
+                )
+        used_rels[rel_name] = (raw_name, nkind)
         fn_name = f"step_{rel_name}"
         if fn_name in used_fns:
             fn_name = f"step_{rel_name}_{idx}"
@@ -784,6 +855,8 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
             "def _build_arg_parser() -> argparse.ArgumentParser:",
             f"    parser = argparse.ArgumentParser(description={_py_repr(f'Run ELT pipeline for {bp_name}')})",
             "    parser.add_argument('--base-dir', default=None, help='Base directory for relative file paths')",
+            "    parser.add_argument('--params', default='', help='JSON object of parameter overrides')",
+            "    parser.add_argument('--param', action='append', default=[], help='Parameter override (key=value, repeatable)')",
         ]
     )
     for p in params_def:
@@ -802,7 +875,16 @@ def generate_pipeline_code(blueprint: dict[str, Any]) -> str:
             "",
             "if __name__ == '__main__':",
             "    args = _build_arg_parser().parse_args()",
-            "    cli_params = {k: v for k, v in vars(args).items() if k != 'base_dir'}",
+            "    cli_params = {k: v for k, v in vars(args).items() if k not in ('base_dir', 'params', 'param') and v is not None}",
+            "    if getattr(args, 'params', ''):",
+            "        raw_p = json.loads(args.params)",
+            "        if isinstance(raw_p, dict):",
+            "            cli_params.update(raw_p)",
+            "    for item in getattr(args, 'param', []) or []:",
+            "        if '=' not in item:",
+            "            raise ValueError(f'Invalid --param {item!r}: expected key=value')",
+            "        pk, pv = item.split('=', 1)",
+            "        cli_params[pk.strip()] = pv.strip()",
             "    logs: list[str] = []",
             "    result = run(params=cli_params, base_dir=args.base_dir, log=logs)",
             "    for line in logs:",

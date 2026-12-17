@@ -44,6 +44,7 @@
 
   function fallbackBlueprintMd() {
     const d = BP.state.doc;
+    const globalRules = (BP.state.dataRules && BP.state.dataRules.markdown || '').trim();
     const params = (d.params || []).map(p => `| \`${p.name}\` | ${p.type} | \`${p.default}\` | ${p.description || ''} |`).join('\n') || '| _none_ | — | — | — |';
     const pagesMd = d.pages.map(pg => {
       const frames = pg.nodes.filter(n => n.type === 'frame');
@@ -84,6 +85,9 @@ ${BP.flow.mermaid()}
 
 ## 5. AI & Engineering Rules
 ${d.brief.aiRules || 'Follow THEME.md tokens and preserve layout geometry.'}
+
+## 6. Global Data Rules
+${globalRules || '_No global data rules loaded. Open Data Flow → Data Rules to create them._'}
 `;
   }
 

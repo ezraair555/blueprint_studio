@@ -47,7 +47,7 @@ from .airflow_graph import (
     topological_order,
 )
 from .model import normalize_blueprint, slugify
-from .workflow import prepare_workflow
+from .workflow import prepare_workflow, rebuild_workflow_manifest, redact_secrets
 
 SCHEMA_VERSION = "blueprint-studio/airflow/1"
 PROFILES_FILENAME = "airflow_profiles.json"
@@ -589,6 +589,12 @@ def generate_dag_code(
     default_pool = profile.get("default_pool") or ""
 
     sched_raw = cfg["schedule"]
+    if sched_raw and sched_raw.lower() != "none":
+        valid_presets = {"@once", "@hourly", "@daily", "@weekly", "@monthly", "@quarterly", "@yearly", "@annually"}
+        if sched_raw not in valid_presets:
+            fields = sched_raw.split()
+            if len(fields) != 5 or any(not re.match(r"^[0-9*/,-]+$", f) for f in fields):
+                raise ValueError(f"Invalid Airflow cron schedule {sched_raw!r}: expected 5-field cron or preset")
     schedule_literal = "None" if (not sched_raw or sched_raw.lower() == "none") else json.dumps(sched_raw)
 
     dag_id = cfg["dag_id"]
@@ -596,7 +602,7 @@ def generate_dag_code(
     formats_lit = json.dumps(cfg["formats"])
     graph = normalize_airflow_graph(cfg.get("graph"))
     topo_ids = topological_order(graph)
-    graph_lit = json.dumps(graph, indent=4)
+    graph_lit = json.dumps(redact_secrets(graph), indent=4)
     topo_lit = json.dumps(topo_ids)
     mermaid_text = graph_to_mermaid(graph)
 
@@ -708,8 +714,26 @@ def resolve_bundle_dir() -> Path:
     )
 
 
+def _prev_month(ds: str) -> str:
+    d = datetime.strptime(ds[:10], "%Y-%m-%d").date()
+    first = d.replace(day=1)
+    prev = first - timedelta(days=1)
+    return f"{{prev.year:04d}}-{{prev.month:02d}}"
+
+
+def _month_end(ds: str) -> str:
+    import calendar
+    d = datetime.strptime(ds[:10], "%Y-%m-%d").date()
+    last_day = calendar.monthrange(d.year, d.month)[1]
+    return f"{{d.year:04d}}-{{d.month:02d}}-{{last_day:02d}}"
+
+
 def _expand_macros(raw: str, ds: str) -> str:
     val = str(raw)
+    pm = _prev_month(ds)
+    me = _month_end(ds)
+    val = val.replace("{{{{ prev_month }}}}", pm).replace("{{{{prev_month}}}}", pm)
+    val = val.replace("{{{{ month_end }}}}", me).replace("{{{{month_end}}}}", me)
     val = val.replace("{{{{ ds[:7] }}}}", ds[:7]).replace("{{{{ds[:7]}}}}", ds[:7])
     val = val.replace("{{{{ ds }}}}", ds).replace("{{{{ds}}}}", ds)
     val = val.replace("{{{{ today }}}}", ds).replace("{{{{today}}}}", ds)
@@ -717,33 +741,45 @@ def _expand_macros(raw: str, ds: str) -> str:
 
 
 def task_resolve_params(**context: Any) -> dict[str, Any]:
-    """Merge blueprint defaults, Airflow logical date macros, and dag_run.conf overrides."""
+    """Merge blueprint defaults, Airflow logical date macros, context[params], and dag_run.conf overrides."""
     ds = str(context.get("ds") or datetime.utcnow().strftime("%Y-%m-%d"))
     dag_run = context.get("dag_run")
     conf = (getattr(dag_run, "conf", None) or {{}}) if dag_run is not None else (context.get("conf") or {{}})
+    ctx_params = context.get("params") if isinstance(context.get("params"), dict) else {{}}
 
     params: dict[str, Any] = {{}}
     for k, v in DEFAULT_PARAM_MAPPINGS.items():
         params[k] = _expand_macros(v, ds)
 
-    conf_params = conf.get("params") if isinstance(conf.get("params"), dict) else {{}}
-    for k, v in conf_params.items():
-        params[str(k)] = v
+    nested_ctx = ctx_params.get("params") if isinstance(ctx_params.get("params"), dict) else {{}}
+    for src_map in (nested_ctx, conf.get("params") if isinstance(conf.get("params"), dict) else {{}}):
+        for k, v in src_map.items():
+            if v is None:
+                continue
+            sval = str(v)
+            params[str(k)] = _expand_macros(sval, ds) if ("{{{{" in sval and "}}}}" in sval) else v
 
-    formats = conf.get("formats") if isinstance(conf.get("formats"), list) and conf.get("formats") else list(DEFAULT_FORMATS)
+    formats = (
+        conf.get("formats")
+        if isinstance(conf.get("formats"), list) and conf.get("formats")
+        else (ctx_params.get("formats") if isinstance(ctx_params.get("formats"), list) and ctx_params.get("formats") else list(DEFAULT_FORMATS))
+    )
     return {{
         "ds": ds,
         "params": params,
-        "formats": [str(f).lower() for f in formats],
-        "ai_mode": str(conf.get("ai_mode") or AI_MODE),
+        "formats": [str(f).strip().lower() for f in formats if str(f).strip()],
+        "ai_mode": str(conf.get("ai_mode") or ctx_params.get("ai_mode") or AI_MODE),
     }}
 
 
-def _run_subprocess(cmd: list[str], cwd: Path, env_extra: dict[str, str] | None = None) -> str:
-    env = dict(os.environ)
+_SAFE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "VIRTUAL_ENV", "PYTHONPATH")
+
+
+def _run_subprocess(cmd: list[str], cwd: Path, env_extra: dict[str, str] | None = None, timeout: int = 600) -> str:
+    env = {{k: v for k, v in os.environ.items() if k in _SAFE_ENV_KEYS or k.startswith(("BPS_", "BLUEPRINT_STUDIO_"))}}
     if env_extra:
         env.update(env_extra)
-    proc = subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True)
+    proc = subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(
             f"Command failed ({{proc.returncode}}): {{' '.join(cmd)}}\\n"
@@ -770,9 +806,29 @@ def task_run_data_pipeline(**context: Any) -> dict[str, Any]:
         return {{"skipped": True, "reason": "Delegated to Blueprint Studio API in build_documents"}}
 
     bundle_dir = resolve_bundle_dir()
+    bp_file = bundle_dir / "blueprint.json"
+    bp_data = json.loads(bp_file.read_text(encoding="utf-8")) if bp_file.exists() else {{}}
+    cache_dir = bundle_dir / ".pipeline_cache"
+    if cache_dir.exists():
+        shutil.rmtree(cache_dir, ignore_errors=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    ext_count = 0
+    if bp_data.get("external_sources") or bp_data.get("externalSources"):
+        if str(bundle_dir) not in sys.path:
+            sys.path.insert(0, str(bundle_dir))
+        from blueprint_studio.external_sources import run_all_external_sources
+        ext_res = run_all_external_sources(bp_data, base_dir=bundle_dir, params=params)
+        for ds_name, df in (ext_res.get("datasets") or {{}}).items():
+            df.to_parquet(cache_dir / f"{{ds_name}}.parquet", index=False)
+            ext_count += 1
+
     pipe_script = bundle_dir / "pipeline.py"
+    has_pipe_nodes = bool((bp_data.get("pipeline") or {{}}).get("nodes"))
     if not pipe_script.exists():
-        return {{"skipped": True, "reason": "No pipeline.py present in bundle"}}
+        if has_pipe_nodes:
+            raise FileNotFoundError(f"Blueprint defines pipeline nodes but pipeline.py is missing in {{bundle_dir}}")
+        return {{"ok": True, "external_datasets": ext_count, "skipped": ext_count == 0}}
 
     pipe_src = pipe_script.read_text(encoding="utf-8", errors="ignore")
     if "--params" in pipe_src:
@@ -870,6 +926,12 @@ def task_build_documents(**context: Any) -> dict[str, Any]:
         cmd = [py_bin, str(build_script), "--params", json.dumps(params)]
         if formats:
             cmd += ["--formats", ",".join(formats)]
+        answers_file = bundle_dir / "ai_answers.json"
+        if answers_file.exists():
+            cmd += ["--ai-answers", str(answers_file)]
+        cache_dir = bundle_dir / ".pipeline_cache"
+        if cache_dir.exists() and any(cache_dir.iterdir()):
+            cmd += ["--skip-pipeline", "--datasets-dir", str(cache_dir)]
         out = _run_subprocess(cmd, cwd=bundle_dir)
         return {{"ok": True, "mode": "python_bundle", "stdout": out[-1000:]}}
 
@@ -889,8 +951,13 @@ def task_verify_and_publish(**context: Any) -> dict[str, Any]:
 
     publish_root = _get_var(OUTPUT_DIR_VAR, "") or _get_var("blueprint_studio_output_dir", "")
     published_to: list[str] = []
+    if not artifacts:
+        raise RuntimeError(f"verify_and_publish failed: zero artifacts produced in {{out_dir}}")
+
     if publish_root and out_dir.exists():
         dest = Path(publish_root) / PROJECT_SLUG / ds
+        if dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True, exist_ok=True)
         for src_file in out_dir.rglob("*"):
             if src_file.is_file():
@@ -942,22 +1009,73 @@ def execute_graph_task(task_id: str, **context: Any) -> dict[str, Any]:
     if kind == "publish":
         return task_verify_and_publish(**context)
     if kind == "sensor":
-        rel = str(tcfg.get("path") or "data").strip()
+        import time as _time
+        rel = str(tcfg.get("path") or "").strip()
+        if not rel:
+            raise ValueError(f"Sensor '{{task_id}}' requires config.path")
         bundle_dir = resolve_bundle_dir()
         target = Path(rel) if Path(rel).is_absolute() else (bundle_dir / rel)
-        if not target.exists():
-            raise FileNotFoundError(f"Sensor '{{task_id}}' target missing: {{target}}")
+        timeout_s = max(0.0, float(tcfg.get("timeout_seconds") or 0.0))
+        poke_s = max(0.05, float(tcfg.get("poke_interval") or 1.0))
+        deadline = _time.monotonic() + timeout_s
+        while not target.exists():
+            if _time.monotonic() >= deadline:
+                raise FileNotFoundError(f"Sensor '{{task_id}}' timed out waiting for: {{target}}")
+            _time.sleep(min(poke_s, max(0.05, deadline - _time.monotonic())))
+        max_age_h = tcfg.get("max_age_hours")
+        if max_age_h is not None:
+            age_h = (_time.time() - target.stat().st_mtime) / 3600.0
+            if age_h > float(max_age_h):
+                raise RuntimeError(f"Sensor '{{task_id}}' target {{target}} is stale ({{age_h:.2f}}h > {{max_age_h}}h)")
         return {{"ok": True, "kind": "sensor", "path": str(target), "exists": True}}
     if kind == "branch":
-        return {{"ok": True, "kind": "branch", "condition": str(tcfg.get("condition") or "ok"), "passed": True}}
+        cond = str(tcfg.get("condition") or "").strip()
+        if not cond:
+            raise ValueError(f"Branch task '{{task_id}}' requires a non-empty config.condition expression")
+        payload = _effective_payload(context)
+        eval_ns = {{"params": payload.get("params") or {{}}, "ds": payload.get("ds"), "formats": payload.get("formats") or []}}
+        passed = bool(eval(compile(cond, f"<branch:{{task_id}}>", "eval"), {{"__builtins__": {{}}}}, eval_ns))
+        if not passed and tcfg.get("fail_on_false", True):
+            raise RuntimeError(f"Branch condition failed for '{{task_id}}': {{cond!r}}")
+        return {{"ok": True, "kind": "branch", "condition": cond, "passed": passed}}
     if kind == "bash":
-        cmd_str = str(tcfg.get("command") or f"echo 'Task {{task_id}}'").strip()
+        cmd_str = str(tcfg.get("command") or "").strip()
+        if not cmd_str:
+            raise ValueError(f"Bash task '{{task_id}}' requires config.command")
         out = _run_subprocess(["bash", "-lc", cmd_str], cwd=resolve_bundle_dir())
         return {{"ok": True, "kind": "bash", "stdout": out[-1000:]}}
     if kind == "notify":
-        msg = str(tcfg.get("message") or node.get("label") or task_id)
-        return {{"ok": True, "kind": "notify", "message": msg}}
-    return {{"ok": True, "kind": "python", "task_id": task_id, "label": node.get("label") or task_id}}
+        msg = str(tcfg.get("message") or "").strip()
+        webhook = str(tcfg.get("webhook_url") or "").strip()
+        if not msg and not webhook:
+            raise ValueError(f"Notify task '{{task_id}}' requires config.message or config.webhook_url")
+        bundle_dir = resolve_bundle_dir()
+        out_dir = bundle_dir / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        receipt = {{"task_id": task_id, "message": msg or node.get("label") or task_id, "channel": str(tcfg.get("channel") or "log")}}
+        (out_dir / f"notification_{{task_id}}.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+        if webhook:
+            req = urllib.request.Request(webhook, data=json.dumps(receipt).encode("utf-8"), headers={{"Content-Type": "application/json"}}, method="POST")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                receipt["http_status"] = resp.status
+        return {{"ok": True, "kind": "notify", **receipt}}
+    script_rel = str(tcfg.get("script") or "").strip()
+    code_str = str(tcfg.get("code") or "").strip()
+    if script_rel:
+        bundle_dir = resolve_bundle_dir()
+        script_path = Path(script_rel) if Path(script_rel).is_absolute() else (bundle_dir / script_rel)
+        if not script_path.exists():
+            raise FileNotFoundError(f"Python task '{{task_id}}' script not found: {{script_path}}")
+        payload = _effective_payload(context)
+        py_bin = _get_var("blueprint_studio_python_bin", "") or sys.executable or PYTHON_BIN_DEFAULT
+        out = _run_subprocess([py_bin, str(script_path), "--params", json.dumps(payload.get("params") or {{}})], cwd=bundle_dir)
+        return {{"ok": True, "kind": "python", "task_id": task_id, "script": script_rel, "stdout": out[-1000:]}}
+    if code_str:
+        payload = _effective_payload(context)
+        ns: dict[str, Any] = {{"params": payload.get("params") or {{}}, "ds": payload.get("ds"), "bundle_dir": resolve_bundle_dir()}}
+        exec(compile(code_str, f"<python:{{task_id}}>", "exec"), ns)
+        return {{"ok": True, "kind": "python", "task_id": task_id, "result": ns.get("result")}}
+    raise ValueError(f"Python task '{{task_id}}' has neither config.script nor config.code configured")
 
 
 def make_task_callable(task_id: str):
@@ -1014,6 +1132,18 @@ def run_locally(params: dict[str, Any] | None = None, formats: list[str] | None 
 # ---------------------------------------------------------------------------
 # Airflow DAG Registration (Airflow 2.6+ and Airflow 3.0+ compatible)
 # ---------------------------------------------------------------------------
+def _tz_start_date(year: int, month: int, day: int, tz_name: str) -> datetime:
+    try:
+        import pendulum  # type: ignore
+        return pendulum.datetime(year, month, day, tz=tz_name or "UTC")
+    except Exception:
+        try:
+            from zoneinfo import ZoneInfo
+            return datetime(year, month, day, tzinfo=ZoneInfo(tz_name or "UTC"))
+        except Exception:
+            return datetime(year, month, day)
+
+
 try:
     try:
         from airflow.sdk import DAG  # Airflow 3.x
@@ -1038,7 +1168,7 @@ try:
         dag_id=DAG_ID,
         description={desc_lit},
         default_args=_DEFAULT_ARGS,
-        start_date=datetime(2026, 1, 1),
+        start_date=_tz_start_date(2026, 1, 1, {tz_lit}),
         schedule={schedule_literal},
         catchup={repr(bool(cfg["catchup"]))},
         max_active_runs={int(cfg["max_active_runs"])},
@@ -1255,9 +1385,16 @@ def _prepare_bundle_payload_dir(
         staging_bundle_dir,
         base_dir=workspace_dir,
     )
-    build_all_path = staging_bundle_dir / "build_all.py"
-    if build_all_path.exists():
-        _ensure_build_all_accepts_params(build_all_path)
+    # Canonical build_all.py already accepts --params, --param, --formats, --ai-answers, --skip-pipeline.
+    # Never overwrite it with a stripped wrapper. Copy global DATA_RULES.md if present.
+    try:
+        from .data_rules import read_data_rules
+        rules_info = read_data_rules(workspace_dir)
+        rules_md = str(rules_info.get("markdown") or "").strip()
+        if rules_md:
+            (staging_bundle_dir / "DATA_RULES.md").write_text(rules_md, encoding="utf-8")
+    except Exception:
+        pass
 
     if workbench_project_dir and workbench_project_dir.exists():
         for sub in ("data", "template"):
@@ -1282,6 +1419,20 @@ def _prepare_bundle_payload_dir(
             rel_dst.parent.mkdir(parents=True, exist_ok=True)
             if rel_dst.resolve() != src_cand.resolve():
                 shutil.copy2(src_cand, rel_dst)
+
+    for ext_src in (bp.get("external_sources") or bp.get("externalSources") or []):
+        if not isinstance(ext_src, dict) or not ext_src.get("path"):
+            continue
+        raw_sp = str(ext_src["path"])
+        cand_sp = Path(raw_sp) if Path(raw_sp).is_absolute() else (workspace_dir / raw_sp)
+        if cand_sp.exists() and cand_sp.is_file():
+            dst_sp = (staging_bundle_dir / raw_sp) if not Path(raw_sp).is_absolute() else (staging_bundle_dir / "scripts" / cand_sp.name)
+            dst_sp.parent.mkdir(parents=True, exist_ok=True)
+            if dst_sp.resolve() != cand_sp.resolve():
+                shutil.copy2(cand_sp, dst_sp)
+
+    if (staging_bundle_dir / "workflow_manifest.json").exists():
+        rebuild_workflow_manifest(staging_bundle_dir)
 
     return sorted(str(p.relative_to(staging_bundle_dir)) for p in staging_bundle_dir.rglob("*") if p.is_file())
 

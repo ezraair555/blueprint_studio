@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .bind import _aggregate_series, _format_value
+from .bind import _aggregate_series, _filter_dataframe, _format_value
+from .model import build_param_map
 
 VALID_AGGS = frozenset({"sum", "avg", "mean", "count", "min", "max", "first", "last"})
 REQUIRED_METRIC_FIELDS = ("id", "label", "dataset", "agg", "format", "owner", "formula", "source", "refresh")
@@ -30,7 +31,10 @@ def normalize_metrics(blueprint: dict[str, Any]) -> list[dict[str, Any]]:
         metric["dataset"] = str(metric.get("dataset") or "")
         metric["column"] = str(metric.get("column") or "")
         metric["agg"] = str(metric.get("agg") or "first").lower()
-        metric["format"] = str(metric.get("format") or "")
+        metric["format"] = metric.get("format") if isinstance(metric.get("format"), dict) else str(metric.get("format") or "")
+        metric["filter"] = metric.get("filter") if isinstance(metric.get("filter"), dict) else {}
+        metric["period"] = metric.get("period")
+        metric["weight_column"] = metric.get("weight_column")
         metric["owner"] = str(metric.get("owner") or "")
         metric["formula"] = str(metric.get("formula") or "")
         metric["source"] = str(metric.get("source") or "")
@@ -135,6 +139,8 @@ def validate_metrics(
 def compute_metrics(
     blueprint: dict[str, Any],
     datasets: dict[str, Any],
+    *,
+    param_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute every metric and return values, status, and lineage."""
     results: dict[str, Any] = {}
@@ -155,7 +161,14 @@ def compute_metrics(
                 "lineage": lineage,
             }
             continue
-        value = _aggregate_series(df, metric["column"] or None, metric["agg"])
+        pmap = build_param_map(blueprint, param_overrides)
+        filtered_df = _filter_dataframe(df, metric.get("filter"), period=metric.get("period"), param_map=pmap)
+        value = _aggregate_series(
+            filtered_df,
+            metric.get("measure") or metric["column"] or None,
+            metric.get("aggregate") or metric["agg"],
+            weight_column=metric.get("weight_column"),
+        )
         formatted = _format_value(value, metric["format"])
         status = "ok"
         try:

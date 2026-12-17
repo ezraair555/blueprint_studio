@@ -51,7 +51,11 @@ def _summarize_bind(bind: Any) -> str:
     return f"`{ds}`"
 
 
-def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | None = None) -> str:
+def render_markdown(
+    blueprint: dict[str, Any],
+    constitution: dict[str, Any] | None = None,
+    data_rules_markdown: str | None = None,
+) -> str:
     """Render a complete human- and AI-readable ``BLUEPRINT.md`` specification."""
     meta = blueprint.get("meta") or {}
     brief = blueprint.get("brief") or {}
@@ -407,4 +411,21 @@ def render_markdown(blueprint: dict[str, Any], constitution: dict[str, Any] | No
             "",
         ]
     )
+
+    if data_rules_markdown and str(data_rules_markdown).strip():
+        rules_body = str(data_rules_markdown).strip()
+        # The global file starts with its own H1; nest its sections below ours.
+        if rules_body.startswith("# "):
+            rules_body = rules_body.split("\n", 1)[1].lstrip() if "\n" in rules_body else ""
+        lines.extend(
+            [
+                "## 8. Global Data Rules",
+                "",
+                "These rules apply to every project. Project-specific AI Rules may add",
+                "constraints but must not weaken them.",
+                "",
+                rules_body,
+                "",
+            ]
+        )
     return "\n".join(lines)

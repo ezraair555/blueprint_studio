@@ -60,7 +60,9 @@ def test_pipeline_profile_clamps_limits():
 def test_pipeline_profile_passes_params():
     result = agent.pipeline_profile(EXAMPLE_BP, params={"report_month": "2026-10"})
     assert result["ok"] is True
-    assert result["datasets"]["attrition_trend"]["rowCount"] == 4
+    assert result["datasets"]["attrition_trend"]["rowCount"] == 3
+    full = agent.pipeline_profile(EXAMPLE_BP, params={"report_month": "2026-11"})
+    assert full["datasets"]["attrition_trend"]["rowCount"] == 4
 
 
 def test_pipeline_profile_empty_pipeline():

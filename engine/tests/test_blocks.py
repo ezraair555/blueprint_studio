@@ -34,7 +34,7 @@ def test_save_block_writes_contract(tmp_path: Path):
     doc = load_block(tmp_path, "headcount")
     assert doc["schema"] == "blueprint-studio/block/1"
     assert [n["id"] for n in doc["nodes"]] == ["b1", "b2", "b3"]
-    assert doc["outputs"] == [{"name": "headcount", "columns": []}]
+    assert doc["outputs"] == [{"name": "headcount", "columns": ["a"]}]
     assert doc["params"][0]["name"] == "period"
 
 

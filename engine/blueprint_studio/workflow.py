@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from . import data_rules as data_rules_engine
 from .bind import apply_bindings
 from .bundle import REQUIREMENTS_TXT, _iter_package_files, generate_artifacts
 from .governance import load_constitution
@@ -101,6 +102,52 @@ def _sha256_file(path: Path) -> str:
 def _sha256_json(obj: Any) -> str:
     canonical = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return _sha256_bytes(canonical.encode("utf-8"))
+
+
+_SECRET_KEY_FRAGMENTS = ("password", "passwd", "secret", "api_key", "apikey", "access_token", "auth_token", "refresh_token", "private_key")
+
+
+def redact_secrets(obj: Any) -> Any:
+    """Return a deep copy with sensitive credential fields redacted for portable bundles."""
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if any(frag in kl for frag in _SECRET_KEY_FRAGMENTS) and isinstance(v, str) and v and not v.startswith(("env:", "${", "{{")):
+                out[k] = "***REDACTED***"
+            elif kl in ("dsn", "connection", "connection_string", "url") and isinstance(v, str) and "://" in v and "@" in v:
+                # Redact user:pass@ in connection URLs
+                scheme, rest = v.split("://", 1)
+                if "@" in rest:
+                    _, host_part = rest.split("@", 1)
+                    out[k] = f"{scheme}://***REDACTED***@{host_part}"
+                else:
+                    out[k] = v
+            else:
+                out[k] = redact_secrets(v)
+        return out
+    if isinstance(obj, list):
+        return [redact_secrets(item) for item in obj]
+    return obj
+
+
+def rebuild_workflow_manifest(workflow_dir: str | Path) -> dict[str, Any]:
+    """Recompute SHA-256 file inventory in workflow_manifest.json after bundle staging."""
+    root = Path(workflow_dir).resolve()
+    mpath = root / "workflow_manifest.json"
+    if mpath.exists():
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    else:
+        manifest = {
+            "schema": WORKFLOW_MANIFEST_SCHEMA_ID,
+            "kind": "workflow",
+            "slug": root.name,
+            "engineVersion": __version__,
+            "createdAt": _utc_now(),
+        }
+    manifest["files"] = _inventory_directory(root, exclude={"workflow_manifest.json"})
+    mpath.write_text(_dump_json(manifest), encoding="utf-8")
+    return manifest
 
 
 def _dump_json(obj: Any) -> str:
@@ -256,6 +303,15 @@ def collect_blueprint_sources(
         logo = theme.get("logo")
         if isinstance(logo, dict):
             _collect_path(logo.get("src"), "logo", "Theme logo", require_path=False)
+
+    for ext_src in (bp.get("external_sources") or bp.get("externalSources") or []):
+        if isinstance(ext_src, dict) and ext_src.get("path"):
+            _collect_path(
+                ext_src.get("path"),
+                "script",
+                f"External source {ext_src.get('id') or ext_src.get('path')}",
+                require_path=True,
+            )
 
     return deps, warnings
 
@@ -769,7 +825,11 @@ def _published_dataset_names(bp: dict[str, Any]) -> list[str]:
     return names
 
 
-def generate_agent_runbook(blueprint: dict[str, Any], prompts: list[dict[str, Any]]) -> str:
+def generate_agent_runbook(
+    blueprint: dict[str, Any],
+    prompts: list[dict[str, Any]],
+    data_rules_markdown: str = "",
+) -> str:
     """Generate ``AGENT_RUNBOOK.md`` guiding a downstream agent through the workflow."""
     bp = normalize_blueprint(blueprint)
     meta = bp["meta"]
@@ -777,6 +837,11 @@ def generate_agent_runbook(blueprint: dict[str, Any], prompts: list[dict[str, An
     datasets = _published_dataset_names(bp)
     params = bp.get("params") or []
     enabled_formats = [fmt for fmt in ALL_FORMATS if (bp["outputs"].get(fmt) or {}).get("enabled", True)]
+    rules_text = str(data_rules_markdown or "").strip()
+    if rules_text.startswith("# "):
+        rules_text = rules_text.split("\n", 1)[1].lstrip() if "\n" in rules_text else ""
+    if not rules_text:
+        rules_text = "_No global data rules were provided._"
 
     dataset_lines = _NL.join(f"- `{name}`" for name in datasets) if datasets else "- _(No published datasets; static layout)_"
     param_lines = (
@@ -855,6 +920,10 @@ python -m blueprint_studio.workflow verify .
 - Read `constitution.md` and `checklist.md` before delivering final outputs.
 - Do not overwrite or delete `workflow_manifest.json` or `output/run_manifest.json`.
 - Only update `text` for `aiText.enabled` nodes and `src`/chart data for visual-intent nodes via `ai_answers.json`; never edit layout geometry or theme tokens unless explicitly instructed.
+
+## Global Data Rules
+
+{rules_text}
 """
 
 
@@ -915,12 +984,20 @@ def prepare_workflow(
     *,
     constitution: dict[str, Any] | str | Path | None = None,
     base_dir: str | Path | None = None,
+    data_rules_markdown: str | None = None,
 ) -> dict[str, Any]:
     """Build a portable workflow directory with vendored engine, prompts, runbook, and manifest."""
     bp, src_path = _load_blueprint_source(blueprint)
     slug = slugify(bp["meta"]["slug"])
     root = Path(out_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
+    rules_text = (
+        data_rules_markdown
+        if data_rules_markdown is not None
+        else data_rules_engine.read_data_rules(
+            data_rules_engine.default_workspace_dir(), create=False
+        )["markdown"]
+    )
 
     source_base = (
         Path(os.path.abspath(os.path.expanduser(str(base_dir))))
@@ -953,6 +1030,7 @@ def prepare_workflow(
         constitution=info,
         sources=copied_sources,
         source_warnings=source_warnings,
+        data_rules_markdown=rules_text,
     )
 
     text_files: dict[str, str] = {}
@@ -1023,7 +1101,7 @@ def prepare_workflow(
     (root / "ai_answers.template.json").write_text(template_text, encoding="utf-8")
     text_files["ai_answers.template.json"] = template_text
 
-    runbook_text = generate_agent_runbook(bp, prompts)
+    runbook_text = generate_agent_runbook(bp, prompts, rules_text)
     (root / "AGENT_RUNBOOK.md").write_text(runbook_text, encoding="utf-8")
     text_files["AGENT_RUNBOOK.md"] = runbook_text
 
@@ -1043,6 +1121,7 @@ def prepare_workflow(
         "themeSha256": _sha256_bytes(theme_text.encode("utf-8")),
         "formats": enabled_formats,
         "parameters": bp.get("params") or [],
+        "dataRulesSha256": hashlib.sha256(rules_text.encode("utf-8")).hexdigest(),
         "promptCount": len(prompts),
         "sources": copied_sources,
         "sourceWarnings": source_warnings,
@@ -1076,8 +1155,18 @@ def prepare_workflow(
         "createdAt": created_at,
         "sources": copied_sources,
         "sourceWarnings": source_warnings,
+        "dataRulesSha256": workflow_meta["dataRulesSha256"],
         "files": _inventory_directory(root, exclude={"workflow_manifest.json"}),
     }
+    # Ensure copied blueprint.json in portable bundle has raw secrets redacted
+    bp_file = root / "blueprint.json"
+    if bp_file.exists():
+        try:
+            redacted_bp = redact_secrets(json.loads(bp_file.read_text(encoding="utf-8")))
+            bp_file.write_text(_dump_json(redacted_bp), encoding="utf-8")
+            manifest["files"] = _inventory_directory(root, exclude={"workflow_manifest.json"})
+        except Exception:
+            pass
     manifest_text = _dump_json(manifest)
     (root / "workflow_manifest.json").write_text(manifest_text, encoding="utf-8")
     text_files["workflow_manifest.json"] = manifest_text
