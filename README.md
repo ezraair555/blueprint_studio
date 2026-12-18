@@ -72,7 +72,7 @@ New to Blueprint Studio? Start with the guided path:
 
 - **[Documentation index](docs/README.md)** — the full learning path and file map.
 - **[End-to-End Process](docs/END_TO_END_PROCESS.md)** — the 6-stage process from tidy-long data scripts and Workbench intake through declarative linking, optional theming, parameterized workflows, and Airflow scheduling.
-- **[Getting Started](docs/GETTING_STARTED.md)** — install, open the Studio, and build a first project.
+- **[Getting Started: PowerPoint to a repeatable report](docs/GETTING_STARTED.md)** — import and link a deck, set up drive data and parameters, add AI narrative, and run the two-period UI/CLI lab.
 - **[Workbench](docs/WORKBENCH.md)** — template-first intake: load an existing PPTX/DOCX/XLSX/PDF, inventory elements, and wire slots to datasets.
 - **[Document Workflow](docs/DOCUMENT_WORKFLOW.md)** — Design + Data Flow + Themes -> `Prepare Agent Workflow` -> `pipeline.py` -> `ai_answers.json` -> `build_all.py` -> verified final documents.
 - **[Portable Apache Airflow](docs/AIRFLOW.md)** — schedule data scripts, workflow builds, verification, and delivery across any Airflow environment.
@@ -181,6 +181,15 @@ for the full contract and Python API.
 python -m pip install -r requirements-dev.txt
 PYTHONPATH=engine python -m pytest engine/tests -q
 ```
+
+## Navigating Studio
+
+Use the workspace tabs or your browser’s Back and Forward buttons to move
+between Workbench, Design, Data Flow, Themes, Blueprint, and Airflow (when
+enabled). Back and Forward also revisit pages you opened in Design. These
+moves do not switch projects or undo edits; use the editor’s Undo and Redo
+buttons to change edit history. A Design page URL applies to the blueprint
+open in that browser, not to a shared copy of the report.
 
 ## Keyboard Shortcuts (Design Canvas)
 | Action | Shortcut |
