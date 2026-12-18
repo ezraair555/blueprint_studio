@@ -73,6 +73,7 @@ New to Blueprint Studio? Start with the guided path:
 - **[Documentation index](docs/README.md)** — the full learning path and file map.
 - **[End-to-End Process](docs/END_TO_END_PROCESS.md)** — the 6-stage process from tidy-long data scripts and Workbench intake through declarative linking, optional theming, parameterized workflows, and Airflow scheduling.
 - **[Getting Started: PowerPoint to a repeatable report](docs/GETTING_STARTED.md)** — import and link a deck, set up drive data and parameters, add AI narrative, and run the two-period UI/CLI lab.
+- **[Getting Started: Airflow](docs/GETTING_STARTED_AIRFLOW.md)** — optional Part 2: connect the Airflow tab, deploy a workflow, and run your first report.
 - **[Workbench](docs/WORKBENCH.md)** — template-first intake: load an existing PPTX/DOCX/XLSX/PDF, inventory elements, and wire slots to datasets.
 - **[Document Workflow](docs/DOCUMENT_WORKFLOW.md)** — Design + Data Flow + Themes -> `Prepare Agent Workflow` -> `pipeline.py` -> `ai_answers.json` -> `build_all.py` -> verified final documents.
 - **[Portable Apache Airflow](docs/AIRFLOW.md)** — schedule data scripts, workflow builds, verification, and delivery across any Airflow environment.

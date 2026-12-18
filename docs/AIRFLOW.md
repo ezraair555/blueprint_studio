@@ -1,5 +1,7 @@
 # Portable Apache Airflow Integration (Optional)
 
+New to Airflow? Start with [Getting Started: Airflow](GETTING_STARTED_AIRFLOW.md) for the first run from Studio’s Airflow tab. This page is the integration reference.
+
 > **Optional module:** Apache Airflow is **not** required to install or run Blueprint Studio. Core Python dependencies (`requirements.txt`) never install `apache-airflow` or Docker. You can opt out on any machine (hiding the Airflow tab and disabling `/api/airflow/*` routes) while keeping Airflow enabled on dedicated hosts.
 >
 > - **Ubuntu / Linux opt-out:** `./setup_ubuntu.sh --no-airflow` (or answer `N` at the interactive prompt; default on fresh non-interactive installs is disabled)

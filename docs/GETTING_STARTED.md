@@ -227,4 +227,4 @@ Use these exact IDs to review and pin bindings with `wb.update_slot_binding`, as
 | AI text is flagged but not present | Check that reviewed answers were imported for this run, the `node_id` is correct and enabled, and the route renders that layer. Check overflow in the actual file. |
 | Chart looks right but isn't editable | Inspect the original: an image is not a native chart. Use actual PowerPoint chart data or rebuild the chart as its own Blueprint layer. |
 
-**Next:** [End-to-end process](END_TO_END_PROCESS.md) · [Workbench reference](WORKBENCH.md) · [Python workflow guide](PYTHON_WORKFLOW_GUIDE.md) · [Trust and QA](TRUST_AND_QA.md) · [Runnable lab source](../examples/powerpoint_quickstart.py).
+**Next:** [Part 2: Set up Airflow and run your first scheduled workflow](GETTING_STARTED_AIRFLOW.md) · [End-to-end process](END_TO_END_PROCESS.md) · [Workbench reference](WORKBENCH.md) · [Python workflow guide](PYTHON_WORKFLOW_GUIDE.md) · [Trust and QA](TRUST_AND_QA.md) · [Runnable lab source](../examples/powerpoint_quickstart.py).

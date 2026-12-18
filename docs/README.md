@@ -17,6 +17,7 @@ workspace:
 | **[End-to-End Process](END_TO_END_PROCESS.md)** | Turning an existing report into a data-linked, parameterized, Airflow-scheduled workflow (Stages 1–6). |
 | **[Gap Review & Refactoring Plan](GAP_REVIEW_END_TO_END.md)** | Codebase & test audit against the 6-stage process, with prioritized P0–P2 fixes and acceptance tests. |
 | **[Getting Started](GETTING_STARTED.md)** | PowerPoint intake, folder and dataset setup, AI narrative, and building your first project. |
+| **[Getting Started: Airflow](GETTING_STARTED_AIRFLOW.md)** | Optional Part 2: connect the Airflow tab, deploy a DAG, and trigger and verify a report run. |
 | **[Workbench](WORKBENCH.md)** | Template-first intake: loading an existing PPTX/DOCX/XLSX/PDF and wiring slots to datasets. |
 | **[Portable Apache Airflow](AIRFLOW.md)** | Scheduling data scripts, workflow builds, verification, and delivery on Airflow. |
 | **[Design Guide](DESIGN_GUIDE.md)** | Creating pages, frames, layers, KPI cards, charts, tables, and themes. |
