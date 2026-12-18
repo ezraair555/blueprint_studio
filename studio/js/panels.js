@@ -75,6 +75,21 @@
   }
 
   // ---------------------------------------------------------------- left panel: pages, layers, assets
+  P.selectPage = function (id) {
+    const S = BP.state;
+    if (!id || S.ui.pageId === id || !S.doc.pages.some(pg => pg.id === id)) return false;
+    S.ui.pageId = id;
+    S.ui.selection = [];
+    S.ui.enteredGroup = null;
+    BP.reindex();
+    P.renderPages();
+    P.renderLayers();
+    BP.canvas.fit();
+    P.renderInspector();
+    BP.save();
+    return true;
+  };
+
   P.renderPages = function () {
     const box = document.getElementById('pages-list');
     if (!box) return;
@@ -86,10 +101,7 @@
       </div>`).join('');
     box.querySelectorAll('[data-pg]').forEach(row => {
       const id = row.dataset.pg;
-      row.onclick = () => {
-        S.ui.pageId = id; S.ui.selection = []; S.ui.enteredGroup = null;
-        BP.reindex(); P.renderPages(); P.renderLayers(); BP.canvas.fit(); P.renderInspector();
-      };
+      row.onclick = () => BP.app.openPage(id);
       row.ondblclick = () => {
         const pg = S.doc.pages.find(p => p.id === id);
         if (!pg) return;
@@ -105,11 +117,15 @@
             const copy = U.clone(src); copy.id = U.uid('pg'); copy.name += ' Copy';
             const reId = (n) => { n.id = U.uid(n.type === 'frame' ? 'f' : 'n'); if (n.children) n.children.forEach(reId); };
             copy.nodes.forEach(reId);
-            S.doc.pages.push(copy); S.ui.pageId = copy.id; BP.reindex(); BP.commit('Duplicate page'); P.renderPages(); P.renderLayers(); BP.canvas.fit();
+            S.doc.pages.push(copy);
+            BP.app.openPage(copy.id);
+            BP.commit('Duplicate page');
           }},
           { label: 'Delete page', disabled: S.doc.pages.length <= 1, action: () => {
             S.doc.pages = S.doc.pages.filter(p => p.id !== id);
-            if (S.ui.pageId === id) S.ui.pageId = S.doc.pages[0].id;
+            if (S.ui.pageId === id) {
+              BP.app.switchWorkspace('design', { pageId: S.doc.pages[0].id, replace: true });
+            }
             BP.reindex(); BP.commit('Delete page'); P.renderPages(); P.renderLayers(); BP.canvas.fit();
           }}
         ]);
@@ -997,8 +1013,8 @@
     document.getElementById('btn-add-page').onclick = () => {
       const pg = { id: U.uid('pg'), name: 'Page ' + (BP.state.doc.pages.length + 1), nodes: [BP.nodes.frame('slide-16x9', 0, 0, 'Slide 1')] };
       BP.state.doc.pages.push(pg);
-      BP.state.ui.pageId = pg.id; BP.state.ui.selection = [];
-      BP.reindex(); BP.commit('Add page'); P.renderPages(); P.renderLayers(); BP.canvas.fit(); P.renderInspector();
+      BP.app.openPage(pg.id);
+      BP.commit('Add page');
     };
     BP.on('selection', () => { P.renderLayers(); P.renderInspector(); });
     BP.on('layers', () => { P.renderLayers(); P.renderInspector(); });

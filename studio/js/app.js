@@ -5,36 +5,77 @@
   const U = BP.util;
   const A = (BP.app = {});
 
+  const workspaces = ['workbench', 'design', 'flow', 'themes', 'blueprint', 'airflow'];
+  let activeWorkspace = null;
+
   function isAirflowDisabled() {
     return Boolean(BP.state.engine && BP.state.engine.online && BP.state.engine.airflowEnabled === false);
+  }
+
+  function writeWorkspaceHash(replace) {
+    // History stores only a destination, never a snapshot of the shared project.
+    const page = activeWorkspace === 'design' ? BP.state.ui.pageId : null;
+    const hash = '#ws-' + activeWorkspace + (page ? '/' + encodeURIComponent(page) : '');
+    if (location.hash !== hash) {
+      history[replace ? 'replaceState' : 'pushState'](history.state, '', hash);
+    }
+  }
+
+  function restoreWorkspace() {
+    const route = location.hash.match(/^#ws-([a-z]+)(?:\/([^/]+))?$/);
+    let pageId;
+    if (route && route[1] === 'design' && route[2]) {
+      try { pageId = decodeURIComponent(route[2]); } catch (_) { /* stale or malformed link */ }
+    }
+    A.switchWorkspace(route ? route[1] : 'workbench', { pageId, replace: true });
   }
 
   function syncOptionalWorkspaces() {
     const disabled = isAirflowDisabled();
     const tab = document.querySelector('.ws-tab[data-ws="airflow"]');
     if (tab) tab.classList.toggle('hidden', disabled);
-    const sec = document.getElementById('ws-airflow');
-    if (disabled && sec) sec.classList.add('hidden');
-    if (disabled && BP.state.ui && BP.state.ui.ws === 'airflow') {
-      A.switchWorkspace('workbench');
+    if (disabled && activeWorkspace === 'airflow') {
+      A.switchWorkspace('workbench', { replace: true });
     }
   }
 
-  A.switchWorkspace = function (ws) {
-    if (ws === 'airflow' && isAirflowDisabled()) ws = 'workbench';
-    BP.state.ui.ws = ws;
-    document.querySelectorAll('.ws-tab').forEach(b => b.classList.toggle('active', b.dataset.ws === ws));
-    ['workbench', 'design', 'flow', 'themes', 'blueprint', 'airflow'].forEach(k => {
-      const el = document.getElementById('ws-' + k);
-      if (el) el.classList.toggle('hidden', k !== ws);
-    });
+  A.switchWorkspace = function (ws, { pageId, replace = false } = {}) {
+    if (!workspaces.includes(ws) || (ws === 'airflow' && isAirflowDisabled())) {
+      ws = 'workbench';
+    }
+    const changed = ws !== activeWorkspace;
+    if (changed) {
+      // Commit inputs that use change/blur before hiding their workspace.
+      const focused = document.activeElement;
+      if (activeWorkspace && focused?.closest('#ws-' + activeWorkspace)) focused.blur?.();
+      activeWorkspace = ws;
+      BP.state.ui.ws = ws;
+      document.querySelectorAll('.ws-tab').forEach(b => {
+        const current = b.dataset.ws === ws;
+        b.classList.toggle('active', current);
+        if (current) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
+      });
+      workspaces.forEach(k => {
+        const el = document.getElementById('ws-' + k);
+        if (el) el.classList.toggle('hidden', k !== ws);
+      });
+    }
+    const pageChanged = ws === 'design' && BP.panels.selectPage(pageId);
+    writeWorkspaceHash(replace);
+    // Both popstate and hashchange can fire on the same history traversal.
+    if (!changed && !pageChanged) return;
     if (ws === 'workbench') { if (BP.workbench) BP.workbench.render(); }
-    else if (ws === 'design') { BP.render.world(); BP.panels.renderInspector(); }
+    else if (ws === 'design' && !pageChanged) { BP.render.world(); BP.panels.renderInspector(); }
     else if (ws === 'flow') BP.flow.render();
     else if (ws === 'themes') BP.themes.render();
     else if (ws === 'blueprint') BP.blueprint.render();
     else if (ws === 'airflow') { if (BP.airflow) BP.airflow.open(); }
     if (BP.textbar && BP.textbar.update) BP.textbar.update();
+  };
+
+  A.openPage = function (pageId) {
+    A.switchWorkspace('design', { pageId });
   };
 
   /** Open the Data Flow workspace and select the Publish → Dataset card for a binding. */
@@ -67,23 +108,19 @@
 
   /** Jump from a Data Flow dataset to a bound canvas layer, opening the Data tab. */
   A.openLayer = function (pageId, nodeId) {
-    const page = (BP.state.doc.pages || []).find(p => p.id === pageId);
-    if (!page) return false;
-    BP.state.ui.pageId = page.id;
-    BP.state.ui.enteredGroup = null;
-    BP.reindex();
-    const target = BP.node(nodeId);
-    if (!target) {
-      BP.toast('The bound layer no longer exists on this page.', true);
+    const page = BP.state.doc.pages.find(p => p.id === pageId);
+    const hasLayer = nodes => nodes.some(n => n.id === nodeId || (n.children && hasLayer(n.children)));
+    if (!page || !hasLayer(page.nodes)) {
+      BP.toast('Bound layer not found on that page.', true);
       return false;
     }
+    A.openPage(pageId);
+    BP.state.ui.enteredGroup = null;
     BP.state.ui.selection = [nodeId];
     BP.state.ui.rightTab = 'data';
     document.querySelectorAll('[data-right-tab]').forEach(b => b.classList.toggle('active', b.dataset.rightTab === 'data'));
-    A.switchWorkspace('design');
-    BP.panels.renderPages();
-    BP.panels.renderLayers();
-    BP.canvas.fit([target]);
+    BP.emit('selection');
+    BP.canvas.fit([BP.node(nodeId)]);
     return true;
   };
 
@@ -594,9 +631,14 @@
     BP.panels.renderPages();
     BP.panels.renderLayers();
     BP.panels.renderInspector();
-    const startWs = (BP.state.ui && BP.state.ui.ws) || 'workbench';
-    A.switchWorkspace(startWs);
-    setTimeout(() => { if (startWs === 'design') BP.canvas.fit(); }, 30);
+    // Undo, page deletion and opening another project can invalidate a page URL.
+    BP.on('doc', () => {
+      if (activeWorkspace === 'design') writeWorkspaceHash(true);
+    });
+    window.addEventListener('popstate', restoreWorkspace);
+    window.addEventListener('hashchange', restoreWorkspace);
+    restoreWorkspace();
+    setTimeout(() => { if (activeWorkspace === 'design') BP.canvas.fit(); }, 30);
 
     // Allow dragging & dropping a PDF/PPTX/DOCX/XLSX/CSV/HTML file directly onto the Design stage
     const stage = document.getElementById('stage');
